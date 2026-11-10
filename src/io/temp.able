@@ -2,7 +2,7 @@ package temp
 
 import able.core.interfaces.{Error}
 import able.fs
-import able.io.{IOError, NotFound, close, unwrap}
+import able.io.{IOError, NotFound, close, unwrap, io_java_error}
 import able.text.string.{String}
 
 prelude go {
@@ -25,7 +25,7 @@ func ioErrorKind(err error) string {
     return "NotFound"
   case errors.Is(err, os.ErrExist):
     return "AlreadyExists"
-  case errors.Is(err, os.ErrInvalid):
+  case errors.Is(err, os.ErrInvalid) || errors.Is(err, syscall.EINVAL):
     return "InvalidInput"
   case errors.Is(err, os.ErrClosed):
     return "Closed"
@@ -211,5 +211,31 @@ fn close_quiet(handle: IoHandle) -> void {
         case _ => { raise err }
       }
     }
+  }
+}
+
+extern java fn io_java_temp_dir(prefix: String) -> !String {
+  try { return FileSystem.temporaryDirectory(prefix); }
+  catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
+}
+
+extern java fn io_java_temp_file(prefix: String) -> !IoHandle {
+  try { return FileSystem.temporaryFile(prefix); }
+  catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
+}
+
+extern java fn io_java_temp_file_path(handle: IoHandle) -> String { return FileSystem.handlePath(handle); }
+
+fn io_temp_dir(prefix: String) -> IOError | String {
+  io_java_temp_dir(prefix) match {
+    case error: Error => io_java_error(error.message()),
+    case path: String => path
+  }
+}
+
+fn io_temp_file(prefix: String) -> IOError | TempFile {
+  io_java_temp_file(prefix) match {
+    case error: Error => io_java_error(error.message()),
+    case handle: IoHandle => TempFile { path: io_java_temp_file_path(handle), handle }
   }
 }

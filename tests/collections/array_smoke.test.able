@@ -4,6 +4,7 @@ import able.kernel.{Array}
 import able.collections.array
 import able.core.errors.{IndexError}
 import able.core.iteration.{IteratorEnd}
+import able.core.interfaces.{Error, Index, IndexMut}
 
 fn assert(condition: bool, message: String) -> void {
   if condition { return }
@@ -35,13 +36,13 @@ fn check_basic_ops() -> void {
 
   arr.set(idx_out, 9) match {
     case _: IndexError => {},
-    case nil => { raise "set should return IndexError when out of bounds" }
+    case void => { raise "set should return IndexError when out of bounds" }
   }
 
   idx1: i32 = 1
   arr.set(idx1, 7) match {
-    case nil => {},
-    case _: IndexError => { raise "set within bounds should return nil" }
+    case void => {},
+    case _: IndexError => { raise "set within bounds should return void" }
   }
 
   arr.get(idx1) match {
@@ -138,11 +139,63 @@ fn check_map_and_filter() -> void {
   }
 }
 
+fn check_slice() -> void {
+  values := [10, 20, 30, 40]
+
+  values.slice(1_u64, 3_u64) match {
+    case part: Array i32 => {
+      assert(part.size() == 2, "slice should use an end-exclusive range")
+      assert(part.capacity() == 2, "slice result capacity should equal its length")
+      assert(part.read_slot(0) == 20, "slice should copy the first selected value")
+      assert(part.read_slot(1) == 30, "slice should copy the last selected value")
+      part.write_slot(0, 99)
+      assert(values.read_slot(1) == 20, "slice storage should not alias its source")
+    },
+    case _: IndexError => { raise "valid slice should not return IndexError" }
+  }
+
+  values.slice(2_u64, 2_u64) match {
+    case empty: Array i32 => {
+      assert(empty.size() == 0, "empty slice should have no values")
+      assert(empty.capacity() == 0, "empty slice should have zero capacity")
+    },
+    case _: IndexError => { raise "empty slice should not return IndexError" }
+  }
+
+  values.slice(3_u64, 2_u64) match {
+    case _: IndexError => {},
+    case _: Array i32 => { raise "reversed slice bounds should return IndexError" }
+  }
+  values.slice(0_u64, 5_u64) match {
+    case _: IndexError => {},
+    case _: Array i32 => { raise "out-of-range slice end should return IndexError" }
+  }
+}
+
+fn check_completion_results() -> !void {
+  values: Array ?i32 := [7]
+  values.set(0, nil)!
+  assert(values.set(0, nil) == void, "set(nil) should complete with void")
+  values.set(0, nil) or { raise "successful set should skip its handler" }
+  flags := [true]
+  assert(flags.set(0, false) == void, "set(false) should complete with void")
+  assert(flags.get(0) == false, "set should preserve the false element")
+  assigned := (values[0] = nil)
+  assert(assigned == nil, "indexed assignment should preserve its nil RHS")
+  values.set(99, nil) match {
+    case err: IndexError => assert(err.index == 99, "set should preserve bounds payload"),
+    case _ => { raise "out-of-range set should return IndexError" }
+  }
+  void
+}
+
 fn main() -> void {
   check_basic_ops()
   check_first_last_and_empty()
   check_push_all_and_iteration()
   check_map_and_filter()
+  check_slice()
+  check_completion_results() or { err => raise err }
 }
 
 main()

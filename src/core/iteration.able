@@ -8,18 +8,26 @@ struct IteratorEnd {}
 interface Iterator T for Self {
   fn next(self: Self) -> T | IteratorEnd;
 
+  ## Releases resources held by this iterator. Implementations that do not own
+  ## resources inherit this idempotent no-op.
+  fn close(self: Self) -> void {}
+
   fn filter(self: Self, visit: T -> bool) -> Iterator T {
     Iterator T { gen =>
       iter := self
-      loop {
-        iter.next() match {
-          case IteratorEnd {} => { break },
-          case value: T => {
-            if visit(value) {
-              gen.yield(value)
+      do {
+        loop {
+          iter.next() match {
+            case IteratorEnd {} => { break },
+            case value: T => {
+              if visit(value) {
+                gen.yield(value)
+              }
             }
           }
         }
+      } ensure {
+        iter.close()
       }
     }
   }
@@ -27,11 +35,15 @@ interface Iterator T for Self {
   fn map<U>(self: Self, visit: T -> U) -> Iterator U {
     Iterator U { gen =>
       iter := self
-      loop {
-        iter.next() match {
-          case IteratorEnd {} => { break },
-          case value: T => { gen.yield(visit(value)) }
+      do {
+        loop {
+          iter.next() match {
+            case IteratorEnd {} => { break },
+            case value: T => { gen.yield(visit(value)) }
+          }
         }
+      } ensure {
+        iter.close()
       }
     }
   }
@@ -39,16 +51,20 @@ interface Iterator T for Self {
   fn filter_map<U>(self: Self, visit: T -> ?U) -> Iterator U {
     Iterator U { gen =>
       iter := self
-      loop {
-        iter.next() match {
-          case IteratorEnd {} => { break },
-          case value: T => {
-            u := visit(value)
-            if u {
-              gen.yield(u)
+      do {
+        loop {
+          iter.next() match {
+            case IteratorEnd {} => { break },
+            case value: T => {
+              u := visit(value)
+              if u {
+                gen.yield(u)
+              }
             }
           }
         }
+      } ensure {
+        iter.close()
       }
     }
   }
@@ -56,14 +72,23 @@ interface Iterator T for Self {
   fn collect<C>(self: Self) -> C where C: Default + Extend T {
     acc: C := C.default();
     iter := self
-    loop {
-      iter.next() match {
-        case IteratorEnd {} => { break },
-        case value: T => { acc = acc.extend(value) }
+    do {
+      loop {
+        iter.next() match {
+          case IteratorEnd {} => { break },
+          case value: T => { acc = acc.extend(value) }
+        }
       }
+    } ensure {
+      iter.close()
     }
     acc
   }
+}
+
+## Iterators with a non-consuming count of remaining elements.
+interface SizedIterator T for Self : Iterator T {
+  fn size(self: Self) -> u64
 }
 
 ## Types that can produce iterators (for loops, comprehensions).
@@ -71,12 +96,16 @@ interface Iterator T for Self {
 interface Iterable T for Self {
   fn each(self: Self, visit: T -> void) -> void {
     it := self.iterator();
-    loop {
-      nxt := it.next();
-      nxt match {
-        case IteratorEnd {} => { break },
-        case value => visit(value)
+    do {
+      loop {
+        nxt := it.next();
+        nxt match {
+          case IteratorEnd {} => { break },
+          case value => visit(value)
+        }
       }
+    } ensure {
+      it.close()
     }
   }
 

@@ -1,0 +1,156 @@
+package regex
+
+import able.kernel.{Array}
+import able.core.interfaces.{Error}
+import able.text.automata.{NFA, DFA, AutomataError, NFATransition, NFASymbol, NFAEpsilon, NFAStartAnchor, NFAEndAnchor, NFALineStartAnchor, NFALineEndAnchor, NFAGroupStart, NFAGroupEnd, NFAChar, NFASimpleFoldChar, NFAAny, NFACharRange, NFACharSet, NFASimpleFoldCharSet}
+
+struct RegexProgram {
+  nfa: NFA,
+  captures: Array RegexProgramCapture
+}
+
+struct RegexProgramCapture {
+  index: i32,
+  name: ?String
+}
+
+fn regex_program_clone_i32s(values: Array i32) -> Array i32 {
+  result: Array i32 := Array.with_capacity(values.len())
+  idx := 0
+  loop {
+    if idx >= values.len() { break }
+    result.push(values.read_slot(idx))
+    idx = idx + 1
+  }
+  result
+}
+
+fn regex_program_clone_chars(values: Array char) -> Array char {
+  result: Array char := Array.with_capacity(values.len())
+  idx := 0
+  loop {
+    if idx >= values.len() { break }
+    result.push(values.read_slot(idx))
+    idx = idx + 1
+  }
+  result
+}
+
+fn regex_program_clone_ranges(values: Array NFACharRange) -> Array NFACharRange {
+  result: Array NFACharRange := Array.with_capacity(values.len())
+  idx := 0
+  loop {
+    if idx >= values.len() { break }
+    result.push(values.read_slot(idx))
+    idx = idx + 1
+  }
+  result
+}
+
+fn regex_program_clone_symbol(symbol: NFASymbol) -> NFASymbol {
+  symbol match {
+    case NFAEpsilon {} => NFAEpsilon {},
+    case NFAStartAnchor {} => NFAStartAnchor {},
+    case NFAEndAnchor {} => NFAEndAnchor {},
+    case NFALineStartAnchor {} => NFALineStartAnchor {},
+    case NFALineEndAnchor {} => NFALineEndAnchor {},
+    case NFAGroupStart { group_index } => NFAGroupStart { group_index },
+    case NFAGroupEnd { group_index } => NFAGroupEnd { group_index },
+    case NFAChar { value } => NFAChar { value },
+    case NFASimpleFoldChar { value } => NFASimpleFoldChar { value },
+    case NFAAny { include_newline } => NFAAny { include_newline },
+    case NFACharSet { chars, ranges, negated } => NFACharSet {
+      chars: regex_program_clone_chars(chars),
+      ranges: regex_program_clone_ranges(ranges),
+      negated: negated
+    },
+    case NFASimpleFoldCharSet { chars, ranges, negated } => NFASimpleFoldCharSet {
+      chars: regex_program_clone_chars(chars),
+      ranges: regex_program_clone_ranges(ranges),
+      negated: negated
+    }
+  }
+}
+
+fn regex_program_clone_nfa(value: NFA) -> NFA {
+  transitions: Array NFATransition := Array.with_capacity(value.transitions.len())
+  idx := 0
+  loop {
+    if idx >= value.transitions.len() { break }
+    transition := value.transitions.read_slot(idx)
+    transitions.push(NFATransition {
+      from: transition.from,
+      to: transition.to,
+      symbol: regex_program_clone_symbol(transition.symbol)
+    })
+    idx = idx + 1
+  }
+  NFA {
+    start_state: value.start_state,
+    accept_states: regex_program_clone_i32s(value.accept_states),
+    transitions: transitions,
+    state_count: value.state_count
+  }
+}
+
+fn regex_program_captures(values: Array RegexCaptureInfo) -> Array RegexProgramCapture {
+  result: Array RegexProgramCapture := Array.with_capacity(values.len())
+  idx := 0
+  loop {
+    if idx >= values.len() { break }
+    result.push(RegexProgramCapture { index: idx, name: values.read_slot(idx).name })
+    idx = idx + 1
+  }
+  result
+}
+
+fn regex_program_clone_captures(values: Array RegexProgramCapture) -> Array RegexProgramCapture {
+  result: Array RegexProgramCapture := Array.with_capacity(values.len())
+  idx := 0
+  loop {
+    if idx >= values.len() { break }
+    result.push(values.read_slot(idx))
+    idx = idx + 1
+  }
+  result
+}
+
+fn regex_program_snapshot(handle: RegexHandle) -> RegexProgram {
+  RegexProgram {
+    nfa: regex_program_clone_nfa(handle.nfa),
+    captures: regex_program_captures(handle.capture_infos)
+  }
+}
+
+fn regex_program_dfa_compatible(nfa: NFA) -> bool {
+  idx := 0
+  loop {
+    if idx >= nfa.transitions.len() { break }
+    nfa.transitions.read_slot(idx).symbol match {
+      case NFAEpsilon {} => {},
+      case NFAChar {} => {},
+      case _ => { return false }
+    }
+    idx = idx + 1
+  }
+  true
+}
+
+methods RegexProgram {
+  fn nfa_snapshot(self: Self) -> NFA {
+    regex_program_clone_nfa(self.nfa)
+  }
+
+  fn captured_names(self: Self) -> Array RegexProgramCapture {
+    regex_program_clone_captures(self.captures)
+  }
+
+  fn dfa_snapshot(self: Self) -> DFA | Error {
+    if !regex_program_dfa_compatible(self.nfa) {
+      return AutomataError {
+        message: "regex program DFA export supports only literal and epsilon transitions"
+      }
+    }
+    self.nfa_snapshot().to_dfa()
+  }
+}

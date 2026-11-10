@@ -1,7 +1,7 @@
 package term
 
 import able.kernel.{Array, pop}
-import able.io.{BufferedReader, IOError, unwrap, unwrap_void, read, write_all, bytes_to_string, string_to_bytes, stdin, stdout}
+import able.io.{BufferedReader, IOError, unwrap, unwrap_void, read, write_all, bytes_to_string, string_to_bytes, stdin, stdout, io_java_error}
 
 prelude go {
 import (
@@ -73,7 +73,7 @@ func termErrorKind(err error) string {
     return "NotFound"
   case errors.Is(err, os.ErrExist):
     return "AlreadyExists"
-  case errors.Is(err, os.ErrInvalid):
+  case errors.Is(err, os.ErrInvalid) || errors.Is(err, syscall.EINVAL):
     return "InvalidInput"
   case errors.Is(err, os.ErrClosed):
     return "Closed"
@@ -107,6 +107,10 @@ func supportsLinuxAmd64Termios() bool {
 func isTTY(file *os.File) bool {
   if file == nil {
     return false
+  }
+  if supportsLinuxAmd64Termios() {
+    var state linuxTermios
+    return linuxIoctlTermios(file.Fd(), linuxIoctlGetTermios, &state) == nil
   }
   info, err := file.Stat()
   if err != nil {
@@ -199,6 +203,33 @@ function termSizeFromStream(stream) {
 struct TermSize {
   rows: i32,
   cols: i32
+}
+
+extern java fn term_is_tty(handle: IoHandle) -> bool { return Terminal.isTTY(handle); }
+extern java fn term_is_raw_mode(handle: IoHandle) -> bool { return Terminal.isRaw(handle); }
+
+extern java fn term_java_set_raw_mode(handle: IoHandle, enabled: bool) -> !void {
+  try { Terminal.setRaw(handle, enabled); }
+  catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
+}
+
+extern java fn term_java_get_size(handle: IoHandle) -> !Array i32 {
+  try { return Terminal.size(handle); }
+  catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
+}
+
+fn term_set_raw_mode(handle: IoHandle, enabled: bool) -> IOError | void {
+  term_java_set_raw_mode(handle, enabled) match {
+    case error: Error => io_java_error(error.message()),
+    case _: void => {}
+  }
+}
+
+fn term_get_size(handle: IoHandle) -> IOError | TermSize {
+  term_java_get_size(handle) match {
+    case error: Error => io_java_error(error.message()),
+    case values: Array i32 => TermSize { rows: values.read_slot(0), cols: values.read_slot(1) }
+  }
 }
 
 extern typescript fn term_is_tty(handle: IoHandle) -> bool {

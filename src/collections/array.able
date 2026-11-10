@@ -23,12 +23,12 @@ methods Array T {
     arr.read_slot(idx)
   }
 
-  fn set(self: Self, idx: i32, value: T) -> !nil {
+  fn set(self: Self, idx: i32, value: T) -> !void {
     arr := self
     count := arr.len()
     if idx < 0 || idx >= count { return IndexError { index: idx, length: count } }
     arr.write_slot(idx, value)
-    nil
+    void
   }
 
   fn first(self: Self) -> ?T {
@@ -41,6 +41,24 @@ methods Array T {
     count := self.len()
     if count == 0 { return nil }
     self.read_slot(count - 1)
+  }
+
+  ## Returns an independently-backed shallow copy of [start, end).
+  fn slice(self: Self, start: u64, end: u64) -> !Array T {
+    count := self.size()
+    if start > end || end > count {
+      return IndexError { index: start as i64, length: count as i64 }
+    }
+
+    length := (end - start) as i32
+    result: Array T := Array.with_capacity(length)
+    index := start
+    loop {
+      if index >= end { break }
+      result.push(self.read_slot(index as i32))
+      index = index + 1_u64
+    }
+    result
   }
 
   fn push_all(self: Self, values: Array T) -> void {
@@ -149,9 +167,7 @@ impl Index i32 T for Array T {
 
 impl IndexMut i32 T for Array T {
   fn set(self: Self, idx: i32, value: T) -> !void {
-    self.set(idx, value) match {
-      case nil => {},
-      case err => err
-    }
+    self.set(idx, value)!
+    void
   }
 }

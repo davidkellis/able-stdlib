@@ -1,0 +1,125 @@
+package fs
+
+import able.io.{io_error_from_host, io_java_decode_error}
+
+extern java fn fs_java_open(path: String, read: bool, write: bool, append: bool, create: bool, truncate: bool, mode: i32) -> !IoHandle {
+  try { return FileSystem.open(path, read, write, append, create, truncate, mode); }
+  catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
+}
+
+extern java fn fs_java_stat(path: String) -> !Array i64 {
+  try { return FileSystem.stat(path); }
+  catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
+}
+
+extern java fn fs_java_read_dir(path: String) -> !Array (Array String) {
+  try { return FileSystem.readDirectory(path); }
+  catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
+}
+
+extern java fn fs_java_read_bytes(path: String) -> !Array u8 {
+  try { return FileSystem.readBytes(path); }
+  catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
+}
+
+extern java fn fs_java_read_text(path: String) -> !String {
+  try { return FileSystem.readText(path); }
+  catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
+}
+
+extern java fn fs_java_read_lines(path: String) -> !Array String {
+  try { return FileSystem.readLines(path); }
+  catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
+}
+
+extern java fn fs_java_read_prefix(path: String, count: i32) -> !String {
+  try { return FileSystem.readPrefix(path, count); }
+  catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
+}
+
+extern java fn fs_java_mkdir(path: String, recursive: bool) -> Array String { return FileSystem.mkdir(path, recursive); }
+extern java fn fs_java_remove(path: String, recursive: bool) -> Array String { return FileSystem.remove(path, recursive); }
+extern java fn fs_java_rename(source: String, destination: String) -> Array String { return FileSystem.rename(source, destination); }
+extern java fn fs_java_copy_file(source: String, destination: String) -> Array String { return FileSystem.copyFile(source, destination); }
+extern java fn fs_java_copy_dir(source: String, destination: String) -> Array String { return FileSystem.copyDirectory(source, destination); }
+extern java fn fs_java_touch(path: String) -> Array String { return FileSystem.touch(path); }
+
+extern java fn fs_normalize_newlines_fast(value: String) -> String { return FileText.normalize(value); }
+extern java fn fs_split_lines_fast(value: String) -> Array String { return FileText.split(value); }
+
+fn fs_java_error(message: String, path: String) -> IOError {
+  status := io_java_decode_error(message)
+  io_error_from_host(status.read_slot(0), status.read_slot(1), path)
+}
+
+fn fs_java_status(status: Array String) -> IOError | void {
+  if status.read_slot(0) == "" {} else { io_error_from_host(status.read_slot(0), status.read_slot(1), status.read_slot(2)) }
+}
+
+fn fs_open(path: String, flags: FsOpenFlags, mode: ?FsMode) -> IOError | IoHandle {
+  permission := mode match {
+    case nil => 420,
+    case value: FsMode => if value.bits == 0 { 420 } else { value.bits }
+  }
+  fs_java_open(path, flags.read, flags.write, flags.append, flags.create, flags.truncate, permission) match {
+    case error: Error => fs_java_error(error.message(), path),
+    case handle: IoHandle => handle
+  }
+}
+
+fn fs_stat(path: String) -> IOError | FsMetadata {
+  fs_java_stat(path) match {
+    case error: Error => fs_java_error(error.message(), path),
+    case data: Array i64 => FsMetadata {
+      size: data.read_slot(0), is_dir: data.read_slot(1) != 0_i64, is_file: data.read_slot(2) != 0_i64, modified_ms: data.read_slot(3)
+    }
+  }
+}
+
+fn fs_read_dir(path: String) -> IOError | Array DirEntry {
+  fs_java_read_dir(path) match {
+    case error: Error => fs_java_error(error.message(), path),
+    case rows: Array (Array String) => {
+      entries: Array DirEntry := Array.new()
+      for row in rows {
+        entries.push(DirEntry { name: row.read_slot(0), path: row.read_slot(1), is_dir: row.read_slot(2) == "1", is_file: row.read_slot(3) == "1" })
+      }
+      entries
+    }
+  }
+}
+
+fn fs_read_bytes_fast(path: String) -> IOError | Array u8 {
+  fs_java_read_bytes(path) match {
+    case error: Error => fs_java_error(error.message(), path),
+    case bytes: Array u8 => bytes
+  }
+}
+
+fn fs_read_text_fast(path: String) -> IOError | String {
+  fs_java_read_text(path) match {
+    case error: Error => fs_java_error(error.message(), path),
+    case text: String => text
+  }
+}
+
+fn fs_read_lines_fast(path: String) -> IOError | Array String {
+  fs_java_read_lines(path) match {
+    case error: Error => fs_java_error(error.message(), path),
+    case lines: Array String => lines
+  }
+}
+
+fn fs_read_lines_prefix_text_fast(path: String, count: i32) -> IOError | String {
+  fs_java_read_prefix(path, count) match {
+    case error: Error => fs_java_error(error.message(), path),
+    case text: String => text
+  }
+}
+
+fn fs_mkdir(path: String, recursive: bool) -> IOError | void { fs_java_status(fs_java_mkdir(path, recursive)) }
+fn fs_remove(path: String, recursive: bool) -> IOError | void { fs_java_status(fs_java_remove(path, recursive)) }
+fn fs_rename(source: String, destination: String) -> IOError | void { fs_java_status(fs_java_rename(source, destination)) }
+fn fs_copy_file(source: String, destination: String) -> IOError | void { fs_java_status(fs_java_copy_file(source, destination)) }
+fn fs_copy_dir(source: String, destination: String) -> IOError | void { fs_java_status(fs_java_copy_dir(source, destination)) }
+fn fs_touch(path: String) -> IOError | void { fs_java_status(fs_java_touch(path)) }

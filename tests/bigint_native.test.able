@@ -1,0 +1,65 @@
+package bigint_native_specs
+
+import able.numbers.bigint_native.{BigIntRef}
+import able.spec.*
+
+describe("BigIntRef") { suite =>
+  suite.module_path("numbers/bigint_native")
+
+  suite.it("mutates arithmetic results without reallocating Able values") { _ctx =>
+    a := BigIntRef.new(1234567890123456789_i64)
+    b := BigIntRef.new(987654321_i64)
+    result := BigIntRef.zero()
+
+    result.add(a, b)
+    expect(result.to_string()).to(eq("1234567891111111110"))
+
+    result.sub(result, b)
+    expect(result.to_string()).to(eq("1234567890123456789"))
+
+    result.mul_i64(result, 10_i64)
+    expect(result.to_string()).to(eq("12345678901234567890"))
+
+    result.div_i64(result, 3_i64)
+    expect(result.to_string()).to(eq("4115226300411522630"))
+  }
+
+  suite.it("supports clone, compare, set, and small extraction") { _ctx =>
+    value := BigIntRef.new(42_i64)
+    clone := value.clone()
+    expect(value.compare(clone)).to(eq(0))
+
+    value.set_i64(100_i64)
+    expect(value.compare(clone)).to(eq(1))
+    expect(clone.to_i64()).to(eq(42_i64))
+    expect(value.compare_i64(100_i64)).to(eq(0))
+    expect(value.to_string()).to(eq("100"))
+  }
+
+  suite.it("supports left shift on a reused receiver") { _ctx =>
+    value := BigIntRef.new(21_i64)
+    result := BigIntRef.zero()
+
+    result.lsh(value, 1)
+    expect(result.to_string()).to(eq("42"))
+
+    result.lsh(result, 3)
+    expect(result.to_string()).to(eq("336"))
+  }
+
+  suite.it("supports repeated division with a reused receiver") { _ctx =>
+    numer := BigIntRef.new(9876543210_i64)
+    denom := BigIntRef.new(9_i64)
+    result := BigIntRef.zero()
+
+    result.div(numer, denom)
+    expect(result.to_string()).to(eq("1097393690"))
+
+    result.div_i64(result, 5_i64)
+    expect(result.to_string()).to(eq("219478738"))
+
+    result.div(result, denom)
+    expect(result.to_string()).to(eq("24386526"))
+  }
+
+}

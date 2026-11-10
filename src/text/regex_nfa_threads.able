@@ -1,0 +1,39 @@
+package regex
+
+import able.kernel.{Array}
+
+## Parallel primitive storage avoids one nominal allocation per active NFA thread.
+struct RegexNFAThreads {
+  states: Array i32,
+  starts: Array i32,
+  captures: Array (Array RegexCaptureTag),
+  used: i32
+}
+
+fn regex_nfa_threads_new(capacity: i32) -> RegexNFAThreads {
+  RegexNFAThreads {
+    states: Array.with_capacity(capacity),
+    starts: Array.with_capacity(capacity),
+    captures: Array.with_capacity(capacity),
+    used: 0
+  }
+}
+
+fn regex_nfa_threads_retain_from(threads: RegexNFAThreads, minimum_start: i32) -> void {
+  read_idx := 0
+  write_idx := 0
+  loop {
+    if read_idx >= threads.used { break }
+    start := threads.starts.read_slot(read_idx)
+    if start >= minimum_start {
+      if write_idx != read_idx {
+        threads.states.write_slot(write_idx, threads.states.read_slot(read_idx))
+        threads.starts.write_slot(write_idx, start)
+        threads.captures.write_slot(write_idx, threads.captures.read_slot(read_idx))
+      }
+      write_idx = write_idx + 1
+    }
+    read_idx = read_idx + 1
+  }
+  threads.used = write_idx
+}

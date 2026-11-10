@@ -1,6 +1,6 @@
 package numeric
 import able.core.errors.{DivisionByZeroError, OverflowError}
-import able.core.interfaces.{Error}
+import able.core.interfaces.{Error, Add, Sub, Mul, Div, Neg, Eq, Ord, Ordering, Less, Equal, Greater}
 import able.core.options.{Result}
 import able.kernel.{Ratio, ratio_from_float}
 
@@ -337,13 +337,19 @@ impl FloorOps for i64 {
 impl FloorOps for u32 {
   fn div_floor(self: Self, rhs: u32) -> u32 { self // rhs }
   fn mod_floor(self: Self, rhs: u32) -> u32 { self % rhs }
-  fn div_mod_floor(self: Self, rhs: u32) -> DivModResult u32 { self /% rhs }
+  fn div_mod_floor(self: Self, rhs: u32) -> DivModResult u32 {
+    pair := self /% rhs
+    DivModResult u32 { quotient: pair.quotient, remainder: pair.remainder }
+  }
 }
 
 impl FloorOps for u64 {
   fn div_floor(self: Self, rhs: u64) -> u64 { self // rhs }
   fn mod_floor(self: Self, rhs: u64) -> u64 { self % rhs }
-  fn div_mod_floor(self: Self, rhs: u64) -> DivModResult u64 { self /% rhs }
+  fn div_mod_floor(self: Self, rhs: u64) -> DivModResult u64 {
+    pair := self /% rhs
+    DivModResult u64 { quotient: pair.quotient, remainder: pair.remainder }
+  }
 }
 
 fn div_floor<T>(lhs: T, rhs: T) -> T where T: FloorOps { lhs.div_floor(rhs) }
@@ -375,4 +381,41 @@ fn ratio_eq(lhs: Ratio, rhs: Ratio) -> bool {
 
 fn ratio_lt(lhs: Ratio, rhs: Ratio) -> bool {
   (lhs.num as i128 * rhs.den as i128) < (rhs.num as i128 * lhs.den as i128)
+}
+
+impl Add Ratio Ratio for Ratio {
+  fn add(self: Self, rhs: Ratio) -> Ratio { ratio_add(self, rhs) }
+}
+
+impl Sub Ratio Ratio for Ratio {
+  fn sub(self: Self, rhs: Ratio) -> Ratio { ratio_sub(self, rhs) }
+}
+
+impl Mul Ratio Ratio for Ratio {
+  fn mul(self: Self, rhs: Ratio) -> Ratio { ratio_mul(self, rhs) }
+}
+
+impl Div Ratio Ratio for Ratio {
+  fn div(self: Self, rhs: Ratio) -> Ratio { ratio_div(self, rhs) }
+}
+
+impl Neg Ratio for Ratio {
+  fn neg(self: Self) -> Ratio { ratio_normalize(-(self.num as i128), self.den as i128) }
+}
+
+impl Eq for Ratio {
+  fn eq(self: Self, other: Self) -> bool {
+    (self.num as i128 * other.den as i128) == (other.num as i128 * self.den as i128)
+  }
+}
+
+private fn ratio_compare(lhs: Ratio, rhs: Ratio) -> Ordering {
+  if ratio_lt(lhs, rhs) { Less }
+  elsif ratio_lt(rhs, lhs) { Greater }
+  else { Equal }
+}
+
+impl Ord for Ratio {
+  fn partial_cmp(self: Self, other: Self) -> Ordering { ratio_compare(self, other) }
+  fn cmp(self: Self, other: Self) -> Ordering { ratio_compare(self, other) }
 }

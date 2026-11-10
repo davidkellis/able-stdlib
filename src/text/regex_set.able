@@ -1,0 +1,506 @@
+package regex
+
+import able.kernel.{Array}
+import able.core.interfaces.{Error}
+import able.core.iteration.{Iterator, IteratorEnd}
+import able.text.automata.{NFA, NFATransition, NFAEpsilon}
+
+struct RegexSetHandle {
+  nfa: NFA,
+  transition_index: RegexNFAIndex,
+  accept_pattern_indices: Array i32,
+  capture_count: i32
+}
+
+struct RegexSetMatch {
+  pattern_index: u64,
+  span: Span
+}
+
+struct RegexSetIter {
+  matches: Array RegexSetMatch,
+  offset: i32
+}
+
+struct RegexSetCandidate {
+  found: bool,
+  start: i32,
+  end: i32,
+  pattern_matches: Array bool
+}
+
+fn regex_set_max_capture_count(patterns: Array Regex) -> i32 {
+  result := 0
+  idx := 0
+  loop {
+    if idx >= patterns.len() { break }
+    count := patterns.read_slot(idx).program.capture_count
+    if count > result { result = count }
+    idx = idx + 1
+  }
+  result
+}
+
+fn regex_set_combined_program(patterns: Array Regex) -> RegexSetHandle {
+  transitions: Array NFATransition := Array.with_capacity(8)
+  accept_states: Array i32 := Array.with_capacity(patterns.len())
+  accept_pattern_indices: Array i32 := Array.with_capacity(1)
+  accept_pattern_indices.push(-1)
+  state_offset := 1
+  pattern_idx := 0
+
+  loop {
+    if pattern_idx >= patterns.len() { break }
+    source := patterns.read_slot(pattern_idx).program.nfa
+    source_state_idx := 0
+    loop {
+      if source_state_idx >= source.state_count { break }
+      accept_pattern_indices.push(-1)
+      source_state_idx = source_state_idx + 1
+    }
+
+    transitions.push(NFATransition {
+      from: 0,
+      to: state_offset + source.start_state,
+      symbol: NFAEpsilon {}
+    })
+
+    transition_idx := 0
+    loop {
+      if transition_idx >= source.transitions.len() { break }
+      transition := source.transitions.read_slot(transition_idx)
+      transitions.push(NFATransition {
+        from: state_offset + transition.from,
+        to: state_offset + transition.to,
+        symbol: transition.symbol
+      })
+      transition_idx = transition_idx + 1
+    }
+
+    accept_idx := 0
+    loop {
+      if accept_idx >= source.accept_states.len() { break }
+      accept_state := state_offset + source.accept_states.read_slot(accept_idx)
+      accept_states.push(accept_state)
+      accept_pattern_indices.write_slot(accept_state, pattern_idx)
+      accept_idx = accept_idx + 1
+    }
+
+    state_offset = state_offset + source.state_count
+    pattern_idx = pattern_idx + 1
+  }
+
+  nfa := NFA {
+    start_state: 0,
+    accept_states,
+    transitions,
+    state_count: state_offset
+  }
+  RegexSetHandle {
+    nfa,
+    transition_index: regex_nfa_transition_index(nfa),
+    accept_pattern_indices,
+    capture_count: regex_set_max_capture_count(patterns)
+  }
+}
+
+fn regex_set_record_matches(
+  program: RegexSetHandle,
+  threads: RegexNFAThreads,
+  matched: Array bool
+) -> void {
+  idx := 0
+  loop {
+    if idx >= threads.used { break }
+    state := threads.states.read_slot(idx)
+    if state >= 0 && state < program.accept_pattern_indices.len() {
+      pattern_idx := program.accept_pattern_indices.read_slot(state)
+      if pattern_idx >= 0 { matched.write_slot(pattern_idx, true) }
+    }
+    idx = idx + 1
+  }
+}
+
+fn regex_set_all_matched(matched: Array bool) -> bool {
+  idx := 0
+  loop {
+    if idx >= matched.len() { break }
+    if !matched.read_slot(idx) { return false }
+    idx = idx + 1
+  }
+  true
+}
+
+fn regex_set_matched_indices(matched: Array bool) -> Array u64 {
+  result: Array u64 := Array.with_capacity(matched.len())
+  idx := 0
+  loop {
+    if idx >= matched.len() { break }
+    if matched.read_slot(idx) { result.push(idx as u64) }
+    idx = idx + 1
+  }
+  result
+}
+
+fn regex_set_new_match_flags(pattern_count: i32) -> Array bool {
+  result: Array bool := Array.with_capacity(pattern_count)
+  idx := 0
+  loop {
+    if idx >= pattern_count { break }
+    result.push(false)
+    idx = idx + 1
+  }
+  result
+}
+
+fn regex_set_matches(program: RegexSetHandle, haystack: String, pattern_count: i32) -> Array u64 {
+  matched := regex_set_new_match_flags(pattern_count)
+  if pattern_count == 0 {
+    empty: Array u64 := Array.new()
+    return empty
+  }
+
+  values := regex_codepoints(haystack)
+  input_end := regex_codepoints_end(values)
+  threads := regex_nfa_threads_new(program.nfa.state_count)
+  spare_threads := regex_nfa_threads_new(program.nfa.state_count)
+  scratch := regex_nfa_threads_new(4)
+  initial_captures := regex_nfa_new_captures(program.capture_count)
+  idx = 0
+  loop {
+    boundary := input_end
+    if idx < values.len() { boundary = values.read_slot(idx).start }
+    at_line_start := idx == 0
+    if idx > 0 && regex_is_newline(values.read_slot(idx - 1).value) {
+      at_line_start = true
+    }
+    at_line_end := false
+    if idx < values.len() && regex_is_newline(values.read_slot(idx).value) {
+      at_line_end = true
+    }
+    regex_nfa_add_closure(
+      program.nfa,
+      program.transition_index,
+      scratch,
+      threads,
+      program.nfa.start_state,
+      boundary,
+      initial_captures,
+      boundary,
+      input_end,
+      at_line_start,
+      at_line_end
+    )
+    regex_set_record_matches(program, threads, matched)
+    if regex_set_all_matched(matched) { return regex_set_matched_indices(matched) }
+
+    if idx >= values.len() { break }
+    value := values.read_slot(idx)
+    next_line_start := regex_is_newline(value.value)
+    next_line_end := false
+    if idx + 1 < values.len() && regex_is_newline(values.read_slot(idx + 1).value) {
+      next_line_end = true
+    }
+    previous_threads := threads
+    threads = regex_nfa_move(
+      program.nfa,
+      program.transition_index,
+      scratch,
+      threads,
+      spare_threads,
+      value.value,
+      value.end,
+      input_end,
+      next_line_start,
+      next_line_end
+    )
+    spare_threads = previous_threads
+    regex_set_record_matches(program, threads, matched)
+    if regex_set_all_matched(matched) { return regex_set_matched_indices(matched) }
+    idx = idx + 1
+  }
+  regex_set_matched_indices(matched)
+}
+
+fn regex_set_accepting_start(
+  program: RegexSetHandle,
+  threads: RegexNFAThreads
+) -> ?i32 {
+  result: ?i32 := nil
+  idx := 0
+  loop {
+    if idx >= threads.used { break }
+    state := threads.states.read_slot(idx)
+    start := threads.starts.read_slot(idx)
+    if state >= 0 && state < program.accept_pattern_indices.len() &&
+        program.accept_pattern_indices.read_slot(state) >= 0 {
+      result match {
+        case nil => result = start,
+        case existing: i32 => {
+          if start < existing { result = start }
+        }
+      }
+    }
+    idx = idx + 1
+  }
+  result
+}
+
+fn regex_set_record_accepts_at_start(
+  program: RegexSetHandle,
+  threads: RegexNFAThreads,
+  start: i32,
+  matched: Array bool
+) -> void {
+  idx := 0
+  loop {
+    if idx >= threads.used { break }
+    state := threads.states.read_slot(idx)
+    if threads.starts.read_slot(idx) == start && state >= 0 && state < program.accept_pattern_indices.len() {
+      pattern_idx := program.accept_pattern_indices.read_slot(state)
+      if pattern_idx >= 0 { matched.write_slot(pattern_idx, true) }
+    }
+    idx = idx + 1
+  }
+}
+
+fn regex_set_candidate_new(pattern_count: i32) -> RegexSetCandidate {
+  RegexSetCandidate {
+    found: false,
+    start: 0,
+    end: 0,
+    pattern_matches: regex_set_new_match_flags(pattern_count)
+  }
+}
+
+fn regex_set_candidate_clear(candidate: RegexSetCandidate, pattern_count: i32) -> void {
+  candidate.found = false
+  candidate.start = 0
+  candidate.end = 0
+  candidate.pattern_matches = regex_set_new_match_flags(pattern_count)
+}
+
+fn regex_set_candidate_consider(
+  candidate: RegexSetCandidate,
+  program: RegexSetHandle,
+  threads: RegexNFAThreads,
+  boundary: i32,
+  pattern_count: i32
+) -> void {
+  regex_set_accepting_start(program, threads) match {
+    case nil => {},
+    case start: i32 => {
+      if !candidate.found || start < candidate.start || start == candidate.start {
+        candidate.found = true
+        candidate.start = start
+        candidate.end = boundary
+        candidate.pattern_matches = regex_set_new_match_flags(pattern_count)
+        regex_set_record_accepts_at_start(program, threads, start, candidate.pattern_matches)
+      }
+    }
+  }
+}
+
+fn regex_set_next_boundary(values: Array RegexCodePoint, offset: i32) -> i32 {
+  idx := regex_input_start_index(values, offset)
+  if idx >= values.len() { return regex_codepoints_end(values) }
+  values.read_slot(idx).end
+}
+
+fn regex_set_append_candidate(
+  result: Array RegexSetMatch,
+  candidate: RegexSetCandidate
+) -> RegexByteSpan {
+  span := RegexByteSpan { start: candidate.start, end: candidate.end }
+  idx := 0
+  loop {
+    if idx >= candidate.pattern_matches.len() { break }
+    if candidate.pattern_matches.read_slot(idx) {
+      result.push(RegexSetMatch {
+        pattern_index: idx as u64,
+        span: Span { start: to_u64(span.start), end: to_u64(span.end) }
+      })
+    }
+    idx = idx + 1
+  }
+  span
+}
+
+fn regex_set_finalize_decidable(
+  result: Array RegexSetMatch,
+  candidate: RegexSetCandidate,
+  program: RegexSetHandle,
+  threads: RegexNFAThreads,
+  values: Array RegexCodePoint,
+  boundary: i32,
+  pattern_count: i32
+) -> void {
+  if !candidate.found || regex_nfa_has_thread_start(threads, candidate.start) {
+    return
+  }
+  span := regex_set_append_candidate(result, candidate)
+  next_start := span.end
+  if span.start == span.end && span.end < regex_codepoints_end(values) {
+    next_start = regex_set_next_boundary(values, span.end)
+  }
+  regex_nfa_threads_retain_from(threads, next_start)
+  regex_set_candidate_clear(candidate, pattern_count)
+  regex_set_candidate_consider(candidate, program, threads, boundary, pattern_count)
+}
+
+fn regex_set_finalize_eof(
+  result: Array RegexSetMatch,
+  candidate: RegexSetCandidate,
+  program: RegexSetHandle,
+  threads: RegexNFAThreads,
+  values: Array RegexCodePoint,
+  boundary: i32,
+  pattern_count: i32
+) -> void {
+  loop {
+    if !candidate.found { break }
+    span := regex_set_append_candidate(result, candidate)
+    next_start := span.end
+    if span.start == span.end {
+      regex_set_candidate_clear(candidate, pattern_count)
+      if span.end >= regex_codepoints_end(values) { break }
+      next_start = regex_set_next_boundary(values, span.end)
+    } else {
+      regex_set_candidate_clear(candidate, pattern_count)
+    }
+    regex_nfa_threads_retain_from(threads, next_start)
+    regex_set_candidate_consider(candidate, program, threads, boundary, pattern_count)
+  }
+}
+
+fn regex_set_span_matches(
+  program: RegexSetHandle,
+  haystack: String,
+  pattern_count: i32
+) -> Array RegexSetMatch {
+  result: Array RegexSetMatch := Array.new()
+  if pattern_count == 0 { return result }
+
+  values := regex_codepoints(haystack)
+  input_end := regex_codepoints_end(values)
+  threads := regex_nfa_threads_new(program.nfa.state_count)
+  spare_threads := regex_nfa_threads_new(program.nfa.state_count)
+  scratch := regex_nfa_threads_new(4)
+  initial_captures := regex_nfa_new_captures(program.capture_count)
+  candidate := regex_set_candidate_new(pattern_count)
+  idx := 0
+  loop {
+    boundary := input_end
+    if idx < values.len() { boundary = values.read_slot(idx).start }
+    at_line_start := idx == 0
+    if idx > 0 && regex_is_newline(values.read_slot(idx - 1).value) {
+      at_line_start = true
+    }
+    at_line_end := false
+    if idx < values.len() && regex_is_newline(values.read_slot(idx).value) {
+      at_line_end = true
+    }
+    regex_nfa_add_closure(
+      program.nfa,
+      program.transition_index,
+      scratch,
+      threads,
+      program.nfa.start_state,
+      boundary,
+      initial_captures,
+      boundary,
+      input_end,
+      at_line_start,
+      at_line_end
+    )
+    regex_set_candidate_consider(candidate, program, threads, boundary, pattern_count)
+    regex_set_finalize_decidable(
+      result,
+      candidate,
+      program,
+      threads,
+      values,
+      boundary,
+      pattern_count
+    )
+
+    if idx >= values.len() { break }
+    value := values.read_slot(idx)
+    next_line_start := regex_is_newline(value.value)
+    next_line_end := false
+    if idx + 1 < values.len() && regex_is_newline(values.read_slot(idx + 1).value) {
+      next_line_end = true
+    }
+    previous_threads := threads
+    threads = regex_nfa_move(
+      program.nfa,
+      program.transition_index,
+      scratch,
+      threads,
+      spare_threads,
+      value.value,
+      value.end,
+      input_end,
+      next_line_start,
+      next_line_end
+    )
+    spare_threads = previous_threads
+    regex_set_candidate_consider(candidate, program, threads, value.end, pattern_count)
+    regex_set_finalize_decidable(
+      result,
+      candidate,
+      program,
+      threads,
+      values,
+      value.end,
+      pattern_count
+    )
+    idx = idx + 1
+  }
+  regex_set_finalize_eof(result, candidate, program, threads, values, input_end, pattern_count)
+  result
+}
+
+impl Iterator RegexSetMatch for RegexSetIter {
+  fn next(self: Self) -> RegexSetMatch | IteratorEnd {
+    if self.offset >= self.matches.len() { return IteratorEnd {} }
+    result := self.matches.read_slot(self.offset)
+    self.offset = self.offset + 1
+    result
+  }
+}
+
+methods RegexSet {
+  fn compile(patterns: Array String) -> RegexSet | Error {
+    RegexSet.compile_with_options(patterns, RegexOptions.default())
+  }
+
+  fn compile_with_options(patterns: Array String, options: RegexOptions) -> RegexSet | Error {
+    compiled: Array Regex := Array.with_capacity(patterns.len())
+    idx := 0
+    loop {
+      if idx >= patterns.len() { break }
+      Regex.compile_with_options(patterns.read_slot(idx), options) match {
+        case err: Error => { return err },
+        case regex: Regex => compiled.push(regex)
+      }
+      idx = idx + 1
+    }
+    RegexSet { patterns: compiled, program: regex_set_combined_program(compiled) }
+  }
+
+  fn is_match(self: Self, haystack: String) -> bool {
+    self.matches(haystack).len() > 0
+  }
+
+  fn matches(self: Self, haystack: String) -> Array u64 {
+    regex_set_matches(self.program, haystack, self.patterns.len())
+  }
+
+  fn iter(self: Self, haystack: String) -> RegexSetIter {
+    RegexSetIter {
+      matches: regex_set_span_matches(self.program, haystack, self.patterns.len()),
+      offset: 0
+    }
+  }
+}

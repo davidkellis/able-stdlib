@@ -1,0 +1,38 @@
+package string
+## Generated Unicode 16.0.0. Copyright 2024 Unicode, Inc.; see unicode.LICENSE.txt.
+## Provenance and original inputs: unicode_grapheme_sources.json.
+
+private fn grapheme_class(code:i32)->i32 {
+  if code < 128 {
+    if code == 13 { return 1 }
+    if code == 10 { return 2 }
+    if code < 32 || code == 127 { return 3 }
+    return 0
+  }
+  if code >= 0xAC00 && code <= 0xD7A3 {
+    if (code - 0xAC00) % 28 == 0 { return 12 }
+    return 13
+  }
+  if code <= 12336 {
+    if code <= 3535 {
+      if code <= 2690 {
+        return grapheme_class_0(code)
+      }
+      return grapheme_class_1(code)
+    }
+    if code <= 6916 {
+      return grapheme_class_2(code)
+    }
+    return grapheme_class_3(code)
+  }
+  if code <= 71099 {
+    if code <= 69633 {
+      return grapheme_class_4(code)
+    }
+    return grapheme_class_5(code)
+  }
+  if code <= 73538 {
+    return grapheme_class_6(code)
+  }
+  return grapheme_class_7(code)
+}

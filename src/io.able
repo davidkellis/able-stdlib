@@ -24,7 +24,7 @@ func ioErrorKind(err error) string {
     return "NotFound"
   case errors.Is(err, os.ErrExist):
     return "AlreadyExists"
-  case errors.Is(err, os.ErrInvalid):
+  case errors.Is(err, os.ErrInvalid) || errors.Is(err, syscall.EINVAL):
     return "InvalidInput"
   case errors.Is(err, os.ErrClosed):
     return "Closed"
@@ -268,15 +268,25 @@ fn string_to_bytes(value: String) -> Array u8 {
 }
 
 fn bytes_to_string(bytes: Array u8) -> String {
-  String.from_bytes(bytes) match {
-    case err: Error => { raise err },
-    case text: String => {
-      text.to_builtin() match {
-        case err: Error => { raise err },
-        case builtin: String => builtin
-      }
-    }
+  text := String.from_bytes(bytes) or { err => raise err }
+  text.to_builtin() or { err => raise err }
+}
+
+## Decode an explicit core-only host error envelope into the ordinary IO type.
+fn io_error_from_host(kind: String, message: String, path: ?String) -> IOError {
+  decoded: IOErrorKind := kind match {
+    case "NotFound" => NotFound {},
+    case "PermissionDenied" => PermissionDenied {},
+    case "AlreadyExists" => AlreadyExists {},
+    case "InvalidInput" => InvalidInput {},
+    case "TimedOut" => TimedOut {},
+    case "BrokenPipe" => BrokenPipe {},
+    case "Closed" => Closed {},
+    case "EOF" => EOF {},
+    case "Unsupported" => Unsupported {},
+    case _ => Other {}
   }
+  IOError { kind: decoded, message: message, path: path }
 }
 
 extern typescript fn io_stdin() -> IoHandle { return { fd: process.stdin.fd, stream: process.stdin }; }
@@ -356,6 +366,7 @@ extern go fn io_write(handle: IoHandle, bytes: Array u8) -> IOError | i32 {
   file, ok := handle.(*os.File)
   if !ok { return ioErrorFrom(errors.New("invalid IoHandle"), nil) }
   if len(bytes) == 0 { return int32(0) }
+  bytes = able_borrowed_bytes(bytes)
   n, err := file.Write(bytes)
   if err != nil {
     return ioErrorFrom(err, nil)
@@ -443,7 +454,10 @@ fn try_read(handle: IoHandle, max_bytes: i32) -> IOError | ?Array u8 {
 }
 
 fn read(handle: IoHandle, max_bytes: i32) -> ?Array u8 {
-  unwrap(io_read(handle, max_bytes))
+  io_read(handle, max_bytes) match {
+    case err: IOError => { raise err },
+    case value: ?Array u8 => value,
+  }
 }
 
 fn try_write(handle: IoHandle, bytes: Array u8) -> IOError | i32 {
@@ -459,7 +473,8 @@ fn write_all(handle: IoHandle, bytes: Array u8) -> void {
   total := bytes.len()
   loop {
     if offset >= total { break }
-    written := write(handle, slice_bytes_from_offset(bytes, offset))
+    remaining := if offset == 0 { bytes } else { slice_bytes_from_offset(bytes, offset) }
+    written := write(handle, remaining)
     if written <= 0 { raise IOError { kind: BrokenPipe {}, message: "io_write returned 0", path: nil } }
     offset = offset + written
   }
@@ -477,7 +492,7 @@ fn read_all(handle: IoHandle, chunk_size: ?i32) -> Array u8 {
     read(handle, size) match {
       case nil => { break },
       case data: Array u8 => {
-        for byte in data { out.push(byte) }
+        out.push_all(data)
       }
     }
   }
@@ -605,4 +620,68 @@ fn slice_bytes_from_offset(bytes: Array u8, offset: i32) -> Array u8 {
     idx = idx + 1
   }
   out
+}
+
+extern java fn io_stdin() -> IoHandle { return ProcessIO.standardInput(); }
+extern java fn io_stdout() -> IoHandle { return System.out; }
+extern java fn io_stderr() -> IoHandle { return System.err; }
+
+extern java fn io_java_read(handle: IoHandle, max_bytes: i32) -> !(?Array u8) {
+  try { return able.prog.ProcessIO.read(handle, max_bytes); }
+  catch (Exception error) { throw host_error(able.prog.ProcessState.encodeFailure(error)); }
+}
+
+extern java fn io_java_write(handle: IoHandle, bytes: Array u8) -> !i32 {
+  try { return able.prog.ProcessIO.write(handle, bytes); }
+  catch (Exception error) { throw host_error(able.prog.ProcessState.encodeFailure(error)); }
+}
+
+extern java fn io_java_flush(handle: IoHandle) -> !void {
+  try { able.prog.ProcessIO.flush(handle); }
+  catch (Exception error) { throw host_error(able.prog.ProcessState.encodeFailure(error)); }
+}
+
+extern java fn io_java_close(handle: IoHandle) -> !void {
+  try { able.prog.ProcessIO.close(handle); }
+  catch (Exception error) { throw host_error(able.prog.ProcessState.encodeFailure(error)); }
+}
+
+extern java fn io_java_decode_error_core(message: String) -> Array String {
+  return able.prog.ProcessState.decodeFailure(message);
+}
+
+fn io_java_decode_error(message: String) -> Array String { io_java_decode_error_core(message) }
+
+fn io_java_error(message: String) -> IOError {
+  status := io_java_decode_error(message)
+  io_error_from_host(status.read_slot(0), status.read_slot(1), nil)
+}
+
+fn io_read(handle: IoHandle, max_bytes: i32) -> IOError | ?Array u8 {
+  io_java_read(handle, max_bytes) match {
+    case error: Error => io_java_error(error.message()),
+    case nil => nil,
+    case bytes: Array u8 => bytes
+  }
+}
+
+fn io_write(handle: IoHandle, bytes: Array u8) -> IOError | i32 {
+  io_java_write(handle, bytes) match {
+    case error: Error => io_java_error(error.message()),
+    case written: i32 => written
+  }
+}
+
+fn io_flush(handle: IoHandle) -> IOError | void {
+  io_java_flush(handle) match {
+    case error: Error => io_java_error(error.message()),
+    case _ => void
+  }
+}
+
+fn io_close(handle: IoHandle) -> IOError | void {
+  io_java_close(handle) match {
+    case error: Error => io_java_error(error.message()),
+    case _ => void
+  }
 }

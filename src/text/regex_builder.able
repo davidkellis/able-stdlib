@@ -1,0 +1,316 @@
+package regex
+
+import able.kernel.{Array}
+import able.core.interfaces.{Error}
+
+struct RegexBuilder {
+  expression: RegexExpression,
+  capture_infos: Array RegexCaptureInfo
+}
+
+fn regex_builder_new(expression: RegexExpression, capture_infos: Array RegexCaptureInfo) -> RegexBuilder {
+  RegexBuilder { expression, capture_infos }
+}
+
+fn regex_builder_empty_expression() -> RegexExpression {
+  RegexExpression { node: RegexEmptyExpression {} }
+}
+
+fn regex_builder_atom_expression(atom: RegexAtom) -> RegexExpression {
+  RegexExpression { node: RegexAtomExpression { atom } }
+}
+
+fn regex_builder_literal_expression(value: String) -> RegexExpression {
+  values := regex_codepoints(value)
+  if values.len() == 0 { return regex_builder_empty_expression() }
+  parts: Array RegexExpression := Array.with_capacity(values.len())
+  idx := 0
+  loop {
+    if idx >= values.len() { break }
+    parts.push(regex_builder_atom_expression(RegexLiteralAtom { value: values.read_slot(idx).value }))
+    idx = idx + 1
+  }
+  if parts.len() == 1 { return parts.read_slot(0) }
+  RegexExpression { node: RegexConcatExpression { parts } }
+}
+
+fn regex_builder_clone_capture_infos(values: Array RegexCaptureInfo) -> Array RegexCaptureInfo {
+  result: Array RegexCaptureInfo := Array.with_capacity(values.len())
+  idx := 0
+  loop {
+    if idx >= values.len() { break }
+    result.push(values.read_slot(idx))
+    idx = idx + 1
+  }
+  result
+}
+
+fn regex_builder_join_capture_infos(
+  first: Array RegexCaptureInfo,
+  second: Array RegexCaptureInfo
+) -> Array RegexCaptureInfo {
+  result: Array RegexCaptureInfo := Array.with_capacity(first.len() + second.len())
+  idx := 0
+  loop {
+    if idx >= first.len() { break }
+    result.push(first.read_slot(idx))
+    idx = idx + 1
+  }
+  idx = 0
+  loop {
+    if idx >= second.len() { break }
+    result.push(second.read_slot(idx))
+    idx = idx + 1
+  }
+  result
+}
+
+fn regex_builder_prepend_capture_info(
+  info: RegexCaptureInfo,
+  values: Array RegexCaptureInfo
+) -> Array RegexCaptureInfo {
+  result: Array RegexCaptureInfo := Array.with_capacity(values.len() + 1)
+  result.push(info)
+  idx := 0
+  loop {
+    if idx >= values.len() { break }
+    result.push(values.read_slot(idx))
+    idx = idx + 1
+  }
+  result
+}
+
+fn regex_builder_clone_characters(values: Array char) -> Array char {
+  result: Array char := Array.with_capacity(values.len())
+  idx := 0
+  loop {
+    if idx >= values.len() { break }
+    result.push(values.read_slot(idx))
+    idx = idx + 1
+  }
+  result
+}
+
+fn regex_builder_clone_ranges(values: Array RegexCharRange) -> Array RegexCharRange {
+  result: Array RegexCharRange := Array.with_capacity(values.len())
+  idx := 0
+  loop {
+    if idx >= values.len() { break }
+    result.push(values.read_slot(idx))
+    idx = idx + 1
+  }
+  result
+}
+
+fn regex_builder_shift_expression(expression: RegexExpression, offset: i32) -> RegexExpression {
+  if offset == 0 { return expression }
+  expression.node match {
+    case RegexEmptyExpression {} => expression,
+    case RegexAtomExpression {} => expression,
+    case RegexConcatExpression { parts } => {
+      shifted: Array RegexExpression := Array.with_capacity(parts.len())
+      idx := 0
+      loop {
+        if idx >= parts.len() { break }
+        shifted.push(regex_builder_shift_expression(parts.read_slot(idx), offset))
+        idx = idx + 1
+      }
+      RegexExpression { node: RegexConcatExpression { parts: shifted } }
+    },
+    case RegexAlternationExpression { choices } => {
+      shifted: Array RegexExpression := Array.with_capacity(choices.len())
+      idx := 0
+      loop {
+        if idx >= choices.len() { break }
+        shifted.push(regex_builder_shift_expression(choices.read_slot(idx), offset))
+        idx = idx + 1
+      }
+      RegexExpression { node: RegexAlternationExpression { choices: shifted } }
+    },
+    case RegexCaptureExpression { parts, group_index, name } => {
+      shifted: Array RegexExpression := Array.with_capacity(parts.len())
+      idx := 0
+      loop {
+        if idx >= parts.len() { break }
+        shifted.push(regex_builder_shift_expression(parts.read_slot(idx), offset))
+        idx = idx + 1
+      }
+      RegexExpression { node: RegexCaptureExpression {
+        parts: shifted,
+        group_index: group_index + offset,
+        name: name
+      } }
+    },
+    case RegexRepeatExpression { parts, min, max } => {
+      shifted: Array RegexExpression := Array.with_capacity(parts.len())
+      idx := 0
+      loop {
+        if idx >= parts.len() { break }
+        shifted.push(regex_builder_shift_expression(parts.read_slot(idx), offset))
+        idx = idx + 1
+      }
+      RegexExpression { node: RegexRepeatExpression { parts: shifted, min: min, max: max } }
+    }
+  }
+}
+
+fn regex_builder_binary_expression(
+  first: RegexExpression,
+  second: RegexExpression,
+  alternate: bool
+) -> RegexExpression {
+  parts: Array RegexExpression := Array.with_capacity(2)
+  parts.push(first)
+  parts.push(second)
+  if alternate {
+    RegexExpression { node: RegexAlternationExpression { choices: parts } }
+  } else {
+    RegexExpression { node: RegexConcatExpression { parts } }
+  }
+}
+
+fn regex_builder_repeat_expression(expression: RegexExpression, min: i32, max: i32) -> RegexExpression {
+  if min == 1 && max == 1 { return expression }
+  parts: Array RegexExpression := Array.with_capacity(1)
+  parts.push(expression)
+  RegexExpression { node: RegexRepeatExpression { parts: parts, min: min, max: max } }
+}
+
+fn regex_builder_capture(
+  builder: RegexBuilder,
+  name: ?String
+) -> RegexBuilder {
+  parts: Array RegexExpression := Array.with_capacity(1)
+  parts.push(regex_builder_shift_expression(builder.expression, 1))
+  regex_builder_new(
+    RegexExpression { node: RegexCaptureExpression { parts: parts, group_index: 0, name: name } },
+    regex_builder_prepend_capture_info(RegexCaptureInfo { name: name }, builder.capture_infos)
+  )
+}
+
+fn regex_builder_repeat_error(message: String) -> RegexCompileFailure {
+  RegexCompileFailure { message }
+}
+
+methods RegexBuilder {
+  fn empty() -> RegexBuilder {
+    regex_builder_new(regex_builder_empty_expression(), Array.new())
+  }
+
+  fn literal(value: String) -> RegexBuilder {
+    regex_builder_new(regex_builder_literal_expression(value), Array.new())
+  }
+
+  fn any_scalar() -> RegexBuilder {
+    regex_builder_new(regex_builder_atom_expression(RegexAnyAtom {}), Array.new())
+  }
+
+  fn start_anchor() -> RegexBuilder {
+    regex_builder_new(regex_builder_atom_expression(RegexStartAnchorAtom {}), Array.new())
+  }
+
+  fn end_anchor() -> RegexBuilder {
+    regex_builder_new(regex_builder_atom_expression(RegexEndAnchorAtom {}), Array.new())
+  }
+
+  fn char_class(
+    chars: Array char,
+    ranges: Array RegexCharRange,
+    negated: bool
+  ) -> RegexBuilder {
+    atom := RegexCharClassAtom {
+      chars: regex_builder_clone_characters(chars),
+      ranges: regex_builder_clone_ranges(ranges),
+      negated: negated
+    }
+    regex_builder_new(regex_builder_atom_expression(atom), Array.new())
+  }
+
+  fn concat(self: Self, other: RegexBuilder) -> RegexBuilder {
+    offset := self.capture_infos.len()
+    regex_builder_new(
+      regex_builder_binary_expression(
+        self.expression,
+        regex_builder_shift_expression(other.expression, offset),
+        false
+      ),
+      regex_builder_join_capture_infos(self.capture_infos, other.capture_infos)
+    )
+  }
+
+  fn alternate(self: Self, other: RegexBuilder) -> RegexBuilder {
+    offset := self.capture_infos.len()
+    regex_builder_new(
+      regex_builder_binary_expression(
+        self.expression,
+        regex_builder_shift_expression(other.expression, offset),
+        true
+      ),
+      regex_builder_join_capture_infos(self.capture_infos, other.capture_infos)
+    )
+  }
+
+  fn repeat(self: Self, min: i32, max: i32) -> RegexBuilder | Error {
+    if min < 0 { return regex_builder_repeat_error("regex repeat minimum cannot be negative") }
+    if max < -1 { return regex_builder_repeat_error("regex repeat maximum must be -1 or nonnegative") }
+    if max >= 0 && max < min {
+      return regex_builder_repeat_error("regex repeat maximum is smaller than minimum")
+    }
+    regex_builder_new(
+      regex_builder_repeat_expression(self.expression, min, max),
+      regex_builder_clone_capture_infos(self.capture_infos)
+    )
+  }
+
+  fn zero_or_more(self: Self) -> RegexBuilder {
+    regex_builder_new(
+      regex_builder_repeat_expression(self.expression, 0, -1),
+      regex_builder_clone_capture_infos(self.capture_infos)
+    )
+  }
+
+  fn one_or_more(self: Self) -> RegexBuilder {
+    regex_builder_new(
+      regex_builder_repeat_expression(self.expression, 1, -1),
+      regex_builder_clone_capture_infos(self.capture_infos)
+    )
+  }
+
+  fn optional(self: Self) -> RegexBuilder {
+    regex_builder_new(
+      regex_builder_repeat_expression(self.expression, 0, 1),
+      regex_builder_clone_capture_infos(self.capture_infos)
+    )
+  }
+
+  fn capture_group(self: Self) -> RegexBuilder {
+    regex_builder_capture(self, nil)
+  }
+
+  fn named_capture(self: Self, name: String) -> RegexBuilder | Error {
+    name_chars := regex_codepoints(name)
+    if name_chars.len() == 0 || !regex_named_capture_name_start(name_chars.read_slot(0).value) {
+      return regex_builder_repeat_error("invalid named capture name")
+    }
+    idx := 1
+    loop {
+      if idx >= name_chars.len() { break }
+      if !regex_named_capture_name_continue(name_chars.read_slot(idx).value) {
+        return regex_builder_repeat_error("invalid named capture name")
+      }
+      idx = idx + 1
+    }
+    if regex_capture_name_seen(self.capture_infos, name) {
+      return regex_builder_repeat_error("duplicate named capture")
+    }
+    regex_builder_capture(self, name)
+  }
+
+  fn build(self: Self) -> Regex | Error {
+    Regex.from_builder(self, RegexOptions.default())
+  }
+
+  fn build_with_options(self: Self, options: RegexOptions) -> Regex | Error {
+    Regex.from_builder(self, options)
+  }
+}

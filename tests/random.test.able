@@ -1,0 +1,32 @@
+package random_specs
+
+import able.spec.*
+import able.random.{Random}
+
+describe("able.random") { suite =>
+  suite.it("produces a deterministic Park-Miller sequence") { _ctx =>
+    rng := Random.seeded(42_i64)
+    expect(rng.next_i32()).to(eq(2027382_i32))
+    expect(rng.next_i32()).to(eq(1226992407_i32))
+    expect(rng.next_i32()).to(eq(551494037_i32))
+  }
+
+  suite.it("returns the same sequence as i64") { _ctx =>
+    rng := Random.seeded(42_i64)
+    expect(rng.next_i64()).to(eq(2027382_i64))
+    expect(rng.next_i64()).to(eq(1226992407_i64))
+    expect(rng.next_i64()).to(eq(551494037_i64))
+  }
+
+  suite.it("produces unit f64 values") { _ctx =>
+    rng := Random.seeded(42_i64)
+    first := rng.next_f64()
+    second := rng.next_f64()
+    expect(first).to(be_within(1e-15, 0.0009440733124241574))
+    expect(second).to(be_within(1e-15, 0.5713628640265032))
+    expect(first >= 0.0).to(eq(true))
+    expect(first < 1.0).to(eq(true))
+    expect(second >= 0.0).to(eq(true))
+    expect(second < 1.0).to(eq(true))
+  }
+}

@@ -6,9 +6,10 @@ import able.collections.map.{MapEntry}
 import able.collections.enumerable.{Enumerable}
 import able.core.iteration.{Iterable}
 import able.core.interfaces.{Hash, Eq, Clone, Default, Extend}
+import able.core.options
 
 HAMT_BITS: i32 := 5
-HAMT_MASK: i32 := ((1_i32 .<< HAMT_BITS) + (-1_i32))
+HAMT_MASK: u64 := 31_u64
 
 struct HamtSlotEmpty {}
 struct HamtLeaf K V {
@@ -27,7 +28,7 @@ struct HamtSlotCollision K V {
 union HamtSlot K V = HamtSlotEmpty | HamtLeaf<K, V> | HamtSlotNode<K, V> | HamtSlotCollision<K, V>
 
 struct HamtNode K V {
-  bitmap: i32,
+  bitmap: u64,
   children: Array (HamtSlot K V)
 }
 
@@ -42,7 +43,7 @@ struct HamtDissocResult K V {
 }
 
 fn empty_node_like<K, V>(_sample: HamtSlot K V) -> HamtNode K V {
-  HamtNode { bitmap: 0_i32, children: Array.with_capacity(0) }
+  HamtNode { bitmap: 0_u64, children: Array.with_capacity(0) }
 }
 
 fn hash_key<K>(key: K) -> u64 where K: Hash {
@@ -55,24 +56,24 @@ fn eq_key<K>(left: K, right: K) -> bool where K: Eq {
   left == right
 }
 
-fn bitpos(hash: u64, shift: i32) -> i32 {
-  bit := ((hash .>> (shift as u64)) .& (HAMT_MASK as u64)) as i32
-  1_i32 .<< bit
+fn bitpos(hash: u64, shift: i32) -> u64 {
+  bit := (hash .>> (shift as u64)) .& HAMT_MASK
+  1_u64 .<< bit
 }
 
-fn bitcount(value: i32) -> i32 {
+fn bitcount(value: u64) -> i32 {
   count := 0_i32
   v := value
   loop {
-    if v == 0 { break }
-    count = count + (v .& 1_i32)
-    v = v .>> 1_i32
+    if v == 0_u64 { break }
+    count = count + ((v .& 1_u64) as i32)
+    v = v .>> 1_u64
   }
   count
 }
 
-fn bitmap_index(bitmap: i32, bit: i32) -> i32 {
-  bitcount(bitmap .& (bit + (-1_i32)))
+fn bitmap_index(bitmap: u64, bit: u64) -> i32 {
+  bitcount(bitmap .& (bit - 1_u64))
 }
 
 fn empty_slot<K, V>() -> HamtSlot K V {
@@ -92,8 +93,8 @@ fn node_children_clone<K, V>(children: Array (HamtSlot K V)) -> Array (HamtSlot 
 }
 
 methods HamtNode K V {
-  fn with_child(self: Self, bit: i32, child: HamtSlot K V) -> HamtNode K V {
-    if (self.bitmap .& bit) != 0 {
+  fn with_child(self: Self, bit: u64, child: HamtSlot K V) -> HamtNode K V {
+    if (self.bitmap .& bit) != 0_u64 {
       idx := bitmap_index(self.bitmap, bit)
       cloned := node_children_clone(self.children)
       (cloned).write_slot(idx, child)
@@ -119,7 +120,7 @@ methods HamtNode K V {
   }
 }
 
-fn node_without_child<K, V>(node: HamtNode K V, bit: i32, idx: i32) -> HamtNode K V {
+fn node_without_child<K, V>(node: HamtNode K V, bit: u64, idx: i32) -> HamtNode K V {
   len := node.children.len()
   new_children := Array.with_capacity(len + (-1_i32))
   i := 0
@@ -234,7 +235,7 @@ fn assoc_slot<K, V>(slot: HamtSlot K V, hash: u64, key: K, value: V, shift: i32)
     },
     case HamtSlotNode { node } => {
       bit := bitpos(hash, shift)
-      if (node.bitmap .& bit) == 0 {
+      if (node.bitmap .& bit) == 0_u64 {
         new_children := Array.with_capacity(node.children.len())
         i := 0
         loop {
@@ -313,7 +314,7 @@ fn dissoc_slot<K, V>(slot: HamtSlot K V, hash: u64, key: K, shift: i32) -> HamtD
     },
     case HamtSlotNode { node } => {
       bit := bitpos(hash, shift)
-      if (node.bitmap .& bit) == 0 {
+      if (node.bitmap .& bit) == 0_u64 {
         return HamtDissocResult { slot: slot, removed: false }
       }
       idx := bitmap_index(node.bitmap, bit)
@@ -325,7 +326,7 @@ fn dissoc_slot<K, V>(slot: HamtSlot K V, hash: u64, key: K, shift: i32) -> HamtD
       result.slot match {
         case HamtSlotEmpty {} => {
           new_node := node_without_child(node, bit, idx)
-          if new_node.bitmap == 0 {
+          if new_node.bitmap == 0_u64 {
             HamtDissocResult { slot: HamtSlotEmpty {}, removed: true }
           } elsif new_node.children.len() == 1 {
             sole := new_node.children.read_slot(0)
@@ -363,7 +364,7 @@ fn hamt_get<K, V>(slot: HamtSlot K V, hash: u64, key: K, shift: i32) -> ?V where
     },
     case HamtSlotNode { node } => {
       bit := bitpos(hash, shift)
-      if (node.bitmap .& bit) == 0 { return nil }
+      if (node.bitmap .& bit) == 0_u64 { return nil }
       idx := bitmap_index(node.bitmap, bit)
       hamt_get(node.children.read_slot(idx), hash, key, shift + HAMT_BITS)
     }
@@ -387,7 +388,7 @@ fn hamt_contains<K, V>(slot: HamtSlot K V, hash: u64, key: K, shift: i32) -> boo
     },
     case HamtSlotNode { node } => {
       bit := bitpos(hash, shift)
-      if (node.bitmap .& bit) == 0 { return false }
+      if (node.bitmap .& bit) == 0_u64 { return false }
       idx := bitmap_index(node.bitmap, bit)
       hamt_contains(node.children.read_slot(idx), hash, key, shift + HAMT_BITS)
     }

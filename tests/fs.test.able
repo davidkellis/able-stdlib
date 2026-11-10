@@ -165,6 +165,24 @@ describe("able.fs") { suite =>
         case nil => expect(false).to(be_truthy())
       }
 
+      fs.write_text(file, "first\r\nsecond\rthird\nfourth", false)
+      prefix := fs.read_lines_prefix(file, 3)
+      expect(prefix.len()).to(eq(3))
+      prefix.get(0) match {
+        case value: String => expect(value).to(eq("first")),
+        case nil => expect(false).to(be_truthy())
+      }
+      prefix.get(1) match {
+        case value: String => expect(value).to(eq("second")),
+        case nil => expect(false).to(be_truthy())
+      }
+      prefix.get(2) match {
+        case value: String => expect(value).to(eq("third")),
+        case nil => expect(false).to(be_truthy())
+      }
+      expect(fs.read_lines_prefix(file, 0).len()).to(eq(0))
+      expect(fs.read_lines_prefix(file, -1).len()).to(eq(0))
+
       fs.write_lines(file, ["a", "b"], "\r\n")
       expect(fs.read_text(file)).to(eq("a\r\nb"))
     } ensure {

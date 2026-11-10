@@ -1,0 +1,17 @@
+package numeric_floor_specs
+
+import able.core.numeric.{div_mod_floor}
+import able.spec.*
+
+describe("unsigned floor division") { suite =>
+  suite.it("constructs the declared result for both unsigned widths") { _ctx =>
+    small := div_mod_floor(17_u32, 5_u32)
+    expect(small.quotient).to(eq(3_u32))
+    expect(small.remainder).to(eq(2_u32))
+    wide := div_mod_floor(18446744073709551615_u64, 7_u64)
+    expect(wide.quotient).to(eq(2635249153387078802_u64))
+    expect(wide.remainder).to(eq(1_u64))
+    expect(fn()->void { div_mod_floor(1_u32, 0_u32) }).to(raise_error())
+    expect(fn()->void { div_mod_floor(1_u64, 0_u64) }).to(raise_error())
+  }
+}

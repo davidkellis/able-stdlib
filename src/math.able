@@ -68,17 +68,17 @@ fn clamp_i64(value: i64, min_value: i64, max_value: i64) -> i64 {
   value
 }
 
-fn floor(value: f64) -> f64 { value.floor() }
+fn floor(value: f64) -> f64 { primitives.__f64_floor(value) }
 
-fn ceil(value: f64) -> f64 { value.ceil() }
+fn ceil(value: f64) -> f64 { primitives.__f64_ceil(value) }
 
-fn round(value: f64) -> f64 { value.round() }
+fn round(value: f64) -> f64 { primitives.__f64_round(value) }
 
 fn trunc(value: f64) -> f64 {
   if value >= 0.0 { floor(value) } else { ceil(value) }
 }
 
-fn fract(value: f64) -> f64 { value.fract() }
+fn fract(value: f64) -> f64 { primitives.__f64_fract(value) }
 
 fn clamp01(value: f64) -> f64 { clamp(value, 0.0, 1.0) }
 
@@ -205,20 +205,7 @@ fn sqrt(value: f64) -> f64 {
     raise MathDomainError { message: "sqrt undefined for negative inputs", value }
   }
   if value == 0.0 { return 0.0 }
-
-  guess := if value < 1.0 { 1.0 } else { value }
-  tolerance := __math_default_tolerance()
-  prev := guess
-  iteration := 0
-  loop {
-    guess = 0.5 * (guess + value / guess)
-    if abs(guess - prev) <= tolerance || iteration > 1000 {
-      return guess
-    }
-    prev = guess
-    iteration = iteration + 1
-  }
-  guess
+  __able_f64_sqrt(value)
 }
 
 fn pow(base: f64, exponent: i32) -> f64 {

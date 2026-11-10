@@ -1,0 +1,61 @@
+package json_specs
+
+import able.spec.*
+import able.collections.array
+import able.core.interfaces.{Error}
+import able.json.*
+import able.kernel.{Array}
+
+fn coordinate_fields() -> Array String {
+  fields: Array String := Array.with_capacity(3)
+  fields.push("x")
+  fields.push("y")
+  fields.push("z")
+  fields
+}
+
+describe("able.json") { suite =>
+  suite.it("parses a small DOM and exposes typed accessors") { _ctx =>
+    parse("{\"coordinates\":[{\"x\":1.5,\"name\":\"one\",\"ok\":true}],\"info\":null}") match {
+      case obj: JsonObject => {
+        obj.array("coordinates") match {
+          case coords: JsonArray => {
+            expect(coords.len()).to(eq(1))
+            coords.object(0) match {
+              case first: JsonObject => {
+                first.number("x") match {
+                  case value: f64 => expect(value).to(be_within(1e-12, 1.5)),
+                  case err: Error => { raise err }
+                }
+                first.string("name") match {
+                  case value: String => expect(value).to(eq("one")),
+                  case err: Error => { raise err }
+                }
+                first.bool("ok") match {
+                  case value: bool => expect(value).to(eq(true)),
+                  case err: Error => { raise err }
+                }
+              },
+              case err: Error => { raise err }
+            }
+          },
+          case err: Error => { raise err }
+        }
+      },
+      case err: Error => { raise err }
+    }
+  }
+
+  suite.it("computes numeric field means inside an object array") { _ctx =>
+    text := "{\"info\":\"ok\",\"coordinates\":[{\"x\":1.0,\"y\":2.0,\"z\":3.0,\"opts\":{\"1\":[1,true]}},{\"x\":3.0,\"y\":4.0,\"z\":5.0,\"opts\":{\"1\":[1,true]}}],\"tail\":false}"
+    f64_field_means(text, "coordinates", coordinate_fields()) match {
+      case means: Array f64 => {
+        expect(means.len()).to(eq(3))
+        expect(means.get(0)!).to(be_within(1e-12, 2.0))
+        expect(means.get(1)!).to(be_within(1e-12, 3.0))
+        expect(means.get(2)!).to(be_within(1e-12, 4.0))
+      },
+      case err: Error => { raise err }
+    }
+  }
+}

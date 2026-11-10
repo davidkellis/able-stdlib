@@ -5,12 +5,6 @@ import able.core.interfaces.{Error, Clone}
 union Option T = nil | T
 union Result T = Error | T
 
-## TODO: restore Option/Result helpers once method definitions on generic types are supported in the runtime/typechecker.
-
-impl Clone for nil {
-  fn clone(self: Self) -> nil { nil }
-}
-
 struct OptionUnwrapError {}
 
 impl Error for OptionUnwrapError {
@@ -23,4 +17,151 @@ struct ResultUnwrapError { cause: Error }
 impl Error for ResultUnwrapError {
   fn message(self: Self) -> String { "called Result.unwrap() on Error" }
   fn cause(self: Self) -> ?Error { self.cause }
+}
+
+## Shared union combinators. These are ordinary methods on the generic union
+## aliases, so every Option/Result value follows the same semantics regardless
+## of its payload type.
+methods Option T {
+  fn is_some(self: Self) -> bool {
+    self match {
+      case nil => false,
+      case _ => true,
+    }
+  }
+
+  fn is_none(self: Self) -> bool {
+    self match {
+      case nil => true,
+      case _ => false,
+    }
+  }
+
+  fn unwrap(self: Self) -> T {
+    self match {
+      case nil => { raise OptionUnwrapError {} },
+      case value => value,
+    }
+  }
+
+  fn unwrap_or(self: Self, default: T) -> T {
+    self match {
+      case nil => default,
+      case value => value,
+    }
+  }
+
+  fn map<U>(self: Self, f: T -> U) -> Option U {
+    self match {
+      case nil => nil,
+      case value => f(value),
+    }
+  }
+
+  fn and_then<U>(self: Self, f: T -> Option U) -> Option U {
+    self match {
+      case nil => nil,
+      case value => f(value),
+    }
+  }
+
+  fn or_else(self: Self, alt: () -> Option T) -> Option T {
+    self match {
+      case nil => alt(),
+      case _ => self,
+    }
+  }
+
+  fn ok_or(self: Self, err: Error) -> Result T {
+    self match {
+      case nil => err,
+      case value => value,
+    }
+  }
+
+  fn ok_or_else(self: Self, f: () -> Error) -> Result T {
+    self match {
+      case nil => f(),
+      case value => value,
+    }
+  }
+}
+
+methods Result T {
+  fn is_ok(self: Self) -> bool {
+    self match {
+      case _: Error => false,
+      case _ => true,
+    }
+  }
+
+  fn is_err(self: Self) -> bool {
+    self match {
+      case _: Error => true,
+      case _ => false,
+    }
+  }
+
+  fn unwrap(self: Self) -> T {
+    self match {
+      case err: Error => { raise ResultUnwrapError { cause: err } },
+      case value => value,
+    }
+  }
+
+  fn unwrap_or(self: Self, default: T) -> T {
+    self match {
+      case _: Error => default,
+      case value => value,
+    }
+  }
+
+  fn unwrap_or_else(self: Self, alt: () -> T) -> T {
+    self match {
+      case _: Error => alt(),
+      case value => value,
+    }
+  }
+
+  fn map<U>(self: Self, f: T -> U) -> Result U {
+    self match {
+      case err: Error => err,
+      case value => f(value),
+    }
+  }
+
+  fn map_err(self: Self, f: Error -> Error) -> Result T {
+    self match {
+      case err: Error => f(err),
+      case value => value,
+    }
+  }
+
+  fn and_then<U>(self: Self, f: T -> Result U) -> Result U {
+    self match {
+      case err: Error => err,
+      case value => f(value),
+    }
+  }
+
+  fn or_else(self: Self, alt: () -> Result T) -> Result T {
+    self match {
+      case _: Error => alt(),
+      case value => value,
+    }
+  }
+
+  fn ok(self: Self) -> Option T {
+    self match {
+      case _: Error => nil,
+      case value => value,
+    }
+  }
+
+  fn err(self: Self) -> Option Error {
+    self match {
+      case err: Error => err,
+      case _ => nil,
+    }
+  }
 }

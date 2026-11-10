@@ -85,4 +85,14 @@ describe("able.text.automata") { suite =>
     expect(nfa.matches(make_string("y"))).to(be_truthy())
     expect(nfa.matches(make_string("xy"))).to(be_false())
   }
+
+  suite.it("supports character ranges in the DSL") { _ctx =>
+    expr := AutomataDSL.range('a', 'c').append(AutomataDSL.range('0', '2'))
+    dfa := expr.to_dfa()
+
+    expect(dfa.matches(make_string("a0"))).to(be_truthy())
+    expect(dfa.matches(make_string("c2"))).to(be_truthy())
+    expect(dfa.matches(make_string("d2"))).to(be_false())
+    expect(dfa.matches(make_string("a9"))).to(be_false())
+  }
 }

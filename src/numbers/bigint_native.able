@@ -1,0 +1,307 @@
+package bigint_native
+
+prelude go {
+import (
+  "fmt"
+  "math/big"
+  "sync"
+)
+
+var ableBigIntNativeMu sync.Mutex
+var ableBigIntNativeNext int32 = 1
+type ableBigIntNativeEntry struct {
+  value      *big.Int
+  remScratch big.Int
+}
+var ableBigIntNativeValues = map[int32]*ableBigIntNativeEntry{}
+
+func ableBigIntNativeMustLocked(id int32) *ableBigIntNativeEntry {
+  entry, ok := ableBigIntNativeValues[id]
+  if !ok {
+    panic(fmt.Sprintf("invalid BigIntRef id %d", id))
+  }
+  return entry
+}
+
+func ableBigIntNativeMustValueLocked(id int32) *big.Int {
+  return ableBigIntNativeMustLocked(id).value
+}
+
+func ableBigIntNativeAllocLocked(value *big.Int) int32 {
+  id := ableBigIntNativeNext
+  ableBigIntNativeNext++
+  if id <= 0 {
+    panic("BigIntRef id overflow")
+  }
+  ableBigIntNativeValues[id] = &ableBigIntNativeEntry{
+    value: new(big.Int).Set(value),
+  }
+  return id
+}
+
+func ableBigIntNativeNewI64(value int64) int32 {
+  ableBigIntNativeMu.Lock()
+  defer ableBigIntNativeMu.Unlock()
+  return ableBigIntNativeAllocLocked(big.NewInt(value))
+}
+
+func ableBigIntNativeClone(src int32) int32 {
+  ableBigIntNativeMu.Lock()
+  defer ableBigIntNativeMu.Unlock()
+  return ableBigIntNativeAllocLocked(ableBigIntNativeMustValueLocked(src))
+}
+
+func ableBigIntNativeDispose(id int32) {
+  ableBigIntNativeMu.Lock()
+  defer ableBigIntNativeMu.Unlock()
+  delete(ableBigIntNativeValues, id)
+}
+
+func ableBigIntNativeSetI64(dst int32, value int64) {
+  ableBigIntNativeMu.Lock()
+  defer ableBigIntNativeMu.Unlock()
+  ableBigIntNativeMustValueLocked(dst).SetInt64(value)
+}
+
+func ableBigIntNativeAdd(dst int32, lhs int32, rhs int32) {
+  ableBigIntNativeMu.Lock()
+  defer ableBigIntNativeMu.Unlock()
+  ableBigIntNativeMustValueLocked(dst).Add(
+    ableBigIntNativeMustValueLocked(lhs),
+    ableBigIntNativeMustValueLocked(rhs),
+  )
+}
+
+func ableBigIntNativeSub(dst int32, lhs int32, rhs int32) {
+  ableBigIntNativeMu.Lock()
+  defer ableBigIntNativeMu.Unlock()
+  ableBigIntNativeMustValueLocked(dst).Sub(
+    ableBigIntNativeMustValueLocked(lhs),
+    ableBigIntNativeMustValueLocked(rhs),
+  )
+}
+
+func ableBigIntNativeMul(dst int32, lhs int32, rhs int32) {
+  ableBigIntNativeMu.Lock()
+  defer ableBigIntNativeMu.Unlock()
+  ableBigIntNativeMustValueLocked(dst).Mul(
+    ableBigIntNativeMustValueLocked(lhs),
+    ableBigIntNativeMustValueLocked(rhs),
+  )
+}
+
+func ableBigIntNativeMulI64(dst int32, lhs int32, rhs int64) {
+  ableBigIntNativeMu.Lock()
+  defer ableBigIntNativeMu.Unlock()
+  lhsValue := ableBigIntNativeMustValueLocked(lhs)
+  ableBigIntNativeMustValueLocked(dst).Mul(lhsValue, big.NewInt(rhs))
+}
+
+func ableBigIntNativeLsh(dst int32, lhs int32, shift int32) {
+  if shift < 0 {
+    panic("negative BigIntRef shift")
+  }
+  ableBigIntNativeMu.Lock()
+  defer ableBigIntNativeMu.Unlock()
+  ableBigIntNativeMustValueLocked(dst).Lsh(
+    ableBigIntNativeMustValueLocked(lhs),
+    uint(shift),
+  )
+}
+
+func ableBigIntNativeDiv(dst int32, lhs int32, rhs int32) {
+  ableBigIntNativeMu.Lock()
+  defer ableBigIntNativeMu.Unlock()
+  entry := ableBigIntNativeMustLocked(dst)
+  entry.value.QuoRem(
+    ableBigIntNativeMustValueLocked(lhs),
+    ableBigIntNativeMustValueLocked(rhs),
+    &entry.remScratch,
+  )
+}
+
+func ableBigIntNativeDivI64(dst int32, lhs int32, rhs int64) {
+  ableBigIntNativeMu.Lock()
+  defer ableBigIntNativeMu.Unlock()
+  entry := ableBigIntNativeMustLocked(dst)
+  var divisor big.Int
+  divisor.SetInt64(rhs)
+  entry.value.QuoRem(
+    ableBigIntNativeMustValueLocked(lhs),
+    &divisor,
+    &entry.remScratch,
+  )
+}
+
+func ableBigIntNativeCmp(lhs int32, rhs int32) int32 {
+  ableBigIntNativeMu.Lock()
+  defer ableBigIntNativeMu.Unlock()
+  return int32(ableBigIntNativeMustValueLocked(lhs).Cmp(ableBigIntNativeMustValueLocked(rhs)))
+}
+
+func ableBigIntNativeCmpI64(lhs int32, rhs int64) int32 {
+  ableBigIntNativeMu.Lock()
+  defer ableBigIntNativeMu.Unlock()
+  return int32(ableBigIntNativeMustValueLocked(lhs).Cmp(big.NewInt(rhs)))
+}
+
+func ableBigIntNativeToI64(value int32) int64 {
+  ableBigIntNativeMu.Lock()
+  defer ableBigIntNativeMu.Unlock()
+  return ableBigIntNativeMustValueLocked(value).Int64()
+}
+
+func ableBigIntNativeToString(value int32) string {
+  ableBigIntNativeMu.Lock()
+  defer ableBigIntNativeMu.Unlock()
+  return ableBigIntNativeMustValueLocked(value).String()
+}
+}
+
+struct BigIntRef {
+  id: i32
+}
+
+extern go fn bigint_native_new_i64(value: i64) -> i32 {
+  return ableBigIntNativeNewI64(value)
+}
+
+extern go fn bigint_native_clone(src: i32) -> i32 {
+  return ableBigIntNativeClone(src)
+}
+
+extern go fn bigint_native_dispose(id: i32) -> i32 {
+  ableBigIntNativeDispose(id)
+  return int32(0)
+}
+
+extern go fn bigint_native_set_i64(dst: i32, value: i64) -> i32 {
+  ableBigIntNativeSetI64(dst, value)
+  return int32(0)
+}
+
+extern go fn bigint_native_add(dst: i32, lhs: i32, rhs: i32) -> i32 {
+  ableBigIntNativeAdd(dst, lhs, rhs)
+  return int32(0)
+}
+
+extern go fn bigint_native_sub(dst: i32, lhs: i32, rhs: i32) -> i32 {
+  ableBigIntNativeSub(dst, lhs, rhs)
+  return int32(0)
+}
+
+extern go fn bigint_native_mul(dst: i32, lhs: i32, rhs: i32) -> i32 {
+  ableBigIntNativeMul(dst, lhs, rhs)
+  return int32(0)
+}
+
+extern go fn bigint_native_mul_i64(dst: i32, lhs: i32, rhs: i64) -> i32 {
+  ableBigIntNativeMulI64(dst, lhs, rhs)
+  return int32(0)
+}
+
+extern go fn bigint_native_lsh(dst: i32, lhs: i32, shift: i32) -> i32 {
+  ableBigIntNativeLsh(dst, lhs, shift)
+  return int32(0)
+}
+
+extern go fn bigint_native_div(dst: i32, lhs: i32, rhs: i32) -> i32 {
+  ableBigIntNativeDiv(dst, lhs, rhs)
+  return int32(0)
+}
+
+extern go fn bigint_native_div_i64(dst: i32, lhs: i32, rhs: i64) -> i32 {
+  ableBigIntNativeDivI64(dst, lhs, rhs)
+  return int32(0)
+}
+
+extern go fn bigint_native_cmp(lhs: i32, rhs: i32) -> i32 {
+  return ableBigIntNativeCmp(lhs, rhs)
+}
+
+extern go fn bigint_native_cmp_i64(lhs: i32, rhs: i64) -> i32 {
+  return ableBigIntNativeCmpI64(lhs, rhs)
+}
+
+extern go fn bigint_native_to_i64(value: i32) -> i64 {
+  return ableBigIntNativeToI64(value)
+}
+
+extern go fn bigint_native_to_string(value: i32) -> String {
+  return ableBigIntNativeToString(value)
+}
+
+methods BigIntRef {
+  fn new(value: i64) -> BigIntRef {
+    BigIntRef { id: bigint_native_new_i64(value) }
+  }
+
+  fn zero() -> BigIntRef { BigIntRef.new(0) }
+
+  fn one() -> BigIntRef { BigIntRef.new(1) }
+
+  fn clone(self: Self) -> BigIntRef {
+    BigIntRef { id: bigint_native_clone(self.id) }
+  }
+
+  fn dispose(self: Self) -> void {
+    bigint_native_dispose(self.id)
+    return
+  }
+
+  fn set_i64(self: Self, value: i64) -> void {
+    bigint_native_set_i64(self.id, value)
+    return
+  }
+
+  fn add(self: Self, lhs: BigIntRef, rhs: BigIntRef) -> void {
+    bigint_native_add(self.id, lhs.id, rhs.id)
+    return
+  }
+
+  fn sub(self: Self, lhs: BigIntRef, rhs: BigIntRef) -> void {
+    bigint_native_sub(self.id, lhs.id, rhs.id)
+    return
+  }
+
+  fn mul(self: Self, lhs: BigIntRef, rhs: BigIntRef) -> void {
+    bigint_native_mul(self.id, lhs.id, rhs.id)
+    return
+  }
+
+  fn mul_i64(self: Self, lhs: BigIntRef, rhs: i64) -> void {
+    bigint_native_mul_i64(self.id, lhs.id, rhs)
+    return
+  }
+
+  fn lsh(self: Self, lhs: BigIntRef, shift: i32) -> void {
+    bigint_native_lsh(self.id, lhs.id, shift)
+    return
+  }
+
+  fn div(self: Self, lhs: BigIntRef, rhs: BigIntRef) -> void {
+    bigint_native_div(self.id, lhs.id, rhs.id)
+    return
+  }
+
+  fn div_i64(self: Self, lhs: BigIntRef, rhs: i64) -> void {
+    bigint_native_div_i64(self.id, lhs.id, rhs)
+    return
+  }
+
+  fn compare(self: Self, rhs: BigIntRef) -> i32 {
+    bigint_native_cmp(self.id, rhs.id)
+  }
+
+  fn compare_i64(self: Self, rhs: i64) -> i32 {
+    bigint_native_cmp_i64(self.id, rhs)
+  }
+
+  fn to_i64(self: Self) -> i64 {
+    bigint_native_to_i64(self.id)
+  }
+
+  fn to_string(self: Self) -> String {
+    bigint_native_to_string(self.id)
+  }
+}

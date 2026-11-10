@@ -1,0 +1,351 @@
+package string
+## Generated Unicode 16.0.0. Copyright 2024 Unicode, Inc.; see unicode.LICENSE.txt.
+## Provenance and original inputs: unicode_grapheme_sources.json.
+
+private fn grapheme_class_6(code:i32)->i32 {
+  if code < 72250 {
+    if code < 71724 {
+      if code < 71339 {
+        if code < 71219 {
+          if code < 71103 {
+            if code < 71102 {
+              if code < 71100 {
+                return 0
+              }
+              if code <= 71101 { return 36 }
+              return 0
+            }
+            if code <= 71102 { return 8 }
+            return 0
+          }
+          if code <= 71104 { return 36 }
+          if code < 71216 {
+            if code < 71132 {
+              return 0
+            }
+            if code <= 71133 { return 36 }
+            return 0
+          }
+          if code <= 71218 { return 8 }
+          return 0
+        }
+        if code <= 71226 { return 36 }
+        if code < 71230 {
+          if code < 71229 {
+            if code < 71227 {
+              return 0
+            }
+            if code <= 71228 { return 8 }
+            return 0
+          }
+          if code <= 71229 { return 36 }
+          return 0
+        }
+        if code <= 71230 { return 8 }
+        if code < 71231 {
+          return 0
+        }
+        if code <= 71232 { return 36 }
+        return 0
+      }
+      if code <= 71339 { return 36 }
+      if code < 71454 {
+        if code < 71342 {
+          if code < 71341 {
+            if code < 71340 {
+              return 0
+            }
+            if code <= 71340 { return 8 }
+            return 0
+          }
+          if code <= 71341 { return 36 }
+          return 0
+        }
+        if code <= 71343 { return 8 }
+        if code < 71453 {
+          if code < 71344 {
+            return 0
+          }
+          if code <= 71351 { return 36 }
+          return 0
+        }
+        if code <= 71453 { return 36 }
+        return 0
+      }
+      if code <= 71454 { return 8 }
+      if code < 71462 {
+        if code < 71458 {
+          if code < 71455 {
+            return 0
+          }
+          if code <= 71455 { return 36 }
+          return 0
+        }
+        if code <= 71461 { return 36 }
+        return 0
+      }
+      if code <= 71462 { return 8 }
+      if code < 71463 {
+        return 0
+      }
+      if code <= 71467 { return 36 }
+      return 0
+    }
+    if code <= 71726 { return 8 }
+    if code < 72002 {
+      if code < 71991 {
+        if code < 71737 {
+          if code < 71736 {
+            if code < 71727 {
+              return 0
+            }
+            if code <= 71735 { return 36 }
+            return 0
+          }
+          if code <= 71736 { return 8 }
+          return 0
+        }
+        if code <= 71738 { return 36 }
+        if code < 71985 {
+          if code < 71984 {
+            return 0
+          }
+          if code <= 71984 { return 36 }
+          return 0
+        }
+        if code <= 71989 { return 8 }
+        return 0
+      }
+      if code <= 71992 { return 8 }
+      if code < 72000 {
+        if code < 71999 {
+          if code < 71995 {
+            return 0
+          }
+          if code <= 71998 { return 36 }
+          return 0
+        }
+        if code <= 71999 { return 7 }
+        return 0
+      }
+      if code <= 72000 { return 8 }
+      if code < 72001 {
+        return 0
+      }
+      if code <= 72001 { return 7 }
+      return 0
+    }
+    if code <= 72002 { return 8 }
+    if code < 72160 {
+      if code < 72148 {
+        if code < 72145 {
+          if code < 72003 {
+            return 0
+          }
+          if code <= 72003 { return 36 }
+          return 0
+        }
+        if code <= 72147 { return 8 }
+        return 0
+      }
+      if code <= 72151 { return 36 }
+      if code < 72156 {
+        if code < 72154 {
+          return 0
+        }
+        if code <= 72155 { return 36 }
+        return 0
+      }
+      if code <= 72159 { return 8 }
+      return 0
+    }
+    if code <= 72160 { return 36 }
+    if code < 72243 {
+      if code < 72193 {
+        if code < 72164 {
+          return 0
+        }
+        if code <= 72164 { return 8 }
+        return 0
+      }
+      if code <= 72202 { return 36 }
+      return 0
+    }
+    if code <= 72248 { return 36 }
+    if code < 72249 {
+      return 0
+    }
+    if code <= 72249 { return 8 }
+    return 0
+  }
+  if code <= 72250 { return 7 }
+  if code < 73009 {
+    if code < 72752 {
+      if code < 72324 {
+        if code < 72273 {
+          if code < 72263 {
+            if code < 72251 {
+              return 0
+            }
+            if code <= 72254 { return 36 }
+            return 0
+          }
+          if code <= 72263 { return 36 }
+          return 0
+        }
+        if code <= 72278 { return 36 }
+        if code < 72281 {
+          if code < 72279 {
+            return 0
+          }
+          if code <= 72280 { return 8 }
+          return 0
+        }
+        if code <= 72283 { return 36 }
+        return 0
+      }
+      if code <= 72329 { return 7 }
+      if code < 72344 {
+        if code < 72343 {
+          if code < 72330 {
+            return 0
+          }
+          if code <= 72342 { return 36 }
+          return 0
+        }
+        if code <= 72343 { return 8 }
+        return 0
+      }
+      if code <= 72345 { return 36 }
+      if code < 72751 {
+        return 0
+      }
+      if code <= 72751 { return 8 }
+      return 0
+    }
+    if code <= 72758 { return 36 }
+    if code < 72874 {
+      if code < 72767 {
+        if code < 72766 {
+          if code < 72760 {
+            return 0
+          }
+          if code <= 72765 { return 36 }
+          return 0
+        }
+        if code <= 72766 { return 8 }
+        return 0
+      }
+      if code <= 72767 { return 36 }
+      if code < 72873 {
+        if code < 72850 {
+          return 0
+        }
+        if code <= 72871 { return 36 }
+        return 0
+      }
+      if code <= 72873 { return 8 }
+      return 0
+    }
+    if code <= 72880 { return 36 }
+    if code < 72884 {
+      if code < 72882 {
+        if code < 72881 {
+          return 0
+        }
+        if code <= 72881 { return 8 }
+        return 0
+      }
+      if code <= 72883 { return 36 }
+      return 0
+    }
+    if code <= 72884 { return 8 }
+    if code < 72885 {
+      return 0
+    }
+    if code <= 72886 { return 36 }
+    return 0
+  }
+  if code <= 73014 { return 36 }
+  if code < 73111 {
+    if code < 73098 {
+      if code < 73023 {
+        if code < 73020 {
+          if code < 73018 {
+            return 0
+          }
+          if code <= 73018 { return 36 }
+          return 0
+        }
+        if code <= 73021 { return 36 }
+        return 0
+      }
+      if code <= 73029 { return 36 }
+      if code < 73031 {
+        if code < 73030 {
+          return 0
+        }
+        if code <= 73030 { return 7 }
+        return 0
+      }
+      if code <= 73031 { return 36 }
+      return 0
+    }
+    if code <= 73102 { return 8 }
+    if code < 73109 {
+      if code < 73107 {
+        if code < 73104 {
+          return 0
+        }
+        if code <= 73105 { return 36 }
+        return 0
+      }
+      if code <= 73108 { return 8 }
+      return 0
+    }
+    if code <= 73109 { return 36 }
+    if code < 73110 {
+      return 0
+    }
+    if code <= 73110 { return 8 }
+    return 0
+  }
+  if code <= 73111 { return 36 }
+  if code < 73475 {
+    if code < 73472 {
+      if code < 73461 {
+        if code < 73459 {
+          return 0
+        }
+        if code <= 73460 { return 36 }
+        return 0
+      }
+      if code <= 73462 { return 8 }
+      return 0
+    }
+    if code <= 73473 { return 36 }
+    if code < 73474 {
+      return 0
+    }
+    if code <= 73474 { return 7 }
+    return 0
+  }
+  if code <= 73475 { return 8 }
+  if code < 73534 {
+    if code < 73526 {
+      if code < 73524 {
+        return 0
+      }
+      if code <= 73525 { return 8 }
+      return 0
+    }
+    if code <= 73530 { return 36 }
+    return 0
+  }
+  if code <= 73535 { return 8 }
+  if code < 73536 {
+    return 0
+  }
+  if code <= 73538 { return 36 }
+  return 0
+}

@@ -1,0 +1,312 @@
+package regex
+
+import able.kernel.{Array, __able_String_to_builtin}
+import able.collections.hash_map.{HashMap}
+import able.core.options.{Result}
+import able.text.string.{StringBuilder}
+
+struct RegexReplacementChar { value: char }
+struct RegexReplacementWhole {}
+struct RegexReplacementGroup { group_index: i32 }
+struct RegexReplacementNamed { name: String }
+
+union RegexReplacementToken =
+  RegexReplacementChar |
+  RegexReplacementWhole |
+  RegexReplacementGroup |
+  RegexReplacementNamed
+
+struct RegexReplacementNameParse {
+  name: String,
+  next: i32
+}
+
+fn replacement_failure(message: String) -> RegexCompileFailure {
+  RegexCompileFailure { message }
+}
+
+fn parse_regex_replacement_name(
+  chars: Array RegexCodePoint,
+  start: i32
+) -> RegexReplacementNameParse | RegexCompileFailure {
+  if start >= chars.len() {
+    return replacement_failure("unterminated named replacement reference")
+  }
+  if !regex_named_capture_name_start(chars.read_slot(start).value) {
+    return replacement_failure("invalid named replacement reference")
+  }
+  builder := StringBuilder.with_capacity(8)
+  idx := start
+  loop {
+    if idx >= chars.len() {
+      return replacement_failure("unterminated named replacement reference")
+    }
+    source := chars.read_slot(idx)
+    if regex_char_codepoint(source.value) == 62 {
+      builder.finish() match {
+        case name: String => { return RegexReplacementNameParse { name, next: idx + 1 } },
+        case _ => { return replacement_failure("invalid named replacement reference") }
+      }
+    }
+    if !regex_named_capture_name_continue(source.value) {
+      return replacement_failure("invalid named replacement reference")
+    }
+    builder.push_char(source.value)
+    idx = idx + 1
+  }
+  replacement_failure("unterminated named replacement reference")
+}
+
+fn parse_regex_replacement_tokens(
+  replacement: String,
+  capture_infos: Array RegexCaptureInfo
+) -> Array RegexReplacementToken | RegexCompileFailure {
+  chars := regex_codepoints(replacement)
+  tokens: Array RegexReplacementToken := Array.with_capacity(chars.len())
+  idx := 0
+  loop {
+    if idx >= chars.len() { break }
+    source := chars.read_slot(idx)
+    codepoint := regex_char_codepoint(source.value)
+    if codepoint == 36 {
+      if idx + 1 >= chars.len() {
+        return replacement_failure("dangling '$' replacement reference")
+      }
+      next := chars.read_slot(idx + 1)
+      next_codepoint := regex_char_codepoint(next.value)
+      if next_codepoint == 36 {
+        tokens.push(RegexReplacementChar { value: '$' })
+        idx = idx + 2
+        continue
+      }
+      parse_regex_count(chars, idx + 1) match {
+        case nil => { return replacement_failure("invalid '$' replacement reference") },
+        case parsed: RegexCountParse => {
+          if parsed.value == 0 {
+            if parsed.next != idx + 2 {
+              return replacement_failure("'$0' cannot have trailing digits")
+            }
+            tokens.push(RegexReplacementWhole {})
+          } else {
+            group_index := parsed.value - 1
+            if group_index >= capture_infos.len() {
+              return replacement_failure("replacement capture index is out of range")
+            }
+            tokens.push(RegexReplacementGroup { group_index })
+          }
+          idx = parsed.next
+          continue
+        }
+      }
+    } elsif codepoint == 92 {
+      if idx + 1 >= chars.len() {
+        return replacement_failure("dangling '\\' replacement escape")
+      }
+      next := chars.read_slot(idx + 1)
+      if regex_char_codepoint(next.value) == 92 {
+        tokens.push(RegexReplacementChar { value: '\\' })
+        idx = idx + 2
+        continue
+      }
+      if regex_char_codepoint(next.value) != 107 || idx + 2 >= chars.len() ||
+          regex_char_codepoint(chars.read_slot(idx + 2).value) != 60 {
+        return replacement_failure("invalid '\\' replacement escape")
+      }
+      parse_regex_replacement_name(chars, idx + 3) match {
+        case err: RegexCompileFailure => { return err },
+        case parsed: RegexReplacementNameParse => {
+          if !regex_capture_name_seen(capture_infos, parsed.name) {
+            return replacement_failure("replacement named capture does not exist")
+          }
+          tokens.push(RegexReplacementNamed { name: parsed.name })
+          idx = parsed.next
+          continue
+        }
+      }
+    } else {
+      tokens.push(RegexReplacementChar { value: source.value })
+      idx = idx + 1
+    }
+  }
+  tokens
+}
+
+fn regex_replacement_group_value(
+  found: Match,
+  group_index: i32
+) -> String | RegexCompileFailure {
+  if group_index < 0 || group_index >= found.groups.len() {
+    return replacement_failure("replacement capture index is out of range")
+  }
+  found.groups.read_slot(group_index).value match {
+    case nil => "",
+    case value: String => value
+  }
+}
+
+fn regex_replacement_named_value(
+  found: Match,
+  name: String
+) -> String | RegexCompileFailure {
+  named_groups: HashMap String Group := found.named_groups
+  named_groups.get(name) match {
+    case nil => replacement_failure("replacement named capture does not exist"),
+    case group: Group => group.value match {
+      case nil => "",
+      case value: String => value
+    }
+  }
+}
+
+fn append_regex_replacement_tokens(
+  builder: StringBuilder,
+  tokens: Array RegexReplacementToken,
+  found: Match
+) -> ?RegexCompileFailure {
+  idx := 0
+  loop {
+    if idx >= tokens.len() { break }
+    tokens.read_slot(idx) match {
+      case RegexReplacementChar { value } => builder.push_char(value),
+      case RegexReplacementWhole {} => builder.push_string(found.matched),
+      case RegexReplacementGroup { group_index } => {
+        regex_replacement_group_value(found, group_index) match {
+          case err: RegexCompileFailure => { return err },
+          case value: String => builder.push_string(value)
+        }
+      },
+      case RegexReplacementNamed { name } => {
+        regex_replacement_named_value(found, name) match {
+          case err: RegexCompileFailure => { return err },
+          case value: String => builder.push_string(value)
+        }
+      }
+    }
+    idx = idx + 1
+  }
+  nil
+}
+
+fn regex_replacement_next_boundary(haystack: String, offset: i32) -> i32 {
+  values := regex_codepoints(haystack)
+  idx := regex_input_start_index(values, offset)
+  if idx >= values.len() { return regex_codepoints_end(values) }
+  values.read_slot(idx).end
+}
+
+fn regex_replace_literal(regex: Regex, haystack: String, replacement: String) -> Result String {
+  capture_infos := regex.program.capture_infos
+  parse_regex_replacement_tokens(replacement, capture_infos) match {
+    case err: RegexCompileFailure => err,
+    case tokens: Array RegexReplacementToken => {
+      haystack_bytes := __able_String_from_builtin(haystack)
+      nfa := regex.program.nfa
+      index := regex.program.transition_index
+      capture_count := regex.program.capture_count
+      builder := StringBuilder.with_capacity(haystack_bytes.len())
+      offset := 0
+      loop {
+        find_token_match(nfa, index, haystack, offset, capture_count) match {
+          case nil => {
+            builder.push_bytes(slice_bytes(haystack_bytes, offset, haystack_bytes.len()))
+            break
+          },
+          case match_result: RegexNFAMatch => {
+            match_start := match_result.span.start
+            match_end := match_result.span.end
+            builder.push_bytes(slice_bytes(haystack_bytes, offset, match_start))
+            found := build_match(haystack_bytes, match_result, capture_infos)
+            append_regex_replacement_tokens(builder, tokens, found) match {
+              case err: RegexCompileFailure => { return err },
+              case nil => {}
+            }
+            if match_start == match_end {
+              if match_end >= haystack_bytes.len() { break }
+              next := regex_replacement_next_boundary(haystack, match_end)
+              builder.push_bytes(slice_bytes(haystack_bytes, match_end, next))
+              offset = next
+            } else {
+              offset = match_end
+            }
+          }
+        }
+      }
+      __able_String_to_builtin(builder.buffer)
+    }
+  }
+}
+
+fn regex_replace_function(
+  regex: Regex,
+  haystack: String,
+  callback: Match -> String
+) -> Result String {
+  capture_infos := regex.program.capture_infos
+  haystack_bytes := __able_String_from_builtin(haystack)
+  nfa := regex.program.nfa
+  index := regex.program.transition_index
+  capture_count := regex.program.capture_count
+  builder := StringBuilder.with_capacity(haystack_bytes.len())
+  offset := 0
+  loop {
+    find_token_match(nfa, index, haystack, offset, capture_count) match {
+      case nil => {
+        builder.push_bytes(slice_bytes(haystack_bytes, offset, haystack_bytes.len()))
+        break
+      },
+      case match_result: RegexNFAMatch => {
+        match_start := match_result.span.start
+        match_end := match_result.span.end
+        builder.push_bytes(slice_bytes(haystack_bytes, offset, match_start))
+        found := build_match(haystack_bytes, match_result, capture_infos)
+        builder.push_string(callback(found))
+        if match_start == match_end {
+          if match_end >= haystack_bytes.len() { break }
+          next := regex_replacement_next_boundary(haystack, match_end)
+          builder.push_bytes(slice_bytes(haystack_bytes, match_end, next))
+          offset = next
+        } else {
+          offset = match_end
+        }
+      }
+    }
+  }
+  __able_String_to_builtin(builder.buffer)
+}
+
+fn regex_split(regex: Regex, haystack: String, limit: ?u64) -> Array String {
+  haystack_bytes := __able_String_from_builtin(haystack)
+  nfa := regex.program.nfa
+  index := regex.program.transition_index
+  capture_count := regex.program.capture_count
+  result: Array String := Array.new()
+  segment_start := 0
+  search_offset := 0
+  match_count: u64 := 0_u64
+  loop {
+    reached_limit := false
+    limit match {
+      case max: u64 => reached_limit = match_count >= max,
+      case nil => {}
+    }
+    if reached_limit { break }
+    find_token_match(nfa, index, haystack, search_offset, capture_count) match {
+      case nil => { break },
+      case match_result: RegexNFAMatch => {
+        match_start := match_result.span.start
+        match_end := match_result.span.end
+        result.push(__able_String_to_builtin(slice_bytes(haystack_bytes, segment_start, match_start)))
+        segment_start = match_end
+        match_count = match_count + 1_u64
+        if match_start == match_end {
+          if match_end >= haystack_bytes.len() { break }
+          search_offset = regex_replacement_next_boundary(haystack, match_end)
+        } else {
+          search_offset = match_end
+        }
+      }
+    }
+  }
+  result.push(__able_String_to_builtin(slice_bytes(haystack_bytes, segment_start, haystack_bytes.len())))
+  result
+}

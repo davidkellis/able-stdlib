@@ -1,0 +1,67 @@
+package regex
+
+import able.kernel.{Array}
+import able.text.string.{StringBuilder}
+
+struct RegexNamedCaptureParse {
+  name: String,
+  next: i32
+}
+
+fn regex_named_capture_name_start(value: char) -> bool {
+  codepoint := regex_char_codepoint(value)
+  codepoint == 95 ||
+    (codepoint >= 65 && codepoint <= 90) ||
+    (codepoint >= 97 && codepoint <= 122)
+}
+
+fn regex_named_capture_name_continue(value: char) -> bool {
+  codepoint := regex_char_codepoint(value)
+  regex_named_capture_name_start(value) || (codepoint >= 48 && codepoint <= 57)
+}
+
+fn parse_regex_named_capture(
+  chars: Array RegexCodePoint,
+  start: i32,
+  opening: RegexCodePoint
+) -> RegexNamedCaptureParse | RegexInvalidPattern {
+  if start >= chars.len() {
+    return invalid_pattern("unterminated named capture", opening.start, regex_codepoints_end(chars))
+  }
+  if !regex_named_capture_name_start(chars.read_slot(start).value) {
+    return invalid_pattern("invalid named capture name", opening.start, chars.read_slot(start).end)
+  }
+  builder := StringBuilder.with_capacity(8)
+  idx := start
+  loop {
+    if idx >= chars.len() {
+      return invalid_pattern("unterminated named capture", opening.start, regex_codepoints_end(chars))
+    }
+    source := chars.read_slot(idx)
+    if regex_char_codepoint(source.value) == 62 {
+      builder.finish() match {
+        case name: String => { return RegexNamedCaptureParse { name, next: idx + 1 } },
+        case _ => { return invalid_pattern("invalid named capture name", opening.start, source.end) }
+      }
+    }
+    if !regex_named_capture_name_continue(source.value) {
+      return invalid_pattern("invalid named capture name", opening.start, source.end)
+    }
+    builder.push_char(source.value)
+    idx = idx + 1
+  }
+  invalid_pattern("unterminated named capture", opening.start, regex_codepoints_end(chars))
+}
+
+fn regex_capture_name_seen(capture_infos: Array RegexCaptureInfo, name: String) -> bool {
+  idx := 0
+  loop {
+    if idx >= capture_infos.len() { break }
+    capture_infos.read_slot(idx).name match {
+      case nil => {},
+      case existing: String => { if existing == name { return true } }
+    }
+    idx = idx + 1
+  }
+  false
+}

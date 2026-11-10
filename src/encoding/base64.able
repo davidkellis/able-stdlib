@@ -1,0 +1,109 @@
+package base64
+
+import able.kernel.{Array}
+import able.core.interfaces.{Error}
+
+prelude go {
+import (
+  "encoding/base64"
+  "unicode/utf8"
+)
+}
+
+prelude typescript {
+import { Buffer } from "node:buffer";
+import { TextDecoder } from "node:util";
+}
+
+struct DecodeError {
+  message: String
+}
+
+impl Error for DecodeError {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+extern typescript fn encode(bytes: Array u8) -> String {
+  return Buffer.from(bytes ?? []).toString("base64");
+}
+
+extern go fn encode(bytes: Array u8) -> String {
+  bytes = able_borrowed_bytes(bytes)
+  return base64.StdEncoding.EncodeToString(bytes)
+}
+
+extern typescript fn encode_bytes(bytes: Array u8) -> Array u8 {
+  const text = Buffer.from(bytes ?? []).toString("base64");
+  return Array.from(text, (char) => char.charCodeAt(0));
+}
+
+extern go fn encode_bytes(bytes: Array u8) -> Array u8 {
+  bytes = able_borrowed_bytes(bytes)
+  encoded := make([]byte, base64.StdEncoding.EncodedLen(len(bytes)))
+  base64.StdEncoding.Encode(encoded, bytes)
+  return encoded
+}
+
+extern typescript fn encode_string(value: String) -> String {
+  return Buffer.from(value ?? "", "utf8").toString("base64");
+}
+
+extern go fn encode_string(value: String) -> String {
+  return base64.StdEncoding.EncodeToString([]byte(value))
+}
+
+extern typescript fn decode(value: String) -> DecodeError | Array u8 {
+  try {
+    return Array.from(Buffer.from(value ?? "", "base64"));
+  } catch (err) {
+    return { message: err && err.message ? String(err.message) : String(err) };
+  }
+}
+
+extern go fn decode(value: String) -> DecodeError | Array u8 {
+  decoded, err := base64.StdEncoding.DecodeString(value)
+  if err != nil {
+    return map[string]any{"message": err.Error()}
+  }
+  return decoded
+}
+
+extern typescript fn decode_bytes(value: Array u8) -> DecodeError | Array u8 {
+  try {
+    const encoded = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(value ?? []));
+    return Array.from(Buffer.from(encoded, "base64"));
+  } catch (err) {
+    return { message: err && err.message ? String(err.message) : String(err) };
+  }
+}
+
+extern go fn decode_bytes(value: Array u8) -> DecodeError | Array u8 {
+  value = able_borrowed_bytes(value)
+  decoded := make([]byte, base64.StdEncoding.DecodedLen(len(value)))
+  n, err := base64.StdEncoding.Decode(decoded, value)
+  if err != nil {
+    return map[string]any{"message": err.Error()}
+  }
+  return decoded[:n]
+}
+
+extern typescript fn decode_string(value: String) -> DecodeError | String {
+  try {
+    const buffer = Buffer.from(value ?? "", "base64");
+    return new TextDecoder("utf-8", { fatal: true }).decode(buffer);
+  } catch (err) {
+    return { message: err && err.message ? String(err.message) : String(err) };
+  }
+}
+
+extern go fn decode_string(value: String) -> DecodeError | String {
+  decoded, err := base64.StdEncoding.DecodeString(value)
+  if err != nil {
+    return map[string]any{"message": err.Error()}
+  }
+  if !utf8.Valid(decoded) {
+    return map[string]any{"message": "decoded bytes are not valid UTF-8"}
+  }
+  return string(decoded)
+}

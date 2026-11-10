@@ -29,16 +29,17 @@ fn __f64_is_nan(value: f64) -> bool {
 }
 
 fn __f64_is_truncatable(value: f64) -> bool {
-  max := (9223372036854775807_i64 as f64)
+  upper_limit := 9223372036854775808.0
   min := (I64_MIN as f64)
-  value <= max && value >= min
+  value < upper_limit && value >= min
 }
 
 fn __f64_trunc(value: f64) -> f64 {
-  if __f64_is_nan(value) || !__f64_is_truncatable(value) {
+  if __f64_is_nan(value) || value == 0.0 || !__f64_is_truncatable(value) {
     return value
   }
-  (value as i64) as f64
+  truncated := (value as i64) as f64
+  if value < 0.0 && truncated == 0.0 { -0.0 } else { truncated }
 }
 
 fn __f64_floor(value: f64) -> f64 {
@@ -63,10 +64,14 @@ fn __f64_ceil(value: f64) -> f64 {
 
 fn __f64_round(value: f64) -> f64 {
   if __f64_is_nan(value) { return value }
-  if value >= 0.0 {
-    __f64_floor(value + 0.5)
+  truncated := __f64_trunc(value)
+  fraction := value - truncated
+  if fraction >= 0.5 {
+    truncated + 1.0
+  } elsif fraction <= -0.5 {
+    truncated - 1.0
   } else {
-    __f64_ceil(value - 0.5)
+    truncated
   }
 }
 

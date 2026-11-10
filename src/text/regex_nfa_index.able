@@ -1,0 +1,62 @@
+package regex
+
+import able.text.automata.{NFA}
+import able.kernel.{Array}
+
+## RegexNFAIndex is an immutable execution plan built with a compiled regex.
+## Public NFA snapshots remain mutable and deliberately do not retain this cache.
+struct RegexNFAIndex {
+  transition_offsets: Array i32,
+  transition_indices: Array i32
+}
+
+fn regex_nfa_transition_index(nfa: NFA) -> RegexNFAIndex {
+  offsets: Array i32 := Array.with_capacity(nfa.state_count + 1)
+  idx := 0
+  loop {
+    if idx > nfa.state_count { break }
+    offsets.push(0)
+    idx = idx + 1
+  }
+
+  idx = 0
+  loop {
+    if idx >= nfa.transitions.len() { break }
+    source := nfa.transitions.read_slot(idx).from
+    slot := source + 1
+    offsets.write_slot(slot, offsets.read_slot(slot) + 1)
+    idx = idx + 1
+  }
+
+  idx = 1
+  loop {
+    if idx > nfa.state_count { break }
+    offsets.write_slot(idx, offsets.read_slot(idx) + offsets.read_slot(idx - 1))
+    idx = idx + 1
+  }
+
+  cursors: Array i32 := Array.with_capacity(nfa.state_count)
+  indices: Array i32 := Array.with_capacity(nfa.transitions.len())
+  idx = 0
+  loop {
+    if idx >= nfa.state_count { break }
+    cursors.push(offsets.read_slot(idx))
+    idx = idx + 1
+  }
+  idx = 0
+  loop {
+    if idx >= nfa.transitions.len() { break }
+    indices.push(0)
+    idx = idx + 1
+  }
+  idx = 0
+  loop {
+    if idx >= nfa.transitions.len() { break }
+    source := nfa.transitions.read_slot(idx).from
+    slot := cursors.read_slot(source)
+    indices.write_slot(slot, idx)
+    cursors.write_slot(source, slot + 1)
+    idx = idx + 1
+  }
+  RegexNFAIndex { transition_offsets: offsets, transition_indices: indices }
+}

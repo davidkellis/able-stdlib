@@ -1,0 +1,36 @@
+package regex_replace_specs
+
+import able.spec.*
+import able.core.interfaces.{Error}
+import able.text.regex.{Match, Regex, ReplacementFunction, ReplacementLiteral}
+
+describe("Regex replacement") { suite =>
+  suite.it("returns built-in strings for literal replacement") { _ctx =>
+    Regex.compile("[0-9]+") match {
+      case regex: Regex => regex.replace("a12b34", ReplacementLiteral { value: "#" }) match {
+        case value: String => {
+          expect(value).to(eq("a#b#"))
+          expect(value.len_bytes()).to(eq(4_u64))
+        },
+        case err: Error => { raise err }
+      },
+      case err: Error => { raise err }
+    }
+  }
+
+  suite.it("returns built-in strings for callback replacement") { _ctx =>
+    Regex.compile("[a-z]+") match {
+      case regex: Regex => regex.replace(
+        "ab-xy",
+        ReplacementFunction { callback: fn(found: Match) -> String { `<${found.matched}>` } }
+      ) match {
+        case value: String => {
+          expect(value).to(eq("<ab>-<xy>"))
+          expect(value.len_bytes()).to(eq(9_u64))
+        },
+        case err: Error => { raise err }
+      },
+      case err: Error => { raise err }
+    }
+  }
+}

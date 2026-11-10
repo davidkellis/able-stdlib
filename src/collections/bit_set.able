@@ -55,7 +55,7 @@ methods BitSet {
     if bit < 0 { return }
     self.ensure_capacity(bit)
     idx := word_index(bit)
-    value := self.words.get(idx)!
+    value := self.words.read_slot(idx)
     self.words.write_slot(idx, value .| bit_mask(bit))
   }
 
@@ -63,7 +63,7 @@ methods BitSet {
     if bit < 0 { return }
     idx := word_index(bit)
     if idx >= self.words.len() { return }
-    value := self.words.get(idx)!
+    value := self.words.read_slot(idx)
     self.words.write_slot(idx, value .& .~bit_mask(bit))
   }
 
@@ -80,7 +80,7 @@ methods BitSet {
     if bit < 0 { return false }
     idx := word_index(bit)
     if idx >= self.words.len() { return false }
-    (self.words.get(idx)! .& bit_mask(bit)) != 0
+    (self.words.read_slot(idx) .& bit_mask(bit)) != 0
   }
 
   fn clear(self: Self) -> void {
@@ -102,7 +102,7 @@ impl Iterable i32 for BitSet {
       idx := 0
       bits_per_word := word_bits()
       while idx < self.words.len() {
-        word := self.words.get(idx)!
+        word := self.words.read_slot(idx)
         if word != 0 {
           bit := 0
           while bit < bits_per_word {

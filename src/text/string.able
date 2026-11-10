@@ -2,7 +2,7 @@ package string
 import able.kernel.{Array}
 import able.collections.array
 import able.core.interfaces.{Clone, Default, Extend, Error}
-import able.core.iteration.{Iterable, Iterator, IteratorEnd}
+import able.core.iteration.{Iterable, Iterator, IteratorEnd, SizedIterator}
 import able.core.options.{Result}
 import able.core.errors.{RangeError}
 import able.kernel.{__able_String_from_builtin, __able_String_to_builtin, __able_char_from_codepoint, __able_char_to_codepoint}
@@ -245,16 +245,10 @@ methods String {
 
     if needle_len == 0 {
       offset := 0
-      loop {
-        if offset >= hay_len { break }
-        utf8_decode(haystack, offset, hay_len) match {
-          case err: StringEncodingError => { raise err },
-          case res: Utf8DecodeResult => {
-            segment := slice_bytes(haystack, offset, res.next_offset)
-            result.push(__able_String_to_builtin(segment))
-            offset = res.next_offset
-          }
-        }
+      while offset < hay_len {
+        end := next_grapheme_boundary(haystack, offset, hay_len)
+        result.push(__able_String_to_builtin(slice_bytes(haystack, offset, end)))
+        offset = end
       }
       return result
     }
@@ -524,7 +518,7 @@ impl Iterable u8 for String {
   fn iterator(self: Self) -> (Iterator u8) { self.bytes() }
 }
 
-impl Iterator u8 for RawStringBytesIter {
+impl SizedIterator u8 for RawStringBytesIter {
   fn next(self: Self) -> u8 | IteratorEnd {
     if self.offset >= self.len_bytes {
       return IteratorEnd {}
@@ -538,13 +532,16 @@ impl Iterator u8 for RawStringBytesIter {
       }
     }
   }
+
+  fn size(self: Self) -> u64 { to_u64(self.len_bytes - self.offset) }
+  fn close(self: Self) -> void { self.offset = self.len_bytes }
 }
 
 impl Iterable u8 for RawStringBytesIter {
   fn iterator(self: Self) -> (Iterator u8) { self }
 }
 
-impl Iterator u8 for StringBytesIter {
+impl SizedIterator u8 for StringBytesIter {
   fn next(self: Self) -> u8 | IteratorEnd {
     if self.offset >= self.len_bytes {
       return IteratorEnd {}
@@ -559,11 +556,10 @@ impl Iterator u8 for StringBytesIter {
     }
   }
 
-  fn size(self: Self) -> u64 {
-    remaining := self.len_bytes - self.offset
-    if remaining <= 0 { 0_u64 } else { to_u64(remaining) }
-  }
+  fn size(self: Self) -> u64 { to_u64(self.len_bytes - self.offset) }
+  fn close(self: Self) -> void { self.offset = self.len_bytes }
 }
+
 
 impl Iterable char for String {
   fn iterator(self: Self) -> (Iterator char) { self.chars() }
@@ -575,7 +571,7 @@ impl Iterable char for StringBuilder {
   }
 }
 
-impl Iterator char for RawStringCharsIter {
+impl SizedIterator char for RawStringCharsIter {
   fn next(self: Self) -> char | IteratorEnd {
     if self.offset >= self.len_bytes {
       return IteratorEnd {}
@@ -589,6 +585,9 @@ impl Iterator char for RawStringCharsIter {
       }
     }
   }
+
+  fn size(self: Self) -> u64 { remaining_chars(self.bytes, self.offset, self.len_bytes) }
+  fn close(self: Self) -> void { self.offset = self.len_bytes }
 }
 
 impl Iterable char for RawStringCharsIter {
@@ -599,7 +598,7 @@ impl Iterable u8 for StringBytesIter {
   fn iterator(self: Self) -> (Iterator u8) { self }
 }
 
-impl Iterator char for StringCharsIter {
+impl SizedIterator char for StringCharsIter {
   fn next(self: Self) -> char | IteratorEnd {
     if self.offset >= self.len_bytes {
       return IteratorEnd {}
@@ -614,45 +613,28 @@ impl Iterator char for StringCharsIter {
     }
   }
 
-  fn size(self: Self) -> u64 {
-    count := 0
-    idx := self.offset
-    loop {
-      if idx >= self.len_bytes { break }
-      utf8_decode(self.bytes, idx, self.len_bytes) match {
-        case err: StringEncodingError => { raise err },
-        case result: Utf8DecodeResult => {
-          idx = result.next_offset
-          count = count + 1
-        }
-      }
-    }
-    to_u64(count)
-  }
+  fn size(self: Self) -> u64 { remaining_chars(self.bytes, self.offset, self.len_bytes) }
+  fn close(self: Self) -> void { self.offset = self.len_bytes }
 }
+
 
 impl Iterable Grapheme for String {
   fn iterator(self: Self) -> (Iterator Grapheme) { self.graphemes() }
 }
 
-impl Iterator Grapheme for RawStringGraphemesIter {
+impl SizedIterator Grapheme for RawStringGraphemesIter {
   fn next(self: Self) -> Grapheme | IteratorEnd {
     if self.offset >= self.len_bytes {
       return IteratorEnd {}
     }
 
     start := self.offset
-
-    utf8_decode(self.bytes, self.offset, self.len_bytes) match {
-      case err: StringEncodingError => { raise err },
-      case result: Utf8DecodeResult => {
-        end := result.next_offset
-        ## TODO: expand to full grapheme cluster detection once unicode tables land.
-        self.offset = end
-        Grapheme { bytes: slice_bytes(self.bytes, start, end) }
-      }
-    }
+    end := next_grapheme_boundary(self.bytes, start, self.len_bytes)
+    self.offset = end
+    Grapheme { bytes: slice_bytes(self.bytes, start, end) }
   }
+  fn size(self: Self) -> u64 { remaining_graphemes(self.bytes, self.offset, self.len_bytes) }
+  fn close(self: Self) -> void { self.offset = self.len_bytes }
 }
 
 impl Iterable Grapheme for RawStringGraphemesIter {
@@ -663,41 +645,21 @@ impl Iterable char for StringCharsIter {
   fn iterator(self: Self) -> (Iterator char) { self }
 }
 
-impl Iterator Grapheme for StringGraphemesIter {
+impl SizedIterator Grapheme for StringGraphemesIter {
   fn next(self: Self) -> Grapheme | IteratorEnd {
     if self.offset >= self.len_bytes {
       return IteratorEnd {}
     }
 
     start := self.offset
-
-    utf8_decode(self.bytes, self.offset, self.len_bytes) match {
-      case err: StringEncodingError => { raise err },
-      case result: Utf8DecodeResult => {
-        end := result.next_offset
-        ## TODO: expand to full grapheme cluster detection once unicode tables land.
-        self.offset = end
-        Grapheme { bytes: slice_bytes(self.bytes, start, end) }
-      }
-    }
+    end := next_grapheme_boundary(self.bytes, start, self.len_bytes)
+    self.offset = end
+    Grapheme { bytes: slice_bytes(self.bytes, start, end) }
   }
-
-  fn size(self: Self) -> u64 {
-    count := 0
-    idx := self.offset
-    loop {
-      if idx >= self.len_bytes { break }
-      utf8_decode(self.bytes, idx, self.len_bytes) match {
-        case err: StringEncodingError => { raise err },
-        case result: Utf8DecodeResult => {
-          idx = result.next_offset
-          count = count + 1
-        }
-      }
-    }
-    to_u64(count)
-  }
+  fn size(self: Self) -> u64 { remaining_graphemes(self.bytes, self.offset, self.len_bytes) }
+  fn close(self: Self) -> void { self.offset = self.len_bytes }
 }
+
 
 impl Iterable Grapheme for StringGraphemesIter {
   fn iterator(self: Self) -> (Iterator Grapheme) { self }
@@ -771,7 +733,7 @@ fn decode_multibyte(
     read_byte(bytes, offset) match {
       case nil => { return encoding_error("unexpected end of UTF-8 sequence", offset) },
       case raw: u8 => {
-        value := raw
+        value := raw as i32
         if (value .& 0xC0) != 0x80 {
           return encoding_error("invalid UTF-8 continuation byte", offset)
         }
@@ -870,19 +832,7 @@ fn count_chars(bytes: Array u8, length: i32) -> i32 {
 }
 
 fn count_graphemes(bytes: Array u8, length: i32) -> i32 {
-  idx := 0
-  count := 0
-  loop {
-    if idx >= length { break }
-    utf8_decode(bytes, idx, length) match {
-      case err: StringEncodingError => { raise err },
-      case result: Utf8DecodeResult => {
-        idx = result.next_offset
-        count = count + 1
-      }
-    }
-  }
-  count
+  remaining_graphemes(bytes, 0, length) as i32
 }
 
 fn codepoint_offset(bytes: Array u8, length: i32, target: i32) -> Result i32 {

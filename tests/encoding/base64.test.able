@@ -1,0 +1,80 @@
+package base64_specs
+
+import able.spec.*
+import able.collections.array
+import able.core.interfaces.{Error}
+import able.encoding.base64
+import able.kernel.{Array}
+
+fn hello_bytes() -> Array u8 {
+  bytes: Array u8 := Array.with_capacity(5)
+  bytes.push(104_u8)
+  bytes.push(101_u8)
+  bytes.push(108_u8)
+  bytes.push(108_u8)
+  bytes.push(111_u8)
+  bytes
+}
+
+fn hello_base64_bytes() -> Array u8 {
+  bytes: Array u8 := Array.with_capacity(8)
+  bytes.push(97_u8)
+  bytes.push(71_u8)
+  bytes.push(86_u8)
+  bytes.push(115_u8)
+  bytes.push(98_u8)
+  bytes.push(71_u8)
+  bytes.push(56_u8)
+  bytes.push(61_u8)
+  bytes
+}
+
+describe("able.encoding.base64") { suite =>
+  suite.it("encodes byte arrays and strings") { _ctx =>
+    expect(base64.encode(hello_bytes())).to(eq("aGVsbG8="))
+    expect(base64.encode_string("hello")).to(eq("aGVsbG8="))
+    encoded := base64.encode_bytes(hello_bytes())
+    expect(encoded.len()).to(eq(8))
+    expect(encoded.get(0)!).to(eq(97_u8))
+    expect(encoded.get(1)!).to(eq(71_u8))
+    expect(encoded.get(2)!).to(eq(86_u8))
+    expect(encoded.get(3)!).to(eq(115_u8))
+    expect(encoded.get(4)!).to(eq(98_u8))
+    expect(encoded.get(5)!).to(eq(71_u8))
+    expect(encoded.get(6)!).to(eq(56_u8))
+    expect(encoded.get(7)!).to(eq(61_u8))
+  }
+
+  suite.it("decodes byte arrays") { _ctx =>
+    base64.decode("aGVsbG8=") match {
+      case decoded: Array u8 => {
+        expect(decoded.len()).to(eq(5))
+        expect(decoded.get(0)!).to(eq(104_u8))
+        expect(decoded.get(1)!).to(eq(101_u8))
+        expect(decoded.get(2)!).to(eq(108_u8))
+        expect(decoded.get(3)!).to(eq(108_u8))
+        expect(decoded.get(4)!).to(eq(111_u8))
+      },
+      case err: Error => { raise err }
+    }
+
+    base64.decode_bytes(hello_base64_bytes()) match {
+      case decoded: Array u8 => {
+        expect(decoded.len()).to(eq(5))
+        expect(decoded.get(0)!).to(eq(104_u8))
+        expect(decoded.get(1)!).to(eq(101_u8))
+        expect(decoded.get(2)!).to(eq(108_u8))
+        expect(decoded.get(3)!).to(eq(108_u8))
+        expect(decoded.get(4)!).to(eq(111_u8))
+      },
+      case err: Error => { raise err }
+    }
+  }
+
+  suite.it("decodes strings") { _ctx =>
+    base64.decode_string("aGVsbG8=") match {
+      case decoded: String => expect(decoded).to(eq("hello")),
+      case err: Error => { raise err }
+    }
+  }
+}

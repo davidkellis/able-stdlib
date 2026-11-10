@@ -1,0 +1,40 @@
+package graphemes_tests
+
+import able.text.string.*
+import able.collections.array.*
+import able.core.iteration.{Iterator, SizedIterator, IteratorEnd}
+
+fn ordinary_count(it: Iterator Grapheme) -> u64 {
+  count := 0_u64
+  for part in it { count = count + 1_u64 }
+  count
+}
+
+fn verify(text: String, expected: Array String) -> void {
+  if text.len_graphemes() != expected.size() { raise "grapheme count" }
+  pieces := text.split("")
+  if pieces.size() != expected.size() { raise "empty split count" }
+  it := text.graphemes() as SizedIterator Grapheme
+  index := 0
+  for part in it {
+    if part.as_string() != expected.read_slot(index) { raise "grapheme boundary" }
+    if pieces.read_slot(index) != part.as_string() { raise "empty split boundary" }
+    index = index + 1
+    remaining := expected.size() - (index as u64)
+    if it.size() != remaining || it.size() != remaining { raise "size consumed iterator" }
+  }
+  if it.size() != 0_u64 { raise "exhausted size" }
+  it.close()
+  if it.size() != 0_u64 { raise "closed size" }
+  if ordinary_count(text.graphemes() as SizedIterator Grapheme) != expected.size() { raise "base conversion" }
+}
+
+fn main() -> void {
+  verify("e\u{0301}x", ["e\u{0301}", "x"])
+  verify("👩🏽‍💻🇺🇸", ["👩🏽‍💻", "🇺🇸"])
+  verify("\u{1100}\u{1161}\u{11A8}", ["\u{1100}\u{1161}\u{11A8}"])
+  verify("\r\nx", ["\r\n", "x"])
+  verify("", [])
+}
+
+main()

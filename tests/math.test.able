@@ -36,6 +36,7 @@ import able.math.{
   pow
 }
 import able.spec.*
+import able.kernel.{__able_f64_bits}
 
 describe("able.math") { suite =>
   suite.module_path("math/core")
@@ -80,9 +81,18 @@ describe("able.math") { suite =>
   }
 
   suite.it("calculates sqrt, pow, and hypot") { _ctx =>
+    expect(sqrt(0.0)).to(eq(0.0))
+    expect(sqrt(0.0625)).to(be_within(1e-15, 0.25))
     expect(sqrt(9.0)).to(be_within(1e-12, 3.0))
     expect(9.0.sqrt()).to(be_within(1e-12, 3.0))
+    expect(sqrt(1e300)).to(eq(1e150))
     expect(fn() { sqrt(-1.0) }).to(raise_error())
+
+    infinite := 1e308 * 1e308
+    expect(sqrt(infinite)).to(eq(infinite))
+    not_a_number := infinite - infinite
+    nan_root := sqrt(not_a_number)
+    expect(nan_root != nan_root).to(be_truthy())
 
     expect(pow(2.0, 10)).to(eq(1024.0))
     expect(pow(4.0, -2)).to(be_within(1e-12, 0.0625))
@@ -100,6 +110,34 @@ describe("able.math") { suite =>
     expect(trunc(-3.7)).to(eq(-3.0))
     expect(fract(2.75)).to(be_within(1e-12, 0.75))
     expect(fract(-2.25)).to(be_within(1e-12, 0.75))
+  }
+
+  suite.it("preserves IEEE rounding boundaries and signed zero") { _ctx =>
+    negative_zero := -0.0
+    negative_zero_bits := 9223372036854775808_u64
+    expect(__able_f64_bits(floor(negative_zero))).to(eq(negative_zero_bits))
+    expect(__able_f64_bits(ceil(negative_zero))).to(eq(negative_zero_bits))
+    expect(__able_f64_bits(round(negative_zero))).to(eq(negative_zero_bits))
+    expect(__able_f64_bits(trunc(negative_zero))).to(eq(negative_zero_bits))
+    expect(__able_f64_bits(ceil(-0.25))).to(eq(negative_zero_bits))
+    expect(__able_f64_bits(round(-0.25))).to(eq(negative_zero_bits))
+    expect(round(0.49999999999999994)).to(eq(0.0))
+    expect(__able_f64_bits(round(-0.49999999999999994))).to(eq(negative_zero_bits))
+    expect(round(2.5)).to(eq(3.0))
+    expect(round(-2.5)).to(eq(-3.0))
+    expect(round(4503599627370497.0)).to(eq(4503599627370497.0))
+    boundary := 9223372036854775808.0
+    expect(floor(boundary)).to(eq(boundary))
+    expect(ceil(boundary)).to(eq(boundary))
+    expect(round(-boundary)).to(eq(-boundary))
+    expect(trunc(-boundary)).to(eq(-boundary))
+    infinite := 1e308 * 1e308
+    expect(floor(infinite)).to(eq(infinite))
+    expect(ceil(-infinite)).to(eq(-infinite))
+    expect(round(infinite)).to(eq(infinite))
+    nan := infinite - infinite
+    expect(floor(nan) != floor(nan)).to(be_truthy())
+    expect(round(nan) != round(nan)).to(be_truthy())
   }
 
   suite.it("wraps ranges and remaps values") { _ctx =>

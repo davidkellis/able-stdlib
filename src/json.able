@@ -1,0 +1,598 @@
+package json
+
+import able.collections.array
+import able.core.interfaces.{Error}
+import able.kernel.{Array}
+
+prelude go {
+import (
+  gojson "encoding/json"
+  "fmt"
+  "io"
+  "sort"
+  "strconv"
+  "strings"
+)
+
+const (
+  ableJsonLeftBrace byte = 123
+  ableJsonRightBrace byte = 125
+  ableJsonLeftBracket byte = 91
+  ableJsonRightBracket byte = 93
+)
+
+func ableJsonError(message string) map[string]any {
+  return map[string]any{"message": message}
+}
+
+func ableJsonSkipWhitespace(text string, index int) int {
+  for index < len(text) {
+    switch text[index] {
+    case ' ', '\n', '\r', '\t':
+      index++
+    default:
+      return index
+    }
+  }
+  return index
+}
+
+func ableJsonSkipString(text string, index int) (int, error) {
+  if index >= len(text) || text[index] != '"' {
+    return index, fmt.Errorf("expected string")
+  }
+  index++
+  for index < len(text) {
+    switch text[index] {
+    case '\\':
+      index += 2
+    case '"':
+      return index + 1, nil
+    default:
+      index++
+    }
+  }
+  return index, fmt.Errorf("unterminated string")
+}
+
+func ableJsonReadString(text string, index int) (string, int, error) {
+  start := index
+  end, err := ableJsonSkipString(text, index)
+  if err != nil {
+    return "", index, err
+  }
+  raw := text[start:end]
+  if strings.IndexByte(raw, '\\') < 0 {
+    return text[start+1 : end-1], end, nil
+  }
+  value, err := strconv.Unquote(raw)
+  if err != nil {
+    return "", index, err
+  }
+  return value, end, nil
+}
+
+func ableJsonSkipLiteralOrNumber(text string, index int) (int, error) {
+  start := index
+  for index < len(text) {
+    switch text[index] {
+    case ',', ableJsonRightBracket, ableJsonRightBrace, ' ', '\n', '\r', '\t':
+      if index == start {
+        return index, fmt.Errorf("expected value")
+      }
+      return index, nil
+    default:
+      index++
+    }
+  }
+  if index == start {
+    return index, fmt.Errorf("expected value")
+  }
+  return index, nil
+}
+
+func ableJsonSkipValue(text string, index int) (int, error) {
+  index = ableJsonSkipWhitespace(text, index)
+  if index >= len(text) {
+    return index, fmt.Errorf("unexpected end of input")
+  }
+  switch text[index] {
+  case '"':
+    return ableJsonSkipString(text, index)
+  case ableJsonLeftBrace, ableJsonLeftBracket:
+    open := text[index]
+    close := ableJsonRightBrace
+    if open == ableJsonLeftBracket {
+      close = ableJsonRightBracket
+    }
+    depth := 1
+    index++
+    for index < len(text) {
+      index = ableJsonSkipWhitespace(text, index)
+      if index >= len(text) {
+        break
+      }
+      switch text[index] {
+      case '"':
+        next, err := ableJsonSkipString(text, index)
+        if err != nil {
+          return index, err
+        }
+        index = next
+      case open:
+        depth++
+        index++
+      case close:
+        depth--
+        index++
+        if depth == 0 {
+          return index, nil
+        }
+      case ableJsonLeftBrace:
+        if open != ableJsonLeftBrace {
+          index++
+        } else {
+          depth++
+          index++
+        }
+      case ableJsonLeftBracket:
+        if open != ableJsonLeftBracket {
+          index++
+        } else {
+          depth++
+          index++
+        }
+      case ableJsonRightBrace:
+        if open != ableJsonLeftBrace {
+          index++
+        } else {
+          depth--
+          index++
+          if depth == 0 {
+            return index, nil
+          }
+        }
+      case ableJsonRightBracket:
+        if open != ableJsonLeftBracket {
+          index++
+        } else {
+          depth--
+          index++
+          if depth == 0 {
+            return index, nil
+          }
+        }
+      default:
+        index++
+      }
+    }
+    return index, fmt.Errorf("unterminated JSON container")
+  default:
+    return ableJsonSkipLiteralOrNumber(text, index)
+  }
+}
+
+func ableJsonReadNumber(text string, index int) (float64, int, error) {
+  index = ableJsonSkipWhitespace(text, index)
+  start := index
+  for index < len(text) {
+    switch text[index] {
+    case '-', '+', '.', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'e', 'E':
+      index++
+    default:
+      if index == start {
+        return 0, index, fmt.Errorf("expected number")
+      }
+      value, err := strconv.ParseFloat(text[start:index], 64)
+      return value, index, err
+    }
+  }
+  if index == start {
+    return 0, index, fmt.Errorf("expected number")
+  }
+  value, err := strconv.ParseFloat(text[start:index], 64)
+  return value, index, err
+}
+
+func ableJsonF64FieldMeansFast(text string, arrayKey string, fieldNames []string) any {
+  wanted := make(map[string]int, len(fieldNames))
+  for idx, name := range fieldNames {
+    if name == "" {
+      return ableJsonError("field name must not be empty")
+    }
+    wanted[name] = idx
+  }
+
+  index := ableJsonSkipWhitespace(text, 0)
+  if index >= len(text) || text[index] != ableJsonLeftBrace {
+    return ableJsonError("invalid JSON object: expected top-level object")
+  }
+  index++
+
+  sums := make([]float64, len(fieldNames))
+  count := 0
+  found := false
+
+  index = ableJsonSkipWhitespace(text, index)
+  if index < len(text) && text[index] == ableJsonRightBrace {
+    index++
+  } else {
+    for {
+      key, next, err := ableJsonReadString(text, index)
+      if err != nil {
+        return ableJsonError(fmt.Sprintf("reading object key: %v", err))
+      }
+      index = ableJsonSkipWhitespace(text, next)
+      if index >= len(text) || text[index] != ':' {
+        return ableJsonError("reading object key: expected colon")
+      }
+      index = ableJsonSkipWhitespace(text, index+1)
+
+      if key != arrayKey {
+        var err error
+        index, err = ableJsonSkipValue(text, index)
+        if err != nil {
+          return ableJsonError(fmt.Sprintf("discarding non-target value: %v", err))
+        }
+      } else {
+        found = true
+        if index >= len(text) || text[index] != ableJsonLeftBracket {
+          return ableJsonError("target value is not an array")
+        }
+        index++
+        index = ableJsonSkipWhitespace(text, index)
+        if index < len(text) && text[index] == ableJsonRightBracket {
+          index++
+        } else {
+          for {
+            if index >= len(text) || text[index] != ableJsonLeftBrace {
+              return ableJsonError("array item is not an object")
+            }
+            index++
+            index = ableJsonSkipWhitespace(text, index)
+            if index < len(text) && text[index] == ableJsonRightBrace {
+              index++
+              count++
+            } else {
+              for {
+                field, next, err := ableJsonReadString(text, index)
+                if err != nil {
+                  return ableJsonError(fmt.Sprintf("reading object field: %v", err))
+                }
+                index = ableJsonSkipWhitespace(text, next)
+                if index >= len(text) || text[index] != ':' {
+                  return ableJsonError("reading object field: expected colon")
+                }
+                index = ableJsonSkipWhitespace(text, index+1)
+                if idx, ok := wanted[field]; ok {
+                  value, next, err := ableJsonReadNumber(text, index)
+                  if err != nil {
+                    return ableJsonError(fmt.Sprintf("field %q is not a number: %v", field, err))
+                  }
+                  sums[idx] += value
+                  index = next
+                } else {
+                  next, err := ableJsonSkipValue(text, index)
+                  if err != nil {
+                    return ableJsonError(fmt.Sprintf("discarding non-target field: %v", err))
+                  }
+                  index = next
+                }
+
+                index = ableJsonSkipWhitespace(text, index)
+                if index < len(text) && text[index] == ',' {
+                  index = ableJsonSkipWhitespace(text, index+1)
+                  continue
+                }
+                if index < len(text) && text[index] == ableJsonRightBrace {
+                  index++
+                  count++
+                  break
+                }
+                return ableJsonError("unterminated array item")
+              }
+            }
+
+            index = ableJsonSkipWhitespace(text, index)
+            if index < len(text) && text[index] == ',' {
+              index = ableJsonSkipWhitespace(text, index+1)
+              continue
+            }
+            if index < len(text) && text[index] == ableJsonRightBracket {
+              index++
+              break
+            }
+            return ableJsonError("unterminated target array")
+          }
+        }
+      }
+
+      index = ableJsonSkipWhitespace(text, index)
+      if index < len(text) && text[index] == ',' {
+        index = ableJsonSkipWhitespace(text, index+1)
+        continue
+      }
+      if index < len(text) && text[index] == ableJsonRightBrace {
+        index++
+        break
+      }
+      return ableJsonError("unterminated JSON object")
+    }
+  }
+
+  index = ableJsonSkipWhitespace(text, index)
+  if index != len(text) {
+    return ableJsonError("extra JSON value after top-level object")
+  }
+  if !found {
+    return ableJsonError(fmt.Sprintf("missing top-level array %q", arrayKey))
+  }
+  if count == 0 {
+    return ableJsonError(fmt.Sprintf("array %q is empty", arrayKey))
+  }
+
+  means := make([]float64, len(sums))
+  denom := float64(count)
+  for idx, sum := range sums {
+    means[idx] = sum / denom
+  }
+  return means
+}
+
+func ableJsonF64FieldMeans(text string, arrayKey string, fieldNames []string) any {
+  if arrayKey == "" {
+    return ableJsonError("array key must not be empty")
+  }
+  if len(fieldNames) == 0 {
+    return ableJsonError("field_names must not be empty")
+  }
+
+  for _, name := range fieldNames {
+    if name == "" {
+      return ableJsonError("field name must not be empty")
+    }
+  }
+  return ableJsonF64FieldMeansFast(text, arrayKey, fieldNames)
+}
+
+func ableJsonDomValue(value any) any {
+  switch v := value.(type) {
+  case nil:
+    return "JsonNull"
+  case bool:
+    return map[string]any{"bool_value": v}
+  case float64:
+    return map[string]any{"number_value": v}
+  case string:
+    return map[string]any{"string_value": v}
+  case []any:
+    values := make([]any, len(v))
+    for idx, elem := range v {
+      values[idx] = ableJsonDomValue(elem)
+    }
+    return map[string]any{"array_values": values}
+  case map[string]any:
+    keys := make([]string, 0, len(v))
+    for key := range v {
+      keys = append(keys, key)
+    }
+    sort.Strings(keys)
+    entries := make([]any, 0, len(keys))
+    for _, key := range keys {
+      entries = append(entries, map[string]any{
+        "key": key,
+        "entry_value": ableJsonDomValue(v[key]),
+      })
+    }
+    return map[string]any{"object_entries": entries}
+  default:
+    return map[string]any{"string_value": fmt.Sprint(v)}
+  }
+}
+
+func ableJsonParse(text string) any {
+  dec := gojson.NewDecoder(strings.NewReader(text))
+  var root any
+  if err := dec.Decode(&root); err != nil {
+    return ableJsonError(err.Error())
+  }
+  var trailing any
+  if err := dec.Decode(&trailing); err != io.EOF {
+    if err == nil {
+      return ableJsonError("extra JSON value after top-level value")
+    }
+    return ableJsonError(err.Error())
+  }
+  return ableJsonDomValue(root)
+}
+}
+
+prelude typescript {
+function ableJsonError(message) {
+  return { message: String(message) };
+}
+
+function ableJsonDomValue(value) {
+  if (value === null || value === undefined) {
+    return "JsonNull";
+  }
+  if (typeof value === "boolean") {
+    return { bool_value: value };
+  }
+  if (typeof value === "number") {
+    return { number_value: value };
+  }
+  if (typeof value === "string") {
+    return { string_value: value };
+  }
+  if (Array.isArray(value)) {
+    return { array_values: value.map((entry) => ableJsonDomValue(entry)) };
+  }
+  if (typeof value === "object") {
+    return {
+      object_entries: Object.keys(value).sort().map((key) => ({
+        key,
+        entry_value: ableJsonDomValue(value[key]),
+      })),
+    };
+  }
+  return { string_value: String(value) };
+}
+}
+
+struct JsonError {
+  message: String
+}
+
+impl Error for JsonError {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+struct JsonNull {}
+struct JsonBool { bool_value: bool }
+struct JsonNumber { number_value: f64 }
+struct JsonString { string_value: String }
+struct JsonArray { array_values: Array JsonValue }
+struct JsonObjectEntry { key: String, entry_value: JsonValue }
+struct JsonObject { object_entries: Array JsonObjectEntry }
+
+union JsonValue =
+  JsonNull |
+  JsonBool |
+  JsonNumber |
+  JsonString |
+  JsonArray |
+  JsonObject
+
+fn type_error(expected: String) -> JsonError {
+  JsonError { message: `expected JSON ${expected}` }
+}
+
+fn missing_key_error(key: String, expected: String) -> JsonError {
+  JsonError { message: `missing JSON ${expected} field ${key}` }
+}
+
+extern typescript fn parse(text: String) -> JsonError | JsonValue {
+  try {
+    return ableJsonDomValue(JSON.parse(text ?? ""));
+  } catch (err) {
+    return ableJsonError(err && err.message ? err.message : err);
+  }
+}
+
+extern go fn parse(text: String) -> JsonError | JsonValue {
+  return ableJsonParse(text)
+}
+
+extern typescript fn f64_field_means(text: String, array_key: String, field_names: Array String) -> JsonError | Array f64 {
+  try {
+    const root = JSON.parse(text ?? "");
+    const arr = root == null ? undefined : root[array_key];
+    if (!Array.isArray(arr)) {
+      return ableJsonError(`missing top-level array ${array_key}`);
+    }
+    if (arr.length === 0) {
+      return ableJsonError(`array ${array_key} is empty`);
+    }
+    const fields = Array.isArray(field_names) ? field_names.map((name) => String(name)) : [];
+    if (fields.length === 0) {
+      return ableJsonError("field_names must not be empty");
+    }
+    const sums = new Array(fields.length).fill(0);
+    for (const item of arr) {
+      for (let i = 0; i < fields.length; i += 1) {
+        const value = item == null ? undefined : item[fields[i]];
+        if (typeof value !== "number") {
+          return ableJsonError(`field ${fields[i]} is not a number`);
+        }
+        sums[i] += value;
+      }
+    }
+    return sums.map((sum) => sum / arr.length);
+  } catch (err) {
+    return ableJsonError(err && err.message ? err.message : err);
+  }
+}
+
+extern go fn f64_field_means(text: String, array_key: String, field_names: Array String) -> JsonError | Array f64 {
+  return ableJsonF64FieldMeans(text, array_key, field_names)
+}
+
+methods JsonObject {
+  fn get(self: Self, key: String) -> ?JsonValue {
+    count := self.object_entries.len()
+    i := 0
+    loop {
+      if i >= count { break }
+      entry := self.object_entries.get(i)!
+      if entry.key == key { return entry.entry_value }
+      i = i + 1
+    }
+    nil
+  }
+
+  fn number(self: Self, key: String) -> JsonError | f64 {
+    self.get(key) match {
+      case JsonNumber { number_value } => number_value,
+      case nil => missing_key_error(key, "number"),
+      case _ => JsonError { message: `field ${key} is not a JSON number` }
+    }
+  }
+
+  fn string(self: Self, key: String) -> JsonError | String {
+    self.get(key) match {
+      case JsonString { string_value } => string_value,
+      case nil => missing_key_error(key, "string"),
+      case _ => JsonError { message: `field ${key} is not a JSON string` }
+    }
+  }
+
+  fn bool(self: Self, key: String) -> JsonError | bool {
+    self.get(key) match {
+      case JsonBool { bool_value } => bool_value,
+      case nil => missing_key_error(key, "bool"),
+      case _ => JsonError { message: `field ${key} is not a JSON bool` }
+    }
+  }
+
+  fn array(self: Self, key: String) -> JsonError | JsonArray {
+    self.get(key) match {
+      case value: JsonArray => value,
+      case nil => missing_key_error(key, "array"),
+      case _ => JsonError { message: `field ${key} is not a JSON array` }
+    }
+  }
+
+  fn object(self: Self, key: String) -> JsonError | JsonObject {
+    self.get(key) match {
+      case value: JsonObject => value,
+      case nil => missing_key_error(key, "object"),
+      case _ => JsonError { message: `field ${key} is not a JSON object` }
+    }
+  }
+}
+
+methods JsonArray {
+  fn len(self: Self) -> i32 { self.array_values.len() }
+
+  fn get(self: Self, index: i32) -> ?JsonValue {
+    self.array_values.get(index)
+  }
+
+  fn number(self: Self, index: i32) -> JsonError | f64 {
+    self.get(index) match {
+      case JsonNumber { number_value } => number_value,
+      case nil => JsonError { message: `missing JSON number at index ${index}` },
+      case _ => type_error("number")
+    }
+  }
+
+  fn object(self: Self, index: i32) -> JsonError | JsonObject {
+    self.get(index) match {
+      case value: JsonObject => value,
+      case nil => JsonError { message: `missing JSON object at index ${index}` },
+      case _ => type_error("object")
+    }
+  }
+}

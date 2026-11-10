@@ -1,7 +1,7 @@
 package os
 
 import able.kernel.{Array, __able_os_args, __able_os_exit}
-import able.io.{IOError, unwrap, unwrap_void}
+import able.io.{IOError, unwrap, unwrap_void, io_error_from_host}
 
 prelude go {
 import (
@@ -22,7 +22,7 @@ func osErrorKind(err error) string {
     return "NotFound"
   case errors.Is(err, os.ErrExist):
     return "AlreadyExists"
-  case errors.Is(err, os.ErrInvalid):
+  case errors.Is(err, os.ErrInvalid) || errors.Is(err, syscall.EINVAL):
     return "InvalidInput"
   case errors.Is(err, os.ErrClosed):
     return "Closed"
@@ -205,4 +205,47 @@ extern typescript fn os_temp_dir() -> String {
 
 extern go fn os_temp_dir() -> String {
   return os.TempDir()
+}
+
+## Java externs exchange only core values. Able constructs nominal IO errors.
+extern java fn os_env(name: String) -> ?String {
+  return able.prog.ProcessState.environment(name);
+}
+
+extern java fn os_home_dir() -> ?String {
+  return able.prog.ProcessState.homeDirectory();
+}
+
+extern java fn os_temp_dir() -> String {
+  return able.prog.ProcessState.temporaryDirectory();
+}
+
+extern java fn os_java_set_env(name: String, value: String) -> Array String {
+  return able.prog.ProcessState.setEnvironment(name, value);
+}
+
+extern java fn os_java_cwd() -> Array String {
+  return able.prog.ProcessState.currentDirectory();
+}
+
+extern java fn os_java_chdir(path: String) -> Array String {
+  return able.prog.ProcessState.changeDirectory(path);
+}
+
+fn os_set_env(name: String, value: String) -> IOError | void {
+  status := os_java_set_env(name, value)
+  if status.read_slot(0) == "" { return void }
+  io_error_from_host(status.read_slot(0), status.read_slot(1), name)
+}
+
+fn os_cwd() -> IOError | String {
+  status := os_java_cwd()
+  if status.read_slot(0) == "" { return status.read_slot(3) }
+  io_error_from_host(status.read_slot(0), status.read_slot(1), nil)
+}
+
+fn os_chdir(path: String) -> IOError | void {
+  status := os_java_chdir(path)
+  if status.read_slot(0) == "" { return void }
+  io_error_from_host(status.read_slot(0), status.read_slot(1), path)
 }

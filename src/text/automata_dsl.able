@@ -1,6 +1,6 @@
 package automata_dsl
 
-import able.kernel.{Array}
+import able.kernel.{Array, __able_char_from_codepoint, __able_char_to_codepoint}
 import able.collections.array
 import able.core.interfaces.{Error, Clone}
 import able.core.iteration.{Iterator, IteratorEnd}
@@ -10,7 +10,18 @@ import able.text.automata.{
   NFA,
   DFA,
   NFAChar,
-  NFAEpsilon
+  NFASimpleFoldChar,
+  NFAAny,
+  NFACharRange,
+  NFACharSet,
+  NFASimpleFoldCharSet,
+  NFAEpsilon,
+  NFAStartAnchor,
+  NFAEndAnchor,
+  NFALineStartAnchor,
+  NFALineEndAnchor,
+  NFAGroupStart,
+  NFAGroupEnd
 }
 
 struct AutomataExpr {
@@ -19,8 +30,25 @@ struct AutomataExpr {
 
 struct AutomataNodeEmpty {}
 struct AutomataNodeEpsilon {}
+struct AutomataNodeStartAnchor {}
+struct AutomataNodeEndAnchor {}
+struct AutomataNodeLineStartAnchor {}
+struct AutomataNodeLineEndAnchor {}
+struct AutomataNodeCapture { expr: AutomataExpr, group_index: i32 }
 struct AutomataNodeLiteral { value: char }
-struct AutomataNodeCharSet { chars: Array char }
+struct AutomataNodeSimpleFoldLiteral { value: char }
+struct AutomataNodeAny { include_newline: bool }
+struct AutomataCharRange { start: char, end: char }
+struct AutomataNodeCharSet {
+  chars: Array char,
+  ranges: Array AutomataCharRange,
+  negated: bool
+}
+struct AutomataNodeSimpleFoldCharSet {
+  chars: Array char,
+  ranges: Array AutomataCharRange,
+  negated: bool
+}
 struct AutomataNodeConcat { parts: Array AutomataExpr }
 struct AutomataNodeAppend { first: AutomataExpr, second: AutomataExpr }
 struct AutomataNodeAlternate { choices: Array AutomataExpr }
@@ -29,8 +57,16 @@ struct AutomataNodeRepeat { expr: AutomataExpr, kind: AutomataRepeatKind }
 union AutomataNode =
   AutomataNodeEmpty |
   AutomataNodeEpsilon |
+  AutomataNodeStartAnchor |
+  AutomataNodeEndAnchor |
+  AutomataNodeLineStartAnchor |
+  AutomataNodeLineEndAnchor |
+  AutomataNodeCapture |
   AutomataNodeLiteral |
+  AutomataNodeSimpleFoldLiteral |
+  AutomataNodeAny |
   AutomataNodeCharSet |
+  AutomataNodeSimpleFoldCharSet |
   AutomataNodeConcat |
   AutomataNodeAppend |
   AutomataNodeAlternate |
@@ -60,8 +96,24 @@ fn clone_node(node: AutomataNode) -> AutomataNode {
   node match {
     case AutomataNodeEmpty {} => AutomataNodeEmpty {},
     case AutomataNodeEpsilon {} => AutomataNodeEpsilon {},
+    case AutomataNodeStartAnchor {} => AutomataNodeStartAnchor {},
+    case AutomataNodeEndAnchor {} => AutomataNodeEndAnchor {},
+    case AutomataNodeLineStartAnchor {} => AutomataNodeLineStartAnchor {},
+    case AutomataNodeLineEndAnchor {} => AutomataNodeLineEndAnchor {},
+    case AutomataNodeCapture { expr, group_index } => AutomataNodeCapture { expr: expr.clone(), group_index },
     case AutomataNodeLiteral { value } => AutomataNodeLiteral { value },
-    case AutomataNodeCharSet { chars } => AutomataNodeCharSet { chars: clone_char_array(chars) },
+    case AutomataNodeSimpleFoldLiteral { value } => AutomataNodeSimpleFoldLiteral { value },
+    case AutomataNodeAny { include_newline } => AutomataNodeAny { include_newline },
+    case AutomataNodeCharSet { chars, ranges, negated } => AutomataNodeCharSet {
+      chars: clone_char_array(chars),
+      ranges: clone_range_array(ranges),
+      negated
+    },
+    case AutomataNodeSimpleFoldCharSet { chars, ranges, negated } => AutomataNodeSimpleFoldCharSet {
+      chars: clone_char_array(chars),
+      ranges: clone_range_array(ranges),
+      negated
+    },
     case AutomataNodeConcat { parts } => AutomataNodeConcat { parts: clone_expr_array(parts) },
     case AutomataNodeAppend { first, second } => AutomataNodeAppend { first: first.clone(), second: second.clone() },
     case AutomataNodeAlternate { choices } => AutomataNodeAlternate { choices: clone_expr_array(choices) },
@@ -92,6 +144,17 @@ fn clone_char_array(values: Array char) -> Array char {
       case nil => {},
       case ch: char => result.push(ch)
     }
+    idx = idx + 1
+  }
+  result
+}
+
+fn clone_range_array(values: Array AutomataCharRange) -> Array AutomataCharRange {
+  result: Array AutomataCharRange := Array.with_capacity(values.len())
+  idx := 0
+  loop {
+    if idx >= values.len() { break }
+    result.push(values.read_slot(idx))
     idx = idx + 1
   }
   result
@@ -178,8 +241,32 @@ methods AutomataDSL {
     AutomataExpr { node: AutomataNodeLiteral { value: ch } }
   }
 
+  fn simple_fold_literal_char(ch: char) -> AutomataExpr {
+    AutomataExpr { node: AutomataNodeSimpleFoldLiteral { value: ch } }
+  }
+
   fn epsilon() -> AutomataExpr {
     AutomataExpr { node: AutomataNodeEpsilon {} }
+  }
+
+  fn start_anchor() -> AutomataExpr {
+    AutomataExpr { node: AutomataNodeStartAnchor {} }
+  }
+
+  fn end_anchor() -> AutomataExpr {
+    AutomataExpr { node: AutomataNodeEndAnchor {} }
+  }
+
+  fn line_start_anchor() -> AutomataExpr {
+    AutomataExpr { node: AutomataNodeLineStartAnchor {} }
+  }
+
+  fn line_end_anchor() -> AutomataExpr {
+    AutomataExpr { node: AutomataNodeLineEndAnchor {} }
+  }
+
+  fn capture(expr: AutomataExpr, group_index: i32) -> AutomataExpr {
+    AutomataExpr { node: AutomataNodeCapture { expr, group_index } }
   }
 
   fn empty() -> AutomataExpr {
@@ -187,7 +274,24 @@ methods AutomataDSL {
   }
 
   fn any(chars: Array char) -> AutomataExpr {
-    AutomataExpr { node: AutomataNodeCharSet { chars } }
+    ranges: Array AutomataCharRange := Array.new()
+    AutomataDSL.char_class(chars, ranges, false)
+  }
+
+  fn any_scalar() -> AutomataExpr {
+    AutomataExpr { node: AutomataNodeAny { include_newline: true } }
+  }
+
+  fn any_scalar_except_newline() -> AutomataExpr {
+    AutomataExpr { node: AutomataNodeAny { include_newline: false } }
+  }
+
+  fn char_class(chars: Array char, ranges: Array AutomataCharRange, negated: bool) -> AutomataExpr {
+    AutomataExpr { node: AutomataNodeCharSet { chars, ranges, negated } }
+  }
+
+  fn simple_fold_char_class(chars: Array char, ranges: Array AutomataCharRange, negated: bool) -> AutomataExpr {
+    AutomataExpr { node: AutomataNodeSimpleFoldCharSet { chars, ranges, negated } }
   }
 
   fn any_ascii() -> AutomataExpr {
@@ -195,7 +299,7 @@ methods AutomataDSL {
     code := 0
     loop {
       if code >= 128 { break }
-      chars.push((code as i32) as char)
+      chars.push(__able_char_from_codepoint(code))
       code = code + 1
     }
     AutomataDSL.any(chars)
@@ -206,16 +310,18 @@ methods AutomataDSL {
   }
 
   fn range(start: char, finish: char) -> AutomataExpr {
-    start_code := (start as i32)
-    finish_code := (finish as i32)
+    start_code := __able_char_to_codepoint(start)
+    finish_code := __able_char_to_codepoint(finish)
     if finish_code < start_code {
-      return AutomataExpr { node: AutomataNodeCharSet { chars: Array.with_capacity(0) } }
+      chars: Array char := Array.with_capacity(0)
+      ranges: Array AutomataCharRange := Array.with_capacity(0)
+      return AutomataDSL.char_class(chars, ranges, false)
     }
     chars: Array char := Array.with_capacity((finish_code - start_code) + 1)
     current := start_code
     loop {
       if current > finish_code { break }
-      chars.push((current as i32) as char)
+      chars.push(__able_char_from_codepoint(current))
       current = current + 1
     }
     AutomataDSL.any(chars)
@@ -265,8 +371,16 @@ fn build_expr(expr: AutomataExpr, builder: NFABuilder) -> AutomataFragment {
   expr.node match {
     case AutomataNodeEmpty {} => build_empty(builder),
     case AutomataNodeEpsilon {} => build_epsilon(builder),
+    case AutomataNodeStartAnchor {} => build_start_anchor(builder),
+    case AutomataNodeEndAnchor {} => build_end_anchor(builder),
+    case AutomataNodeLineStartAnchor {} => build_line_start_anchor(builder),
+    case AutomataNodeLineEndAnchor {} => build_line_end_anchor(builder),
+    case AutomataNodeCapture { expr, group_index } => build_capture(builder, expr, group_index),
     case AutomataNodeLiteral { value } => build_literal(builder, value),
-    case AutomataNodeCharSet { chars } => build_char_set(builder, chars),
+    case AutomataNodeSimpleFoldLiteral { value } => build_simple_fold_literal(builder, value),
+    case AutomataNodeAny { include_newline } => build_any(builder, include_newline),
+    case AutomataNodeCharSet { chars, ranges, negated } => build_char_set(builder, chars, ranges, negated),
+    case AutomataNodeSimpleFoldCharSet { chars, ranges, negated } => build_simple_fold_char_set(builder, chars, ranges, negated),
     case AutomataNodeConcat { parts } => build_concat(builder, parts),
     case AutomataNodeAppend { first, second } => build_append(builder, first, second),
     case AutomataNodeAlternate { choices } => build_alternate(builder, choices),
@@ -290,6 +404,58 @@ fn build_epsilon(builder: NFABuilder) -> AutomataFragment {
   AutomataFragment { start, accepts }
 }
 
+fn build_start_anchor(builder: NFABuilder) -> AutomataFragment {
+  start := builder.add_state()
+  accept := builder.add_state()
+  builder.add_transition(start, accept, NFAStartAnchor {})
+  accepts: Array i32 := Array.with_capacity(1)
+  accepts.push(accept)
+  AutomataFragment { start, accepts }
+}
+
+fn build_end_anchor(builder: NFABuilder) -> AutomataFragment {
+  start := builder.add_state()
+  accept := builder.add_state()
+  builder.add_transition(start, accept, NFAEndAnchor {})
+  accepts: Array i32 := Array.with_capacity(1)
+  accepts.push(accept)
+  AutomataFragment { start, accepts }
+}
+
+fn build_line_start_anchor(builder: NFABuilder) -> AutomataFragment {
+  start := builder.add_state()
+  accept := builder.add_state()
+  builder.add_transition(start, accept, NFALineStartAnchor {})
+  accepts: Array i32 := Array.with_capacity(1)
+  accepts.push(accept)
+  AutomataFragment { start, accepts }
+}
+
+fn build_line_end_anchor(builder: NFABuilder) -> AutomataFragment {
+  start := builder.add_state()
+  accept := builder.add_state()
+  builder.add_transition(start, accept, NFALineEndAnchor {})
+  accepts: Array i32 := Array.with_capacity(1)
+  accepts.push(accept)
+  AutomataFragment { start, accepts }
+}
+
+fn build_capture(builder: NFABuilder, expr: AutomataExpr, group_index: i32) -> AutomataFragment {
+  start := builder.add_state()
+  fragment := build_expr(expr, builder)
+  accept := builder.add_state()
+  builder.add_transition(start, fragment.start, NFAGroupStart { group_index })
+  idx := 0
+  loop {
+    if idx >= fragment.accepts.len() { break }
+    builder.add_transition(fragment.accepts.read_slot(idx), accept, NFAGroupEnd { group_index })
+    idx = idx + 1
+  }
+  accepts: Array i32 := Array.with_capacity(1)
+  accepts.push(accept)
+  AutomataFragment { start, accepts }
+}
+
 fn build_literal(builder: NFABuilder, value: char) -> AutomataFragment {
   start := builder.add_state()
   accept := builder.add_state()
@@ -299,20 +465,77 @@ fn build_literal(builder: NFABuilder, value: char) -> AutomataFragment {
   AutomataFragment { start, accepts }
 }
 
-fn build_char_set(builder: NFABuilder, chars: Array char) -> AutomataFragment {
+fn build_simple_fold_literal(builder: NFABuilder, value: char) -> AutomataFragment {
   start := builder.add_state()
   accept := builder.add_state()
-  idx := 0
-  loop {
-    if idx >= chars.len() { break }
-    chars.get(idx) match {
-      case nil => {},
-      case ch: char => builder.add_transition(start, accept, NFAChar { value: ch })
+  builder.add_transition(start, accept, NFASimpleFoldChar { value })
+  accepts: Array i32 := Array.with_capacity(1)
+  accepts.push(accept)
+  AutomataFragment { start, accepts }
+}
+
+fn build_any(builder: NFABuilder, include_newline: bool) -> AutomataFragment {
+  start := builder.add_state()
+  accept := builder.add_state()
+  builder.add_transition(start, accept, NFAAny { include_newline })
+  accepts: Array i32 := Array.with_capacity(1)
+  accepts.push(accept)
+  AutomataFragment { start, accepts }
+}
+
+fn build_char_set(
+  builder: NFABuilder,
+  chars: Array char,
+  ranges: Array AutomataCharRange,
+  negated: bool
+) -> AutomataFragment {
+  start := builder.add_state()
+  accept := builder.add_state()
+  if !negated && ranges.len() == 0 {
+    idx := 0
+    loop {
+      if idx >= chars.len() { break }
+      chars.get(idx) match {
+        case nil => {},
+        case ch: char => builder.add_transition(start, accept, NFAChar { value: ch })
+      }
+      idx = idx + 1
     }
-    idx = idx + 1
+  } else {
+    nfa_ranges: Array NFACharRange := Array.with_capacity(ranges.len())
+    idx := 0
+    loop {
+      if idx >= ranges.len() { break }
+      range := ranges.read_slot(idx)
+      nfa_ranges.push(NFACharRange { start: range.start, end: range.end })
+      idx = idx + 1
+    }
+    builder.add_transition(start, accept, NFACharSet { chars, ranges: nfa_ranges, negated })
   }
   accepts: Array i32 := Array.with_capacity(1)
   accepts.push(accept);
+  AutomataFragment { start, accepts }
+}
+
+fn build_simple_fold_char_set(
+  builder: NFABuilder,
+  chars: Array char,
+  ranges: Array AutomataCharRange,
+  negated: bool
+) -> AutomataFragment {
+  start := builder.add_state()
+  accept := builder.add_state()
+  nfa_ranges: Array NFACharRange := Array.with_capacity(ranges.len())
+  idx := 0
+  loop {
+    if idx >= ranges.len() { break }
+    range := ranges.read_slot(idx)
+    nfa_ranges.push(NFACharRange { start: range.start, end: range.end })
+    idx = idx + 1
+  }
+  builder.add_transition(start, accept, NFASimpleFoldCharSet { chars, ranges: nfa_ranges, negated })
+  accepts: Array i32 := Array.with_capacity(1)
+  accepts.push(accept)
   AutomataFragment { start, accepts }
 }
 

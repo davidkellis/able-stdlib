@@ -3,116 +3,12 @@ package fs
 import able.kernel.{Array}
 import able.collections.array
 import able.core.interfaces.{Error}
-import able.io.{AlreadyExists, IOError, IOErrorKind, NotFound, unwrap, unwrap_void, read_all, write_all, string_to_bytes, bytes_to_string, close}
+import able.core.iteration.{Iterator, IteratorEnd}
+import able.io
+import able.io.{AlreadyExists, BufferedReader, IOError, IOErrorKind, NotFound, unwrap, unwrap_void, read_all, write_all, string_to_bytes, bytes_to_string, close}
 import able.io.path
 import able.io.path.{Path}
 import able.text.string.{String}
-
-prelude go {
-import (
-  "errors"
-  "io"
-  "os"
-  "path/filepath"
-  "strings"
-  "syscall"
-  "time"
-)
-
-func fsErrorKind(err error) string {
-  if err == nil {
-    return "Other"
-  }
-  switch {
-  case os.IsPermission(err) || errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) || strings.Contains(strings.ToLower(err.Error()), "permission denied"):
-    return "PermissionDenied"
-  case errors.Is(err, os.ErrNotExist):
-    return "NotFound"
-  case errors.Is(err, os.ErrExist):
-    return "AlreadyExists"
-  case errors.Is(err, os.ErrInvalid):
-    return "InvalidInput"
-  case errors.Is(err, os.ErrClosed):
-    return "Closed"
-  case errors.Is(err, syscall.EPIPE):
-    return "BrokenPipe"
-  case os.IsTimeout(err):
-    return "TimedOut"
-  default:
-    return "Other"
-  }
-}
-
-func fsErrorFrom(err error, path *string) map[string]any {
-  var pathVal any = nil
-  if path != nil {
-    pathVal = *path
-  }
-  return map[string]any{
-    "kind": fsErrorKind(err),
-    "message": err.Error(),
-    "path": pathVal,
-  }
-}
-
-func boolField(value map[string]any, name string) bool {
-  if value == nil {
-    return false
-  }
-  if raw, ok := value[name]; ok {
-    if b, ok := raw.(bool); ok {
-      return b
-    }
-  }
-  return false
-}
-
-func intField(value map[string]any, name string) int {
-  if value == nil {
-    return 0
-  }
-  if raw, ok := value[name]; ok {
-    switch v := raw.(type) {
-    case int:
-      return v
-    case int32:
-      return int(v)
-    case int64:
-      return int(v)
-    }
-  }
-  return 0
-}
-}
-
-prelude typescript {
-import * as fs from "node:fs";
-import * as path from "node:path";
-
-function fsErrorKind(err) {
-  const code = err && err.code ? String(err.code) : "";
-  switch (code) {
-    case "ENOENT": return "NotFound";
-    case "EACCES": return "PermissionDenied";
-    case "EPERM": return "PermissionDenied";
-    case "EEXIST": return "AlreadyExists";
-    case "EINVAL": return "InvalidInput";
-    case "ETIMEDOUT": return "TimedOut";
-    case "EPIPE": return "BrokenPipe";
-    case "EBADF": return "Closed";
-    case "ENOTTY": return "Unsupported";
-    default: return "Other";
-  }
-}
-
-function fsErrorFrom(err, pathValue) {
-  return {
-    kind: fsErrorKind(err),
-    message: err && err.message ? String(err.message) : String(err),
-    path: pathValue ?? null,
-  };
-}
-}
 
 struct FsOpenFlags {
   read: bool,
@@ -121,7 +17,6 @@ struct FsOpenFlags {
   create: bool,
   truncate: bool
 }
-
 
 struct FsMode {
   bits: i32
@@ -141,6 +36,47 @@ struct DirEntry {
   is_file: bool
 }
 
+## Lazily reads UTF-8 text lines from a file. FileLines owns its handle and
+## releases it when exhausted, explicitly closed, or a read raises.
+struct FileLines {
+  handle: IoHandle,
+  reader: BufferedReader,
+  closed: bool
+}
+
+impl Iterator String for FileLines {
+  fn next(self: Self) -> String | IteratorEnd {
+    if self.closed { return IteratorEnd {} }
+    do {
+      self.reader.read_line() match {
+        case nil => {
+          self.close()
+          IteratorEnd {}
+        },
+        case line: String => line,
+      }
+    } rescue {
+      case err: Error => {
+        ## Preserve the read error even when the failing handle also rejects a
+        ## cleanup close (for example, when a caller closed it concurrently).
+        self.closed = true
+        do {
+          io.close(self.handle)
+        } rescue {
+          case _: Error => {}
+        }
+        raise err
+      }
+    }
+  }
+
+  fn close(self: Self) -> void {
+    if self.closed { return }
+    self.closed = true
+    io.close(self.handle)
+  }
+}
+
 fn mode(bits: i32) -> FsMode { FsMode { bits } }
 
 fn read_only() -> FsOpenFlags {
@@ -155,319 +91,6 @@ fn append_only(create: bool) -> FsOpenFlags {
   FsOpenFlags { read: false, write: true, append: true, create, truncate: false }
 }
 
-extern typescript fn fs_open(path: String, flags: FsOpenFlags, mode: ?FsMode) -> IOError | IoHandle {
-  return (async () => {
-    try {
-      const read = !!flags.read;
-      const write = !!flags.write;
-      const append = !!flags.append;
-      const create = !!flags.create;
-      const truncate = !!flags.truncate;
-      const access = read && write ? "r+" : write ? "w" : "r";
-      const options = { flag: append ? "a" : access, mode: mode ? mode.bits : undefined };
-      const handle = await fs.promises.open(path, options.flag, options.mode);
-      return { fd: handle.fd, handle };
-    } catch (err) {
-      return fsErrorFrom(err, path);
-    }
-  })();
-}
-
-extern go fn fs_open(path: String, flags: FsOpenFlags, mode: ?FsMode) -> IOError | IoHandle {
-  flagMap, _ := flags.(map[string]any)
-  read := boolField(flagMap, "read")
-  write := boolField(flagMap, "write")
-  append := boolField(flagMap, "append")
-  create := boolField(flagMap, "create")
-  truncate := boolField(flagMap, "truncate")
-  openFlags := 0
-  if read && write {
-    openFlags = openFlags | os.O_RDWR
-  } else if write || append {
-    openFlags = openFlags | os.O_WRONLY
-  } else {
-    openFlags = openFlags | os.O_RDONLY
-  }
-  if append { openFlags = openFlags | os.O_APPEND }
-  if create { openFlags = openFlags | os.O_CREATE }
-  if truncate { openFlags = openFlags | os.O_TRUNC }
-
-  perm := os.FileMode(0o644)
-  if mode != nil {
-    if raw, ok := (*mode).(map[string]any); ok {
-      bits := intField(raw, "bits")
-      if bits != 0 { perm = os.FileMode(bits) }
-    }
-  }
-
-  file, err := os.OpenFile(path, openFlags, perm)
-  if err != nil {
-    return fsErrorFrom(err, &path)
-  }
-  return file
-}
-
-extern typescript fn fs_stat(path: String) -> IOError | FsMetadata {
-  return (async () => {
-    try {
-      const info = await fs.promises.stat(path);
-      return {
-        size: Math.trunc(info.size),
-        is_dir: info.isDirectory(),
-        is_file: info.isFile(),
-        modified_ms: info.mtimeMs ? Math.trunc(info.mtimeMs) : null,
-      };
-    } catch (err) {
-      return fsErrorFrom(err, path);
-    }
-  })();
-}
-
-extern go fn fs_stat(path: String) -> IOError | FsMetadata {
-  info, err := os.Stat(path)
-  if err != nil {
-    return fsErrorFrom(err, &path)
-  }
-  return map[string]any{
-    "size": info.Size(),
-    "is_dir": info.IsDir(),
-    "is_file": info.Mode().IsRegular(),
-    "modified_ms": info.ModTime().UnixMilli(),
-  }
-}
-
-extern typescript fn fs_read_dir(path: String) -> IOError | Array DirEntry {
-  return (async () => {
-    try {
-      const entries = await fs.promises.readdir(path, { withFileTypes: true });
-      return entries.map((entry) => ({
-        name: entry.name,
-        path: path ? path + "/" + entry.name : entry.name,
-        is_dir: entry.isDirectory(),
-        is_file: entry.isFile(),
-      }));
-    } catch (err) {
-      return fsErrorFrom(err, path);
-    }
-  })();
-}
-
-extern go fn fs_read_dir(path: String) -> IOError | Array DirEntry {
-  entries, err := os.ReadDir(path)
-  if err != nil {
-    return fsErrorFrom(err, &path)
-  }
-  results := make([]map[string]any, 0, len(entries))
-  for _, entry := range entries {
-    info, infoErr := entry.Info()
-    if infoErr != nil {
-      return fsErrorFrom(infoErr, &path)
-    }
-    results = append(results, map[string]any{
-      "name": entry.Name(),
-      "path": filepath.Join(path, entry.Name()),
-      "is_dir": entry.IsDir(),
-      "is_file": info.Mode().IsRegular(),
-    })
-  }
-  return results
-}
-
-extern typescript fn fs_copy_file(src: String, dst: String) -> IOError | void {
-  return (async () => {
-    try {
-      await fs.promises.mkdir(path.dirname(dst), { recursive: true });
-      await fs.promises.copyFile(src, dst);
-      return null;
-    } catch (err) {
-      return fsErrorFrom(err, src);
-    }
-  })();
-}
-
-extern go fn fs_copy_file(src: String, dst: String) -> IOError | void {
-  if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-    return fsErrorFrom(err, &dst)
-  }
-  input, err := os.Open(src)
-  if err != nil {
-    return fsErrorFrom(err, &src)
-  }
-  defer input.Close()
-  output, err := os.Create(dst)
-  if err != nil {
-    return fsErrorFrom(err, &dst)
-  }
-  defer output.Close()
-  if _, err := io.Copy(output, input); err != nil {
-    return fsErrorFrom(err, &dst)
-  }
-  if err := output.Sync(); err != nil {
-    return fsErrorFrom(err, &dst)
-  }
-  return nil
-}
-
-extern typescript fn fs_copy_dir(src: String, dst: String) -> IOError | void {
-  return (async () => {
-    try {
-      await fs.promises.mkdir(dst, { recursive: true });
-      await fs.promises.cp(src, dst, { recursive: true, force: true });
-      return null;
-    } catch (err) {
-      return fsErrorFrom(err, src);
-    }
-  })();
-}
-
-extern go fn fs_copy_dir(src: String, dst: String) -> IOError | void {
-  if err := os.MkdirAll(dst, 0o755); err != nil {
-    return fsErrorFrom(err, &dst)
-  }
-  err := filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
-    if err != nil {
-      return err
-    }
-    rel, relErr := filepath.Rel(src, path)
-    if relErr != nil {
-      return relErr
-    }
-    if rel == "." {
-      return nil
-    }
-    target := filepath.Join(dst, rel)
-    if info.IsDir() {
-      return os.MkdirAll(target, 0o755)
-    }
-    if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-      return err
-    }
-    input, err := os.Open(path)
-    if err != nil {
-      return err
-    }
-    defer input.Close()
-    output, err := os.Create(target)
-    if err != nil {
-      return err
-    }
-    defer output.Close()
-    if _, err := io.Copy(output, input); err != nil {
-      return err
-    }
-    return output.Sync()
-  })
-  if err != nil {
-    return fsErrorFrom(err, &src)
-  }
-  return nil
-}
-
-extern typescript fn fs_mkdir(path: String, recursive: bool) -> IOError | void {
-  return (async () => {
-    try {
-      await fs.promises.mkdir(path, { recursive });
-      return null;
-    } catch (err) {
-      return fsErrorFrom(err, path);
-    }
-  })();
-}
-
-extern go fn fs_mkdir(path: String, recursive: bool) -> IOError | void {
-  var err error
-  if recursive {
-    err = os.MkdirAll(path, 0o755)
-  } else {
-    err = os.Mkdir(path, 0o755)
-  }
-  if err != nil {
-    return fsErrorFrom(err, &path)
-  }
-  return nil
-}
-
-extern typescript fn fs_remove(path: String, recursive: bool) -> IOError | void {
-  try {
-    fs.rmSync(path, { recursive, force: false });
-    return null;
-  } catch (err) {
-    return fsErrorFrom(err, path);
-  }
-}
-
-extern go fn fs_remove(path: String, recursive: bool) -> IOError | void {
-  var err error
-  if recursive {
-    err = os.RemoveAll(path)
-  } else {
-    err = os.Remove(path)
-  }
-  if err != nil {
-    return fsErrorFrom(err, &path)
-  }
-  return nil
-}
-
-extern typescript fn fs_rename(src: String, dst: String) -> IOError | void {
-  try {
-    fs.renameSync(src, dst);
-    return null;
-  } catch (err) {
-    return fsErrorFrom(err, src);
-  }
-}
-
-extern go fn fs_rename(src: String, dst: String) -> IOError | void {
-  if err := os.Rename(src, dst); err != nil {
-    return fsErrorFrom(err, &src)
-  }
-  return nil
-}
-
-extern typescript fn fs_touch(path: String) -> IOError | void {
-  return (async () => {
-    try {
-      const now = new Date();
-      try {
-        await fs.promises.utimes(path, now, now);
-      } catch (err) {
-        if (err && err.code === "ENOENT") {
-          const handle = await fs.promises.open(path, "a");
-          await handle.close();
-          await fs.promises.utimes(path, now, now);
-        } else {
-          throw err;
-        }
-      }
-      return null;
-    } catch (err) {
-      return fsErrorFrom(err, path);
-    }
-  })();
-}
-
-extern go fn fs_touch(path: String) -> IOError | void {
-  now := time.Now()
-  if err := os.Chtimes(path, now, now); err != nil {
-    if errors.Is(err, os.ErrNotExist) {
-      file, createErr := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o644)
-      if createErr != nil {
-        return fsErrorFrom(createErr, &path)
-      }
-      if err := file.Close(); err != nil {
-        return fsErrorFrom(err, &path)
-      }
-      if err := os.Chtimes(path, now, now); err != nil {
-        return fsErrorFrom(err, &path)
-      }
-      return nil
-    }
-    return fsErrorFrom(err, &path)
-  }
-  return nil
-}
-
 fn fs_path(path: Path | String) -> String {
   path match {
     case s: String => s,
@@ -476,15 +99,32 @@ fn fs_path(path: Path | String) -> String {
 }
 
 fn open(path: Path | String, flags: FsOpenFlags, mode: ?FsMode) -> IoHandle {
-  unwrap(fs_open(fs_path(path), flags, mode))
+  fs_open(fs_path(path), flags, mode) match {
+    case err: IOError => { raise err },
+    case handle: IoHandle => handle,
+  }
+}
+
+## Returns a lazy iterator over text lines. Lines are normalized by
+## BufferedReader: LF, CRLF, and bare CR terminate a line; a final
+## unterminated line is yielded. The iterator owns the opened handle.
+fn lines(path: Path | String) -> FileLines {
+  handle := open(path, read_only(), nil)
+  FileLines { handle, reader: BufferedReader.new(handle, nil), closed: false }
 }
 
 fn stat(path: Path | String) -> FsMetadata {
-  unwrap(fs_stat(fs_path(path)))
+  fs_stat(fs_path(path)) match {
+    case err: IOError => { raise err },
+    case value: FsMetadata => value,
+  }
 }
 
 fn read_dir(path: Path | String) -> Array DirEntry {
-  unwrap(fs_read_dir(fs_path(path)))
+  fs_read_dir(fs_path(path)) match {
+    case err: IOError => { raise err },
+    case entries: Array DirEntry => entries,
+  }
 }
 
 fn mkdir(path: Path | String, recursive: bool) -> void {
@@ -508,11 +148,9 @@ fn exists(path: Path | String) -> bool {
 }
 
 fn read_bytes(path: Path | String) -> Array u8 {
-  handle := open(path, read_only(), nil)
-  do {
-    read_all(handle, nil)
-  } ensure {
-    close(handle)
+  fs_read_bytes_fast(fs_path(path)) match {
+    case err: IOError => { raise err },
+    case bytes: Array u8 => bytes,
   }
 }
 
@@ -532,8 +170,15 @@ fn write_bytes(target: Path | String, bytes: Array u8, create_dirs: bool) -> voi
   }
 }
 
+private fn read_text_value(path: Path | String) -> String {
+  fs_read_text_fast(fs_path(path)) match {
+    case err: IOError => { raise err },
+    case text: String => text,
+  }
+}
+
 fn read_text(path: Path | String) -> String {
-  bytes_to_string(read_bytes(path))
+  read_text_value(path)
 }
 
 fn write_text(path: Path | String, contents: String, create_dirs: bool) -> void {
@@ -541,7 +186,7 @@ fn write_text(path: Path | String, contents: String, create_dirs: bool) -> void 
 }
 
 fn normalize_newlines(value: String) -> String {
-  value.replace("\r\n", "\n").replace("\r", "\n")
+  fs_normalize_newlines_fast(value)
 }
 
 fn join_lines(lines: Array String, separator: String) -> String {
@@ -561,14 +206,19 @@ fn join_lines(lines: Array String, separator: String) -> String {
 }
 
 fn read_lines(path: Path | String) -> Array String {
-  text := read_text(path)
-  if text == "" { return Array.new() }
-  lines := normalize_newlines(text).split("\n")
-  lines.last() match {
-    case value: String => { if value == "" { lines.pop() } },
-    case nil => {}
+  fs_read_lines_fast(fs_path(path)) match {
+    case err: IOError => { raise err },
+    case lines: Array String => lines,
   }
-  lines
+}
+
+## Reads only the requested prefix instead of eagerly materializing the whole
+## file. Lines use the same normalization rules as lines() and read_lines().
+fn read_lines_prefix(path: Path | String, count: i32) -> Array String {
+  fs_read_lines_prefix_text_fast(fs_path(path), count) match {
+    case err: IOError => { raise err },
+    case text: String => fs_split_lines_fast(text),
+  }
 }
 
 fn write_lines(path: Path | String, lines: Array String, newline: ?String) -> void {
@@ -673,7 +323,7 @@ methods Path {
   }
 
   fn read_text(self: Self) -> String {
-    bytes_to_string(read_bytes(self))
+    read_text_value(self)
   }
 
   fn write_text(self: Self, contents: String, create_dirs: ?bool) -> void {

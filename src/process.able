@@ -1,7 +1,7 @@
 package process
 
 import able.kernel.{Array}
-import able.io.{IOError, unwrap, unwrap_void}
+import able.io.{IOError, unwrap, unwrap_void, io_error_from_host, io_java_error, io_java_decode_error}
 
 prelude go {
 import (
@@ -25,7 +25,7 @@ func processErrorKind(err error) string {
     return "NotFound"
   case errors.Is(err, os.ErrExist):
     return "AlreadyExists"
-  case errors.Is(err, os.ErrInvalid):
+  case errors.Is(err, os.ErrInvalid) || errors.Is(err, syscall.EINVAL):
     return "InvalidInput"
   case errors.Is(err, os.ErrClosed):
     return "Closed"
@@ -135,13 +135,10 @@ func processStatusFromState(state *os.ProcessState) map[string]any {
 
 func (h *processHandle) waitStatus() (map[string]any, error) {
   h.mu.Lock()
+  defer h.mu.Unlock()
   if h.waited {
-    status := h.status
-    err := h.waitErr
-    h.mu.Unlock()
-    return status, err
+    return h.status, h.waitErr
   }
-  h.mu.Unlock()
 
   err := h.cmd.Wait()
   status := processStatusFromState(h.cmd.ProcessState)
@@ -153,11 +150,9 @@ func (h *processHandle) waitStatus() (map[string]any, error) {
     }
   }
 
-  h.mu.Lock()
   h.waited = true
   h.status = status
   h.waitErr = err
-  h.mu.Unlock()
   return status, err
 }
 
@@ -635,3 +630,64 @@ fn terminate(handle: ProcHandle) -> void {
 fn stdin(handle: ProcHandle) -> IoHandle { process_stdin(handle) }
 fn stdout(handle: ProcHandle) -> IoHandle { process_stdout(handle) }
 fn stderr(handle: ProcHandle) -> IoHandle { process_stderr(handle) }
+
+## Java hosts exchange only core values; nominal results are built in Able.
+extern java fn process_java_spawn(command: String, args: Array String, cwd: ?String, env: ?Array String, stdin: ?IoHandle, stdout: ?IoHandle, stderr: ?IoHandle) -> !ProcHandle {
+  try { return NativeProcess.spawn(command, args, cwd, env, stdin, stdout, stderr); }
+  catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
+}
+
+extern java fn process_java_wait(handle: ProcHandle) -> !Array i32 {
+  try { return NativeProcess.handle(handle).waitStatus(); }
+  catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
+}
+
+extern java fn process_java_kill(handle: ProcHandle, name: String) -> !void {
+  try { NativeProcess.handle(handle).signal(name); }
+  catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
+}
+
+extern java fn process_java_signal_name(number: i32) -> String { return NativeProcess.signalName(number); }
+extern java fn process_stdin(handle: ProcHandle) -> IoHandle { return NativeProcess.handle(handle).stdin; }
+extern java fn process_stdout(handle: ProcHandle) -> IoHandle { return NativeProcess.handle(handle).stdout; }
+extern java fn process_stderr(handle: ProcHandle) -> IoHandle { return NativeProcess.handle(handle).stderr; }
+
+fn process_spawn(spec: ProcessSpec) -> IOError | ProcHandle {
+  environment: ?Array String := spec.env match {
+    case nil => nil,
+    case entries: Array ProcessEnv => {
+      pairs: Array String := Array.new()
+      for entry in entries {
+        if entry.name != "" { pairs.push(`${entry.name}=${entry.value}`) }
+      }
+      pairs
+    }
+  }
+  process_java_spawn(spec.command, spec.args, spec.cwd, environment, spec.stdin, spec.stdout, spec.stderr) match {
+    case error: Error => {
+      status := io_java_decode_error(error.message())
+      path := if spec.command == "" { nil } else { spec.command }
+      io_error_from_host(status.read_slot(0), status.read_slot(1), path)
+    },
+    case handle: ProcHandle => handle
+  }
+}
+
+fn process_wait(handle: ProcHandle) -> IOError | ProcessStatus {
+  process_java_wait(handle) match {
+    case error: Error => io_java_error(error.message()),
+    case raw: Array i32 => {
+      terminated: ?ProcessSignal := if raw.read_slot(1) == 0 { nil } else {
+        ProcessSignal { name: process_java_signal_name(raw.read_slot(1)) }
+      }
+      ProcessStatus { code: raw.read_slot(0), signal: terminated }
+    }
+  }
+}
+
+fn process_kill(handle: ProcHandle, signal: ProcessSignal) -> IOError | void {
+  process_java_kill(handle, signal.name) match {
+    case error: Error => io_java_error(error.message()),
+    case _: void => {}
+  }
+}

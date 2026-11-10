@@ -49,6 +49,24 @@ fn read_text_from(value: IOError | ?Array u8) -> String {
 }
 
 describe("able.io") { suite =>
+  suite.it("read_all preserves binary bytes across chunk boundaries") { _ctx =>
+    file := temp.file("able-read-all-chunks-")
+    do {
+      bytes: Array u8 := []
+      for index in 0...513 { bytes.push((index % 256) as u8) }
+      io.write_all(file.handle, bytes)
+      io.close(file.handle)
+      for size in [1, 7, 4096, 0, -3] {
+        reader := fs.open(file.path, fs.read_only(), nil)
+        actual := io.read_all(reader, size) ensure { io.close(reader) }
+        expect(actual.len()).to(eq(513))
+        for index in 0...513 {
+          expect(actual.get(index)).to(eq(bytes.get(index)))
+        }
+      }
+    } ensure { temp.cleanup(file) }
+  }
+
   suite.it("converts strings to bytes and back") { _ctx =>
     bytes := io.string_to_bytes("hello")
     expect(bytes.len()).to(eq(5))

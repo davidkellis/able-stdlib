@@ -1,0 +1,23 @@
+package md5_specs
+
+import able.spec.*
+import able.crypto.md5
+import able.kernel.{Array}
+
+fn hello_bytes() -> Array u8 {
+  bytes: Array u8 := Array.with_capacity(5)
+  bytes.push(104_u8)
+  bytes.push(101_u8)
+  bytes.push(108_u8)
+  bytes.push(108_u8)
+  bytes.push(111_u8)
+  bytes
+}
+
+describe("able.crypto.md5") { suite =>
+  suite.it("hashes byte arrays and strings") { _ctx =>
+    expected := "5d41402abc4b2a76b9719d911017c592"
+    expect(md5.hex(hello_bytes())).to(eq(expected))
+    expect(md5.hex_string("hello")).to(eq(expected))
+  }
+}

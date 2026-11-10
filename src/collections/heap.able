@@ -43,8 +43,8 @@ methods Heap T where T: Ord {
     loop {
       if position == 0 { break }
       parent := (position - 1) // 2
-      current := self.data.get(position)!
-      parent_value := self.data.get(parent)!
+      current := self.data.get(position) or{err=>raise err}
+      parent_value := self.data.get(parent) or{err=>raise err}
       if Heap.compare_values(current, parent_value) >= 0 { break }
       self.data.write_slot(position, parent_value)
       self.data.write_slot(parent, current)
@@ -61,16 +61,16 @@ methods Heap T where T: Ord {
       smallest := position
 
       if left < size {
-        left_value := self.data.get(left)!
-        smallest_value := self.data.get(smallest)!
+        left_value := self.data.get(left) or{err=>raise err}
+        smallest_value := self.data.get(smallest) or{err=>raise err}
         if Heap.compare_values(left_value, smallest_value) < 0 {
           smallest = left
         }
       }
 
       if right < size {
-        right_value := self.data.get(right)!
-        smallest_value := self.data.get(smallest)!
+        right_value := self.data.get(right) or{err=>raise err}
+        smallest_value := self.data.get(smallest) or{err=>raise err}
         if Heap.compare_values(right_value, smallest_value) < 0 {
           smallest = right
         }
@@ -78,8 +78,8 @@ methods Heap T where T: Ord {
 
       if smallest == position { break }
 
-      index_value := self.data.get(position)!
-      smallest_value := self.data.get(smallest)!
+      index_value := self.data.get(position) or{err=>raise err}
+      smallest_value := self.data.get(smallest) or{err=>raise err}
       self.data.write_slot(position, smallest_value)
       self.data.write_slot(smallest, index_value)
       position = smallest

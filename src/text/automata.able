@@ -1,6 +1,6 @@
 package automata
 
-import able.kernel.{Array}
+import able.kernel.{Array, __able_char_to_codepoint, __able_char_simple_fold_next}
 import able.collections.array
 import able.core.interfaces.{Error}
 import able.core.iteration.{Iterator, IteratorEnd}
@@ -49,11 +49,40 @@ struct DFATransition {
 }
 
 struct NFAEpsilon {}
+struct NFAStartAnchor {}
+struct NFAEndAnchor {}
+struct NFALineStartAnchor {}
+struct NFALineEndAnchor {}
+struct NFAGroupStart { group_index: i32 }
+struct NFAGroupEnd { group_index: i32 }
 struct NFAChar { value: char }
+struct NFASimpleFoldChar { value: char }
+struct NFAAny { include_newline: bool }
+struct NFACharRange { start: char, end: char }
+struct NFACharSet {
+  chars: Array char,
+  ranges: Array NFACharRange,
+  negated: bool
+}
+struct NFASimpleFoldCharSet {
+  chars: Array char,
+  ranges: Array NFACharRange,
+  negated: bool
+}
 
 union NFASymbol =
   NFAEpsilon |
-  NFAChar
+  NFAStartAnchor |
+  NFAEndAnchor |
+  NFALineStartAnchor |
+  NFALineEndAnchor |
+  NFAGroupStart |
+  NFAGroupEnd |
+  NFAChar |
+  NFASimpleFoldChar |
+  NFAAny |
+  NFACharSet |
+  NFASimpleFoldCharSet
 
 struct DFAStateDescriptor {
   id: i32,
@@ -144,14 +173,31 @@ methods DFA {
 }
 
 fn nfa_matches(nfa: NFA, text: String) -> bool {
-  current := epsilon_closure(nfa, singleton_state(nfa.start_state))
   iter := text.chars().iterator()
+  pending := iter.next()
+  input_end := text.len_bytes()
+  offset := 0
+  at_end := false
+  at_line_end := false
+  pending match {
+    case _: IteratorEnd => at_end = true,
+    case ch: char => at_line_end = is_newline(ch)
+  }
+  current := epsilon_closure(nfa, singleton_state(nfa.start_state), true, at_end, true, at_line_end)
   loop {
-    iter.next() match {
+    pending match {
       case _: IteratorEnd => { break },
       case ch: char => {
         moved := nfa_move(nfa, current, ch)
-        current = epsilon_closure(nfa, moved)
+        offset = offset + utf8_width(ch)
+        pending = iter.next()
+        at_end = false
+        at_line_end = false
+        pending match {
+          case _: IteratorEnd => at_end = true,
+          case next: char => at_line_end = is_newline(next)
+        }
+        current = epsilon_closure(nfa, moved, false, at_end, is_newline(ch), at_line_end)
       }
     }
   }
@@ -209,11 +255,86 @@ fn nfa_move(nfa: NFA, states: Array i32, ch: char) -> Array i32 {
 fn symbol_matches(symbol: NFASymbol, ch: char) -> bool {
   symbol match {
     case NFAEpsilon {} => false,
-    case NFAChar { value } => value == ch
+    case NFAStartAnchor {} => false,
+    case NFAEndAnchor {} => false,
+    case NFALineStartAnchor {} => false,
+    case NFALineEndAnchor {} => false,
+    case NFAGroupStart {} => false,
+    case NFAGroupEnd {} => false,
+    case NFAChar { value } => value == ch,
+    case NFASimpleFoldChar { value } => simple_fold_equal(value, ch),
+    case NFAAny { include_newline } => include_newline || __able_char_to_codepoint(ch) != 10,
+    case NFACharSet { chars, ranges, negated } => char_set_matches(chars, ranges, negated, ch),
+    case NFASimpleFoldCharSet { chars, ranges, negated } => simple_fold_char_set_matches(chars, ranges, negated, ch)
   }
 }
 
-fn epsilon_closure(nfa: NFA, input_states: Array i32) -> Array i32 {
+fn simple_fold_equal(left: char, right: char) -> bool {
+  candidate := left
+  loop {
+    if candidate == right { return true }
+    candidate = __able_char_simple_fold_next(candidate)
+    if candidate == left { break }
+  }
+  false
+}
+
+fn char_set_matches(chars: Array char, ranges: Array NFACharRange, negated: bool, ch: char) -> bool {
+  matched := false
+  idx := 0
+  loop {
+    if idx >= chars.len() { break }
+    if chars.read_slot(idx) == ch {
+      matched = true
+      break
+    }
+    idx = idx + 1
+  }
+  if !matched {
+    target := __able_char_to_codepoint(ch)
+    idx = 0
+    loop {
+      if idx >= ranges.len() { break }
+      range := ranges.read_slot(idx)
+      if target >= __able_char_to_codepoint(range.start) && target <= __able_char_to_codepoint(range.end) {
+        matched = true
+        break
+      }
+      idx = idx + 1
+    }
+  }
+  if negated { !matched } else { matched }
+}
+
+fn simple_fold_char_set_matches(chars: Array char, ranges: Array NFACharRange, negated: bool, ch: char) -> bool {
+  candidate := ch
+  loop {
+    if char_set_matches(chars, ranges, false, candidate) {
+      if negated { return false }
+      return true
+    }
+    candidate = __able_char_simple_fold_next(candidate)
+    if candidate == ch { break }
+  }
+  negated
+}
+
+fn utf8_width(ch: char) -> i32 {
+  codepoint := __able_char_to_codepoint(ch)
+  if codepoint <= 0x7F { return 1 }
+  if codepoint <= 0x7FF { return 2 }
+  if codepoint <= 0xFFFF { return 3 }
+  4
+}
+
+fn epsilon_closure(
+  nfa: NFA,
+  input_states: Array i32,
+  at_start: bool,
+  at_end: bool,
+  at_line_start: bool,
+  at_line_end: bool
+) -> Array i32 {
   closure: Array i32 := Array.with_capacity(nfa.state_count)
   stack: Array i32 := Array.with_capacity(input_states.len())
 
@@ -242,7 +363,7 @@ fn epsilon_closure(nfa: NFA, input_states: Array i32) -> Array i32 {
           nfa.transitions.get(transition_idx) match {
             case nil => {},
             case transition: NFATransition => {
-              if transition.from == state && is_epsilon(transition.symbol) && !contains_state(closure, transition.to) {
+              if transition.from == state && boundary_transition_matches(transition.symbol, at_start, at_end, at_line_start, at_line_end) && !contains_state(closure, transition.to) {
                 closure.push(transition.to)
                 stack.push(transition.to)
               }
@@ -257,9 +378,25 @@ fn epsilon_closure(nfa: NFA, input_states: Array i32) -> Array i32 {
   closure
 }
 
-fn is_epsilon(symbol: NFASymbol) -> bool {
+fn is_newline(ch: char) -> bool {
+  __able_char_to_codepoint(ch) == 10
+}
+
+fn boundary_transition_matches(
+  symbol: NFASymbol,
+  at_start: bool,
+  at_end: bool,
+  at_line_start: bool,
+  at_line_end: bool
+) -> bool {
   symbol match {
     case NFAEpsilon {} => true,
+    case NFAStartAnchor {} => at_start,
+    case NFAEndAnchor {} => at_end,
+    case NFALineStartAnchor {} => at_line_start,
+    case NFALineEndAnchor {} => at_line_end,
+    case NFAGroupStart {} => true,
+    case NFAGroupEnd {} => true,
     case _ => false
   }
 }
@@ -312,11 +449,14 @@ fn has_accepting_state(states: Array i32, accept_states: Array i32) -> bool {
 }
 
 fn nfa_to_dfa(nfa: NFA) -> DFA {
+  if nfa_has_boundary_predicate(nfa) {
+    raise AutomataError { message: "DFA conversion does not support start or end anchors" }
+  }
   descriptors: Array DFAStateDescriptor := Array.with_capacity(8)
   transitions: Array DFATransition := Array.with_capacity(16)
   queue: Array i32 := Array.with_capacity(8)
 
-  start_set := epsilon_closure(nfa, singleton_state(nfa.start_state))
+  start_set := epsilon_closure(nfa, singleton_state(nfa.start_state), true, false, true, false)
   start_descriptor := DFAStateDescriptor {
     id: 0,
     states: start_set,
@@ -347,6 +487,8 @@ fn nfa_to_dfa(nfa: NFA) -> DFA {
     }
     idx = idx + 1
   }
+
+  sort_dfa_transitions(transitions)
 
   DFA {
     start_state: 0,
@@ -383,7 +525,8 @@ fn process_dfa_state(
               }
               transition.symbol match {
                 case NFAChar { value::symbol } => add_bucket_state(buckets, symbol, transition.to, nfa.state_count),
-                case NFAEpsilon {} => {}
+                case NFAEpsilon {} => {},
+                case _ => { raise AutomataError { message: "DFA conversion does not support wildcard or character-class transitions" } }
               }
             }
           }
@@ -400,13 +543,31 @@ fn process_dfa_state(
     buckets.get(bucket_idx) match {
       case nil => {},
       case bucket: DFABucket => {
-        closure := epsilon_closure(nfa, bucket.states)
+        closure := epsilon_closure(nfa, bucket.states, false, false, false, false)
         if closure.len() == 0 { bucket_idx = bucket_idx + 1; continue }
         ensure_descriptor(descriptors, closure, nfa, queue, descriptor.id, bucket.symbol, transitions)
       }
     }
     bucket_idx = bucket_idx + 1
   }
+}
+
+fn nfa_has_boundary_predicate(nfa: NFA) -> bool {
+  idx := 0
+  loop {
+    if idx >= nfa.transitions.len() { break }
+    nfa.transitions.read_slot(idx).symbol match {
+      case NFAStartAnchor {} => { return true },
+      case NFAEndAnchor {} => { return true },
+      case NFALineStartAnchor {} => { return true },
+      case NFALineEndAnchor {} => { return true },
+      case NFAGroupStart {} => { return true },
+      case NFAGroupEnd {} => { return true },
+      case _ => {}
+    }
+    idx = idx + 1
+  }
+  false
 }
 
 fn ensure_descriptor(
@@ -487,6 +648,48 @@ fn add_bucket_state(buckets: Array DFABucket, symbol: char, state: i32, capacity
   }
 }
 
+fn dfa_transition_less(left: DFATransition, right: DFATransition) -> bool {
+  if left.from != right.from {
+    return left.from < right.from
+  }
+
+  left_code := __able_char_to_codepoint(left.symbol)
+  right_code := __able_char_to_codepoint(right.symbol)
+  if left_code != right_code {
+    return left_code < right_code
+  }
+
+  left.to < right.to
+}
+
+fn sort_dfa_transitions(transitions: Array DFATransition) -> void {
+  idx := 1
+  loop {
+    if idx >= transitions.len() { break }
+    transitions.get(idx) match {
+      case nil => {},
+      case current: DFATransition => {
+        scan := idx - 1
+        loop {
+          if scan < 0 { break }
+          transitions.get(scan) match {
+            case nil => { break },
+            case existing: DFATransition => {
+              if !dfa_transition_less(current, existing) {
+                break
+              }
+              transitions.write_slot(scan + 1, existing)
+              scan = scan - 1
+            }
+          }
+        }
+        transitions.write_slot(scan + 1, current)
+      }
+    }
+    idx = idx + 1
+  }
+}
+
 fn state_sets_equal(a: Array i32, b: Array i32) -> bool {
   if a.len() != b.len() {
     return false
@@ -508,19 +711,83 @@ fn state_sets_equal(a: Array i32, b: Array i32) -> bool {
   true
 }
 
-fn dfa_step(dfa: DFA, state: i32, ch: char) -> ?i32 {
-  idx := 0
+fn first_transition_index_for_state(transitions: Array DFATransition, state: i32) -> i32 {
+  low := 0
+  high := transitions.len()
   loop {
-    if idx >= dfa.transitions.len() { break }
-    dfa.transitions.get(idx) match {
-      case nil => {},
+    if low >= high { break }
+    mid := low + ((high - low) // 2)
+    transitions.get(mid) match {
+      case nil => { break },
       case transition: DFATransition => {
-        if transition.from == state && transition.symbol == ch {
-          return transition.to
+        if transition.from < state {
+          low = mid + 1
+        } else {
+          high = mid
         }
       }
     }
-    idx = idx + 1
   }
-  nil
+  low
+}
+
+fn first_transition_index_after_state(transitions: Array DFATransition, state: i32) -> i32 {
+  low := 0
+  high := transitions.len()
+  loop {
+    if low >= high { break }
+    mid := low + ((high - low) // 2)
+    transitions.get(mid) match {
+      case nil => { break },
+      case transition: DFATransition => {
+        if transition.from <= state {
+          low = mid + 1
+        } else {
+          high = mid
+        }
+      }
+    }
+  }
+  low
+}
+
+fn dfa_step(dfa: DFA, state: i32, ch: char) -> ?i32 {
+  start := first_transition_index_for_state(dfa.transitions, state)
+  finish := first_transition_index_after_state(dfa.transitions, state)
+  if start >= finish {
+    return nil
+  }
+
+  target_code := __able_char_to_codepoint(ch)
+  low := start
+  high := finish
+  loop {
+    if low >= high { break }
+    mid := low + ((high - low) // 2)
+    dfa.transitions.get(mid) match {
+      case nil => { break },
+      case transition: DFATransition => {
+        transition_code := __able_char_to_codepoint(transition.symbol)
+        if transition_code < target_code {
+          low = mid + 1
+        } else {
+          high = mid
+        }
+      }
+    }
+  }
+
+  if low >= finish {
+    return nil
+  }
+
+  dfa.transitions.get(low) match {
+    case nil => nil,
+    case transition: DFATransition => {
+      if transition.from == state && transition.symbol == ch {
+        return transition.to
+      }
+      nil
+    }
+  }
 }

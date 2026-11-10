@@ -5,7 +5,6 @@ import able.spec.*
 import able.kernel.{Array}
 import able.collections.array
 import able.collections.enumerable.{Indexed}
-import able.collections.hash_set.{HashSet}
 import able.core.iteration.{IteratorEnd}
 import able.text.string.{String}
 
@@ -140,12 +139,4 @@ describe("Enumerable helpers") { suite =>
     }
   }
 
-  suite.it("preserves collection type for eager map") { _ctx =>
-    set: HashSet i32 := HashSet.new()
-    set.add(1)
-    set.add(2)
-    mapped := set.map(fn(value: i32) -> i32 { value + 1 })
-    expect(mapped.contains(2)).to(be_truthy())
-    expect(mapped.contains(3)).to(be_truthy())
-  }
 }

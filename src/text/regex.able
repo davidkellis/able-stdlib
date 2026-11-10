@@ -4,10 +4,16 @@ import able.collections.hash_map.{HashMap}
 import able.core.interfaces.{Error}
 import able.core.iteration.{Iterator, IteratorEnd}
 import able.core.options.{Result}
+import able.text.automata.{NFA}
 
 struct Span {
   start: u64,
   end: u64
+}
+
+struct RegexByteSpan {
+  start: i32,
+  end: i32
 }
 
 struct RegexOptions {
@@ -34,14 +40,62 @@ methods RegexOptions {
   }
 }
 
-struct RegexToken {
-  byte: u8,
+struct RegexLiteralAtom { value: char }
+struct RegexAnyAtom {}
+struct RegexStartAnchorAtom {}
+struct RegexEndAnchorAtom {}
+struct RegexCharRange { start: char, end: char }
+struct RegexCharClassAtom {
+  chars: Array char,
+  ranges: Array RegexCharRange,
+  negated: bool
+}
+
+union RegexAtom =
+  RegexLiteralAtom |
+  RegexAnyAtom |
+  RegexStartAnchorAtom |
+  RegexEndAnchorAtom |
+  RegexCharClassAtom
+
+struct RegexEmptyExpression {}
+struct RegexAtomExpression { atom: RegexAtom }
+struct RegexConcatExpression { parts: Array RegexExpression }
+struct RegexAlternationExpression { choices: Array RegexExpression }
+struct RegexCaptureExpression {
+  parts: Array RegexExpression,
+  group_index: i32,
+  name: ?String
+}
+struct RegexRepeatExpression {
+  parts: Array RegexExpression,
   min: i32,
   max: i32
 }
 
+union RegexExpressionNode =
+  RegexEmptyExpression |
+  RegexAtomExpression |
+  RegexConcatExpression |
+  RegexAlternationExpression |
+  RegexCaptureExpression |
+  RegexRepeatExpression
+
+struct RegexExpression { node: RegexExpressionNode }
+
+struct RegexCaptureInfo { name: ?String }
+
+struct RegexParsedExpression {
+  expression: RegexExpression,
+  capture_count: i32,
+  capture_infos: Array RegexCaptureInfo
+}
+
 struct RegexHandle {
-  tokens: Array RegexToken
+  nfa: NFA,
+  transition_index: RegexNFAIndex,
+  capture_count: i32,
+  capture_infos: Array RegexCaptureInfo
 }
 
 struct Regex {
@@ -93,7 +147,6 @@ fn unsupported(feature: String) -> RegexUnsupportedFeature {
 
 fn validate_options(options: RegexOptions) -> ?RegexUnsupportedFeature {
   if options.unicode == false { return unsupported("unicode=false") }
-  if options.anchored { return unsupported("anchored") }
   if options.unicode_case { return unsupported("unicode_case") }
   if options.grapheme_mode { return unsupported("grapheme_mode") }
   nil
@@ -112,167 +165,12 @@ fn invalid_pattern(message: String, start: i32, end: i32) -> RegexInvalidPattern
   RegexInvalidPattern { message, span: Span { start: to_u64(start), end: to_u64(end) } }
 }
 
-fn is_unsupported_meta(byte: u8) -> bool {
-  (
-    byte == 36_u8 || byte == 40_u8 || byte == 41_u8 ||
-    byte == 46_u8 || byte == 91_u8 || byte == 93_u8 ||
-    byte == 94_u8 || byte == 124_u8
-  )
+fn parse_expression(pattern: String) -> RegexParsedExpression | Error {
+  parse_regex_expression(pattern)
 }
 
-fn is_quantifier_byte(byte: u8) -> bool {
-  byte == 42_u8 || byte == 43_u8 || byte == 63_u8 || byte == 123_u8 || byte == 125_u8
-}
-
-struct NumberParse {
-  value: i32,
-  next: i32
-}
-
-fn parse_number(bytes: Array u8, start: i32) -> ?NumberParse {
-  idx := start
-  if idx >= bytes.len() { return nil }
-  digit := bytes.read_slot(idx)
-  if digit < 48_u8 || digit > 57_u8 { return nil }
-  value := 0
-  loop {
-    if idx >= bytes.len() { break }
-    digit = bytes.read_slot(idx)
-    if digit < 48_u8 || digit > 57_u8 { break }
-    value = value * 10 + (digit as i32 - 48)
-    idx = idx + 1
-  }
-  NumberParse { value, next: idx }
-}
-
-fn parse_tokens(pattern: String) -> Result (Array RegexToken) {
-  bytes := __able_String_from_builtin(pattern)
-  tokens: Array RegexToken := Array.new()
-  idx := 0
-  loop {
-    if idx >= bytes.len() { break }
-    byte := bytes.read_slot(idx)
-    escaped := false
-    if byte == 92_u8 {
-      idx = idx + 1
-      if idx >= bytes.len() {
-        return invalid_pattern("dangling escape", idx - 1, idx)
-      }
-      byte = bytes.read_slot(idx)
-      escaped = true
-    }
-    if !escaped {
-      if is_quantifier_byte(byte) {
-        return invalid_pattern("quantifier missing atom", idx, idx + 1)
-      }
-      if is_unsupported_meta(byte) {
-        return unsupported("pattern metacharacters")
-      }
-    }
-    min := 1
-    max := 1
-    if idx + 1 < bytes.len() {
-      next := bytes.read_slot(idx + 1)
-      if next == 42_u8 {
-        min = 0
-        max = -1
-        idx = idx + 1
-      } elsif next == 43_u8 {
-        min = 1
-        max = -1
-        idx = idx + 1
-      } elsif next == 63_u8 {
-        min = 0
-        max = 1
-        idx = idx + 1
-      } elsif next == 123_u8 {
-        quant_start := idx + 1
-        parse_number(bytes, idx + 2) match {
-          case nil => { return invalid_pattern("invalid quantifier", quant_start, quant_start + 1) },
-          case parsed: NumberParse => {
-            min = parsed.value
-            idx = parsed.next
-            if idx >= bytes.len() {
-              return invalid_pattern("unterminated quantifier", quant_start, idx)
-            }
-            byte = bytes.read_slot(idx)
-            if byte == 125_u8 {
-              max = min
-            } elsif byte == 44_u8 {
-              if idx + 1 >= bytes.len() {
-                return invalid_pattern("unterminated quantifier", quant_start, idx + 1)
-              }
-              if bytes.read_slot(idx + 1) == 125_u8 {
-                max = -1
-                idx = idx + 1
-              } else {
-                parse_number(bytes, idx + 1) match {
-                  case nil => { return invalid_pattern("invalid quantifier", quant_start, idx + 1) },
-                  case parsed_max: NumberParse => {
-                    max = parsed_max.value
-                    idx = parsed_max.next
-                  }
-                }
-                if idx >= bytes.len() || bytes.read_slot(idx) != 125_u8 {
-                  return invalid_pattern("unterminated quantifier", quant_start, idx)
-                }
-              }
-            } else {
-              return invalid_pattern("invalid quantifier", quant_start, idx + 1)
-            }
-          }
-        }
-      }
-    }
-    tokens.push(RegexToken { byte, min, max })
-    idx = idx + 1
-  }
-  tokens
-}
-
-fn match_from(tokens: Array RegexToken, token_idx: i32, haystack: Array u8, pos: i32) -> ?i32 {
-  if token_idx >= tokens.len() { return pos }
-  tokens.get(token_idx) match {
-    case nil => pos,
-    case token: RegexToken => {
-      hay_len := haystack.len()
-      max_run := 0
-      loop {
-        if pos + max_run >= hay_len { break }
-        if haystack.read_slot(pos + max_run) != token.byte { break }
-        if token.max >= 0 && max_run >= token.max { break }
-        max_run = max_run + 1
-      }
-      if max_run < token.min { return nil }
-      run := max_run
-      loop {
-        if run < token.min { break }
-        match_from(tokens, token_idx + 1, haystack, pos + run) match {
-          case nil => {},
-          case end: i32 => { return end }
-        }
-        run = run - 1
-      }
-      nil
-    }
-  }
-}
-
-fn find_token_span(tokens: Array RegexToken, haystack: Array u8, start: i32) -> ?Span {
-  pos := start
-  if pos < 0 { pos = 0 }
-  if tokens.len() == 0 {
-    if pos > haystack.len() { return nil }
-    return Span { start: to_u64(pos), end: to_u64(pos) }
-  }
-  loop {
-    if pos > haystack.len() { break }
-    match_from(tokens, 0, haystack, pos) match {
-      case nil => { pos = pos + 1 },
-      case end: i32 => { return Span { start: to_u64(pos), end: to_u64(end) } }
-    }
-  }
-  nil
+fn find_token_match(program: NFA, index: RegexNFAIndex, haystack: String, start: i32, capture_count: i32) -> ?RegexNFAMatch {
+  find_nfa_span(program, index, haystack, start, capture_count)
 }
 
 fn slice_bytes(bytes: Array u8, start: i32, end: i32) -> Array u8 {
@@ -288,14 +186,15 @@ fn slice_bytes(bytes: Array u8, start: i32, end: i32) -> Array u8 {
   result
 }
 
-fn build_match(haystack: Array u8, span: Span) -> Match {
-  start := clamp_offset(span.start, haystack.len())
-  end := clamp_offset(span.end, haystack.len())
+fn build_match(haystack: Array u8, result: RegexNFAMatch, capture_infos: Array RegexCaptureInfo) -> Match {
+  start := result.span.start
+  end := result.span.end
+  groups := build_capture_groups(haystack, result.captures, capture_infos)
   Match {
     matched: __able_String_to_builtin(slice_bytes(haystack, start, end)),
-    span,
-    groups: Array.new(),
-    named_groups: HashMap.new()
+    span: Span { start: to_u64(start), end: to_u64(end) },
+    groups,
+    named_groups: build_named_capture_groups(groups)
   }
 }
 
@@ -305,6 +204,46 @@ struct Group {
   span: ?Span
 }
 
+fn build_capture_groups(
+  haystack: Array u8,
+  captures: Array RegexCaptureTag,
+  capture_infos: Array RegexCaptureInfo
+) -> Array Group {
+  groups: Array Group := Array.with_capacity(captures.len())
+  idx := 0
+  loop {
+    if idx >= captures.len() { break }
+    capture := captures.read_slot(idx)
+    name := capture_infos.read_slot(idx).name
+    if capture.matched {
+      groups.push(Group {
+        name,
+        value: __able_String_to_builtin(slice_bytes(haystack, capture.start, capture.end)),
+        span: Span { start: to_u64(capture.start), end: to_u64(capture.end) }
+      })
+    } else {
+      groups.push(Group { name, value: nil, span: nil })
+    }
+    idx = idx + 1
+  }
+  groups
+}
+
+fn build_named_capture_groups(groups: Array Group) -> HashMap String Group {
+  named: HashMap String Group := HashMap.new()
+  idx := 0
+  loop {
+    if idx >= groups.len() { break }
+    group := groups.read_slot(idx)
+    group.name match {
+      case nil => {},
+      case name: String => named.set(name, group)
+    }
+    idx = idx + 1
+  }
+  named
+}
+
 struct Match {
   matched: String,
   span: Span,
@@ -312,9 +251,12 @@ struct Match {
   named_groups: HashMap String Group
 }
 
+struct ReplacementLiteral { value: String }
+struct ReplacementFunction { callback: Match -> String }
+
 union Replacement =
-  ReplacementLiteral String |
-  ReplacementFunction (Match -> String)
+  ReplacementLiteral |
+  ReplacementFunction
 
 struct RegexIter {
   haystack: String,
@@ -328,16 +270,21 @@ impl Iterator Match for RegexIter {
     if self.done { return IteratorEnd {} }
     hay_bytes := __able_String_from_builtin(self.haystack)
     start := clamp_offset(self.offset, hay_bytes.len())
-    tokens := self.regex.program.tokens
-    find_token_span(tokens, hay_bytes, start) match {
+    nfa := self.regex.program.nfa
+    index := self.regex.program.transition_index
+    capture_count := self.regex.program.capture_count
+    capture_infos := self.regex.program.capture_infos
+    find_token_match(nfa, index, self.haystack, start, capture_count) match {
       case nil => {
         self.done = true
         IteratorEnd {}
       },
-      case span: Span => {
-        result := build_match(hay_bytes, span)
-        next_offset := span.end
-        if span.end == span.start { next_offset = next_offset + 1_u64 }
+      case match_result: RegexNFAMatch => {
+        result := build_match(hay_bytes, match_result, capture_infos)
+        span_start := match_result.span.start
+        span_end := match_result.span.end
+        next_offset := to_u64(span_end)
+        if span_end == span_start { next_offset = next_offset + 1_u64 }
         if next_offset > to_u64(hay_bytes.len()) {
           self.done = true
         } else {
@@ -350,39 +297,8 @@ impl Iterator Match for RegexIter {
 }
 
 struct RegexSet {
-  patterns: Array Regex
-}
-
-struct RegexScanner {
-  regex: Regex,
-  buffer: String,
-  offset: u64
-}
-
-methods RegexScanner {
-  fn feed(self: Self, chunk: String) -> void {
-    self.buffer = `${self.buffer}${chunk}`
-  }
-
-  fn next(self: Self) -> Match | IteratorEnd {
-    hay_bytes := __able_String_from_builtin(self.buffer)
-    start := clamp_offset(self.offset, hay_bytes.len())
-    tokens := self.regex.program.tokens
-    find_token_span(tokens, hay_bytes, start) match {
-      case nil => IteratorEnd {},
-      case span: Span => {
-        result := build_match(hay_bytes, span)
-        next_offset := span.end
-        if span.end == span.start { next_offset = next_offset + 1_u64 }
-        if next_offset > to_u64(hay_bytes.len()) {
-          self.offset = to_u64(hay_bytes.len())
-        } else {
-          self.offset = next_offset
-        }
-        result
-      }
-    }
-  }
+  patterns: Array Regex,
+  program: RegexSetHandle
 }
 
 methods Regex {
@@ -393,15 +309,46 @@ methods Regex {
   fn compile_with_options(pattern: String, options: RegexOptions) -> Regex | Error {
     validate_options(options) match {
       case err: RegexUnsupportedFeature => err,
-      case nil => parse_tokens(pattern) match {
+      case nil => parse_expression(pattern) match {
         case err: Error => err,
-        case tokens: Array RegexToken => Regex {
+      case parsed: RegexParsedExpression => {
+        nfa := compile_expression_nfa(parsed.expression, options)
+        Regex {
           pattern,
           options,
-          program: RegexHandle { tokens: tokens }
+          program: RegexHandle {
+            nfa,
+            transition_index: regex_nfa_transition_index(nfa),
+            capture_count: parsed.capture_count,
+            capture_infos: parsed.capture_infos
+          }
+        }
+      }
+      }
+    }
+  }
+
+  fn from_builder(builder: RegexBuilder, options: RegexOptions) -> Regex | Error {
+    validate_options(options) match {
+      case err: RegexUnsupportedFeature => err,
+      case nil => {
+        nfa := compile_expression_nfa(builder.expression, options)
+        Regex {
+          pattern: "<builder>",
+          options: options,
+          program: RegexHandle {
+            nfa,
+            transition_index: regex_nfa_transition_index(nfa),
+            capture_count: builder.capture_infos.len(),
+            capture_infos: regex_builder_clone_capture_infos(builder.capture_infos)
+          }
         }
       }
     }
+  }
+
+  fn to_program(self: Self) -> RegexProgram {
+    regex_program_snapshot(self.program)
   }
 
   fn is_match(self: Self, haystack: String) -> bool {
@@ -413,10 +360,13 @@ methods Regex {
 
   fn match(self: Self, haystack: String) -> ?Match {
     hay_bytes := __able_String_from_builtin(haystack)
-    tokens := self.program.tokens
-    find_token_span(tokens, hay_bytes, 0) match {
+    nfa := self.program.nfa
+    index := self.program.transition_index
+    capture_count := self.program.capture_count
+    capture_infos := self.program.capture_infos
+    find_token_match(nfa, index, haystack, 0, capture_count) match {
       case nil => nil,
-      case span: Span => build_match(hay_bytes, span)
+      case match_result: RegexNFAMatch => build_match(hay_bytes, match_result, capture_infos)
     }
   }
 
@@ -425,15 +375,18 @@ methods Regex {
   }
 
   fn replace(self: Self, haystack: String, replacement: Replacement) -> Result String {
-    unsupported("replace")
+    replacement match {
+      case ReplacementLiteral { value } => regex_replace_literal(self, haystack, value),
+      case ReplacementFunction { callback } => regex_replace_function(self, haystack, callback)
+    }
   }
 
   fn split(self: Self, haystack: String, limit: ?u64) -> Array String {
-    raise unsupported("split")
+    regex_split(self, haystack, limit)
   }
 
   fn scan(self: Self, haystack: String) -> RegexScanner {
-    RegexScanner { regex: self, buffer: haystack, offset: 0 }
+    regex_scanner_new(self, haystack)
   }
 }
 
