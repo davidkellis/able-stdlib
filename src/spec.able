@@ -4,6 +4,7 @@ package spec
 import able.collections.array.{Array}
 import able.core.interfaces.{Error}
 import able.text.string.{String}
+import able.random.{Random}
 import able.spec.assertions.{
   AssertionError,
   BeFalseMatcher,
@@ -809,6 +810,178 @@ fn run_after_all_for_suites(keys: Array String, reporter: Reporter) -> void {
     idx = idx - 1
   }
 }
+## Runs one example's before_each hooks, body and after_each hooks.
+fn run_example_body(example: ExampleDefinition) -> ?Failure {
+  ctx := ExampleContext {}
+  failure: ?Failure := run_hook_sequence(example.before_each, ctx)
+  if failure == nil {
+    do { example.body(ctx) } rescue {
+      case err: Error => {
+        err.value match {
+          case assertion: AssertionError => { failure = failure_from_assertion(assertion) },
+          case _ => { failure = Failure { message: err.message(), details: nil, location: nil } }
+        }
+        nil
+      }
+    }
+  }
+  after_failure := run_hook_sequence_reverse(example.after_each, ctx)
+  if failure == nil {
+    failure = after_failure
+  }
+  failure
+}
+## Runs the before_all hooks of every suite enclosing `example` that has not
+## yet run in this pass, recording each executed suite key.
+fn prepare_suites(example: ExampleDefinition, executed: Array String) -> ?Failure {
+  prefix_keys := suite_prefix_keys(example.suite_path)
+  idx := 0
+  loop {
+    if idx >= prefix_keys.len() { break }
+    prefix_keys.get(idx) match {
+      case nil => {},
+      case key: String => {
+        run_before_all_for_suite(key, executed) match {
+          case nil => {
+            if !contains_string(executed, key) { executed.push(key) }
+          },
+          case failure: Failure => { return failure }
+        }
+      }
+    }
+    idx = idx + 1
+  }
+  nil
+}
+fn emit_example_result(reporter: Reporter, descriptor: TestDescriptor, failure: ?Failure) -> void {
+  failure match {
+    case nil => reporter.emit(case_passed { descriptor, duration_ms: 0 }),
+    case fail: Failure => reporter.emit(case_failed { descriptor, duration_ms: 0, failure: fail })
+  }
+}
+## Outcome of one pass over the plan. `stop` ends all remaining passes;
+## `failure` reports a framework error (for example an unknown test id).
+struct PassOutcome {
+  stop: bool,
+  failure: ?Failure
+}
+fn pass_continue() -> PassOutcome { PassOutcome { stop: false, failure: nil } }
+fn pass_stop() -> PassOutcome { PassOutcome { stop: true, failure: nil } }
+struct PendingExample {
+  descriptor: TestDescriptor,
+  example: ExampleDefinition
+}
+## Executes `pending` examples concurrently, then reports their results in
+## plan order from the calling task. Returns true when any example failed.
+fn run_window(pending: Array PendingExample, reporter: Reporter) -> bool {
+  handles: Array (Future ?Failure) := Array.new()
+  idx := 0
+  loop {
+    if idx >= pending.len() { break }
+    entry := pending.read_slot(idx)
+    reporter.emit(case_started { descriptor: entry.descriptor })
+    example := entry.example
+    handles.push(spawn run_example_body(example))
+    idx = idx + 1
+  }
+  any_failed := false
+  idx = 0
+  loop {
+    if idx >= handles.len() { break }
+    handle := handles.read_slot(idx)
+    result: ?Failure := handle.value() match {
+      case err: Error => Failure { message: err.message(), details: nil, location: nil },
+      case nil => nil,
+      case fail: Failure => fail
+    }
+    if result != nil { any_failed = true }
+    emit_example_result(reporter, pending.read_slot(idx).descriptor, result)
+    idx = idx + 1
+  }
+  any_failed
+}
+## Runs every descriptor once in `order`. With `width` > 1, consecutive
+## runnable examples execute concurrently in windows of at most `width`;
+## suite before_all hooks always run sequentially before a window starts.
+fn run_pass(
+  order: Array TestDescriptor,
+  width: i32,
+  fail_fast: bool,
+  reporter: Reporter
+) -> PassOutcome {
+  executed_suite_keys: Array String := Array.new()
+  pending: Array PendingExample := Array.new()
+  idx := 0
+  loop {
+    if idx >= order.len() { break }
+    descriptor := order.read_slot(idx)
+    idx = idx + 1
+    if tag_list_contains(descriptor.tags, "skip") {
+      reporter.emit(case_skipped { descriptor, reason: "skipped" })
+      continue
+    }
+    find_example(descriptor.test_id) match {
+      case nil => {
+        if run_window(pending, reporter) && fail_fast {
+          run_after_all_for_suites(executed_suite_keys, reporter)
+          return pass_stop()
+        }
+        run_after_all_for_suites(executed_suite_keys, reporter)
+        return PassOutcome {
+          stop: true,
+          failure: Failure { message: `unknown test id ${descriptor.test_id}`, details: nil, location: nil }
+        }
+      },
+      case example: ExampleDefinition => {
+        prepare_suites(example, executed_suite_keys) match {
+          case failure: Failure => {
+            run_window(pending, reporter)
+            reporter.emit(case_started { descriptor })
+            reporter.emit(case_failed { descriptor, duration_ms: 0, failure })
+            run_after_all_for_suites(executed_suite_keys, reporter)
+            return pass_stop()
+          },
+          case nil => {}
+        }
+        if width <= 1 {
+          reporter.emit(case_started { descriptor })
+          failure := run_example_body(example)
+          emit_example_result(reporter, descriptor, failure)
+          if fail_fast && failure != nil {
+            run_after_all_for_suites(executed_suite_keys, reporter)
+            return pass_stop()
+          }
+        } else {
+          pending.push(PendingExample { descriptor, example })
+          if pending.len() >= width {
+            failed := run_window(pending, reporter)
+            pending = Array.new()
+            if fail_fast && failed {
+              run_after_all_for_suites(executed_suite_keys, reporter)
+              return pass_stop()
+            }
+          }
+        }
+      }
+    }
+  }
+  if run_window(pending, reporter) && fail_fast {
+    run_after_all_for_suites(executed_suite_keys, reporter)
+    return pass_stop()
+  }
+  run_after_all_for_suites(executed_suite_keys, reporter)
+  pass_continue()
+}
+fn copy_descriptors(descriptors: Array TestDescriptor) -> Array TestDescriptor {
+  out: Array TestDescriptor := Array.with_capacity(descriptors.len())
+  idx := 0
+  loop {
+    if idx >= descriptors.len() { break }
+    out.push(descriptors.read_slot(idx))
+    idx = idx + 1
+  }
+  out
+}
 impl Framework for SpecFramework {
   fn id(self: Self) -> String { FRAMEWORK_ID }
   fn discover(
@@ -848,110 +1021,34 @@ impl Framework for SpecFramework {
       idx = idx + 1
     }
   }
+  ## Honors RunOptions: `repeat` full passes (suite hooks run once per pass),
+  ## a seeded shuffle of each pass when `shuffle_seed` is set, `parallelism`
+  ## concurrent examples per window, and `fail_fast` across all passes.
   fn run(
     self: Self,
     plan: TestPlan,
     options: RunOptions,
     reporter: Reporter
   ) -> ?Failure {
-    executed_suite_keys: Array String := Array.new()
-    idx := 0
-    loop {
-      if idx >= plan.descriptors.len() { break }
-      plan.descriptors.get(idx) match {
-        case nil => {},
-        case descriptor: TestDescriptor => {
-          find_example(descriptor.test_id) match {
-            case nil => {
-              run_after_all_for_suites(executed_suite_keys, reporter)
-              return Failure {
-                message: `unknown test id ${descriptor.test_id}`,
-                details: nil,
-                location: nil
-              }
-            },
-            case example: ExampleDefinition => {
-              if tag_list_contains(descriptor.tags, "skip") {
-                reporter.emit(case_skipped { descriptor, reason: "skipped" })
-                idx = idx + 1
-                continue
-              } else {
-                reporter.emit(case_started { descriptor })
-              prefix_keys := suite_prefix_keys(example.suite_path)
-              prefix_idx := 0
-              loop {
-                if prefix_idx >= prefix_keys.len() { break }
-                prefix_keys.get(prefix_idx) match {
-                  case nil => {},
-                  case key: String => {
-                    run_before_all_for_suite(key, executed_suite_keys) match {
-                      case nil => {
-                        if !contains_string(executed_suite_keys, key) {
-                          executed_suite_keys.push(key)
-                        }
-                      },
-                      case failure: Failure => {
-                        reporter.emit(case_failed {
-                          descriptor,
-                          duration_ms: 0,
-                          failure
-                        })
-                        run_after_all_for_suites(executed_suite_keys, reporter)
-                        return nil
-                      }
-                    }
-                  }
-                }
-                prefix_idx = prefix_idx + 1
-              }
-              ctx := ExampleContext {}
-              before_failure := run_hook_sequence(example.before_each, ctx)
-              failure: ?Failure := before_failure
-              if failure == nil {
-                body_failure: ?Failure := nil
-                do { example.body(ctx) } rescue {
-                  case err: Error => {
-                    err.value match {
-                      case assertion: AssertionError => { body_failure = failure_from_assertion(assertion) },
-                      case _ => { body_failure = Failure { message: err.message(), details: nil, location: nil } }
-                    }
-                    nil
-                  }
-                }
-                body_failure match {
-                  case nil => {},
-                  case _ => { failure = body_failure }
-                }
-              }
-              after_failure := run_hook_sequence_reverse(example.after_each, ctx)
-              if failure == nil {
-                failure = after_failure
-              }
-                failure match {
-                  case nil => reporter.emit(case_passed { descriptor, duration_ms: 0 }),
-                  case fail: Failure => reporter.emit(case_failed {
-                    descriptor,
-                    duration_ms: 0,
-                    failure: fail
-                  })
-                }
-                if options.fail_fast {
-                  failure match {
-                    case nil => {},
-                    case _ => {
-                      run_after_all_for_suites(executed_suite_keys, reporter)
-                      return nil
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-      idx = idx + 1
+    passes := if options.repeat < 1 { 1 } else { options.repeat }
+    width := if options.parallelism < 1 { 1 } else { options.parallelism }
+    rng: ?Random := options.shuffle_seed match {
+      case nil => nil,
+      case seed: i64 => Random.seeded(seed)
     }
-    run_after_all_for_suites(executed_suite_keys, reporter)
+    pass := 0
+    loop {
+      if pass >= passes { break }
+      order := copy_descriptors(plan.descriptors)
+      rng match {
+        case nil => {},
+        case generator: Random => generator.shuffle(order)
+      }
+      outcome := run_pass(order, width, options.fail_fast, reporter)
+      if outcome.failure != nil { return outcome.failure }
+      if outcome.stop { return nil }
+      pass = pass + 1
+    }
     nil
   }
 }

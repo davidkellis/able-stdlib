@@ -3,6 +3,7 @@ package spec
 import able.collections.array.{Array}
 import able.core.interfaces.{Error}
 import able.text.string.{String}
+import able.random.{Random}
 import able.spec.assertions.{
   AssertionError,
   BeFalseMatcher,

@@ -55,7 +55,7 @@ describe("able.spec assertions") { suite =>
 
   suite.it("detects empty arrays") { _ctx =>
     values: Array i32 := Array.new()
-    expect(values).to(be_empty_array())
+    expect(values).to(be_empty_array<i32>())
   }
 
   suite.it("asserts array containment") { _ctx =>
@@ -93,8 +93,8 @@ describe("able.spec assertions") { suite =>
   }
 
   suite.it("verifies numeric range bounds") { _ctx =>
-    expect(5).to(be_between(1, 10))
-    expect(fn() { expect(0).to(be_between(1, 10)) }).to(raise_error())
+    expect(5_i64).to(be_between(1, 10))
+    expect(fn() { expect(0_i64).to(be_between(1, 10)) }).to(raise_error())
   }
 
   suite.it("matches regex patterns") { _ctx =>
@@ -105,8 +105,8 @@ describe("able.spec assertions") { suite =>
 
   suite.it("builds custom matchers") { _ctx =>
     even := matcher("expected value to be even", "expected value to be odd", fn(value: i64) -> bool { value % 2 == 0 })
-    expect(4).to(even)
-    expect(fn() { expect(3).to(even) }).to(raise_error())
+    expect(4_i64).to(even)
+    expect(fn() { expect(3_i64).to(even) }).to(raise_error())
 
     even_with_details := matcher_with_details(
       "expected value to be even",
@@ -114,7 +114,7 @@ describe("able.spec assertions") { suite =>
       fn(value: i64) -> bool { value % 2 == 0 },
       fn(value: i64) -> ?String { `actual ${value}` }
     )
-    expect(fn() { expect(5).to(even_with_details) }).to(raise_error())
+    expect(fn() { expect(5_i64).to(even_with_details) }).to(raise_error())
   }
 
   suite.it("observes raised errors") { _ctx =>

@@ -1,5 +1,7 @@
 package random
 
+import able.collections.array.{Array}
+
 struct Random {
   state: i64
 }
@@ -31,4 +33,19 @@ methods Random {
     (self.next_i64() as f64) / (park_miller_modulus() as f64)
   }
 
+  ## Shuffles `values` in place with a Fisher-Yates permutation drawn from
+  ## this generator, so equal seeds produce equal orders.
+  fn shuffle<T>(self: Self, values: Array T) -> void {
+    idx := values.len() - 1
+    loop {
+      if idx <= 0 { break }
+      pick := (self.next_i64() % ((idx + 1) as i64)) as i32
+      if pick != idx {
+        current := values.read_slot(idx)
+        values.write_slot(idx, values.read_slot(pick))
+        values.write_slot(pick, current)
+      }
+      idx = idx - 1
+    }
+  }
 }
