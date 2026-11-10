@@ -9,6 +9,14 @@ struct RangeError { message: String }
 struct Span { start: u64, end: u64 }
 struct ParseError { message: String, span: Span, is_incomplete: bool }
 
+## Raised by `x!!` when x is nil (spec §11.2.3).
+struct UnwrapError {}
+
+impl Error for UnwrapError {
+  fn message(self: Self) -> String { "unwrapped nil" }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
 impl Error for DivisionByZeroError {
   fn message(self: Self) -> String { "division by zero" }
   fn cause(self: Self) -> ?Error { nil }
