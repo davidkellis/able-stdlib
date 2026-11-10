@@ -173,10 +173,14 @@ fn raise_error_with_message(message: String) -> RaiseErrorMatcher {
   RaiseErrorMatcher { expected_message: message }
 }
 
-impl Matcher (() -> void) for RaiseErrorMatcher {
-  fn matches(self: Self, invocation: () -> void) -> MatcherResult {
+## Accepts a block returning any type; only whether it raises matters.
+impl<R> Matcher (() -> R) for RaiseErrorMatcher {
+  fn matches(self: Self, invocation: () -> R) -> MatcherResult {
     captured: ?Error := nil
-    do { invocation() } rescue {
+    do {
+      invocation()
+      void
+    } rescue {
       case err: Error => {
         captured = err
         nil
