@@ -4,6 +4,7 @@ import able.spec.*
 import able.core.interfaces.{Error}
 import able.core.errors.{RangeError}
 import able.text.string.{String}
+import able.collections.array
 
 fn s(value: String) -> String {
   String.from_builtin(value) match {

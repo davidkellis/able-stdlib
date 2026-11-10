@@ -3,6 +3,7 @@ package list_specs
 import able.spec.assertions.{AssertionError}
 import able.spec.*
 import able.collections.list.{List}
+import able.collections.array
 
 describe("List") { suite =>
   suite.it("supports prepend/head/tail with structural sharing") { _ctx =>
