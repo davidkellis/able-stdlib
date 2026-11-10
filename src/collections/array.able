@@ -16,31 +16,12 @@ Array := KernelArray
 
 ## Stdlib extensions layered on the kernel-backed Array.
 methods Array T {
-  fn get(self: Self, idx: i32) -> ?T {
-    arr := self
-    count := arr.len()
-    if idx < 0 || idx >= count { return nil }
-    arr.read_slot(idx)
-  }
-
   fn set(self: Self, idx: i32, value: T) -> !void {
     arr := self
     count := arr.len()
     if idx < 0 || idx >= count { return IndexError { index: idx, length: count } }
     arr.write_slot(idx, value)
     void
-  }
-
-  fn first(self: Self) -> ?T {
-    count := self.len()
-    if count == 0 { return nil }
-    self.read_slot(0)
-  }
-
-  fn last(self: Self) -> ?T {
-    count := self.len()
-    if count == 0 { return nil }
-    self.read_slot(count - 1)
   }
 
   ## Returns an independently-backed shallow copy of [start, end).
