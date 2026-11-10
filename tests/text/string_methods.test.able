@@ -44,8 +44,8 @@ describe("String methods") { suite =>
   suite.it("splits on empty delimiter into graphemes") { _ctx =>
     parts := s("ab").split(s(""))
     expect(parts.len()).to(eq(2))
-    expect(parts.get(0)!).to(eq("a"))
-    expect(parts.get(1)!).to(eq("b"))
+    expect(parts.get(0)!!).to(eq("a"))
+    expect(parts.get(1)!!).to(eq("b"))
   }
 
   suite.it("maps and filters characters eagerly") { _ctx =>

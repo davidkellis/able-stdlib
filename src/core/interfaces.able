@@ -50,6 +50,12 @@ interface Error for T {
   fn cause(self: Self) -> ?Error;
 }
 
+## An error that ends the program exits with exit_code() (spec §15.3);
+## errors without it exit with 1.
+interface ExitStatus for T {
+  fn exit_code(self: Self) -> i32;
+}
+
 ## Operator families.
 interface Add Rhs Output for T {
   fn add(self: Self, rhs: Rhs) -> Output;

@@ -3,10 +3,10 @@ fn push_suite(name: String) -> SuiteBuilder {
   path: Array String := Array.new()
   module_path := ""
   tags: Array String := Array.new()
-  before_each: Array (ExampleContext -> void) := Array.new()
-  after_each: Array (ExampleContext -> void) := Array.new()
-  before_all: Array (ExampleContext -> void) := Array.new()
-  after_all: Array (ExampleContext -> void) := Array.new()
+  before_each: Array (ExampleContext -> !void) := Array.new()
+  after_each: Array (ExampleContext -> !void) := Array.new()
+  before_all: Array (ExampleContext -> !void) := Array.new()
+  after_all: Array (ExampleContext -> !void) := Array.new()
   config := SuiteConfig { allow_parallel: false }
 
   if parent_index >= 0 {

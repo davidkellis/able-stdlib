@@ -82,6 +82,6 @@ describe("UInt128") { suite =>
     too_large := UInt128.from_u128(9223372036854775808_u128)
     expect(fn() { too_large.to_i64() }).to(raise_error())
 
-    expect(big.to_f64()).to(be_within(1e-6, 4294967295.0))
+    expect(big.to_f64()!!).to(be_within(1e-6, 4294967295.0))
   }
 }

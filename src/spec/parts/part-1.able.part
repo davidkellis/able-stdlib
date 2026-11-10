@@ -83,18 +83,18 @@ struct SuiteState {
   path: Array String,
   module_path: String,
   tags: Array String,
-  before_each: Array (ExampleContext -> void),
-  after_each: Array (ExampleContext -> void),
-  before_all: Array (ExampleContext -> void),
-  after_all: Array (ExampleContext -> void),
+  before_each: Array (ExampleContext -> !void),
+  after_each: Array (ExampleContext -> !void),
+  before_all: Array (ExampleContext -> !void),
+  after_all: Array (ExampleContext -> !void),
   config: SuiteConfig
 }
 
 struct SuiteDefinition {
   key: String,
   path: Array String,
-  before_all: Array (ExampleContext -> void),
-  after_all: Array (ExampleContext -> void)
+  before_all: Array (ExampleContext -> !void),
+  after_all: Array (ExampleContext -> !void)
 }
 
 struct SuiteBuilder {
@@ -109,9 +109,9 @@ struct ExampleDefinition {
   suite_key: String,
   suite_path: Array String,
   tags: Array String,
-  before_each: Array (ExampleContext -> void),
-  after_each: Array (ExampleContext -> void),
-  body: ExampleContext -> void,
+  before_each: Array (ExampleContext -> !void),
+  after_each: Array (ExampleContext -> !void),
+  body: ExampleContext -> !void,
   module_path: String,
   skip: bool,
   focus: bool

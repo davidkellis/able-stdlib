@@ -34,21 +34,34 @@ fn contains_string(array: Array String, needle: String) -> bool {
   false
 }
 
-fn run_hook_sequence(hooks: Array (ExampleContext -> void), ctx: ExampleContext) -> ?Failure {
+## Runs a hook or example body. A returned Error fails it exactly as a raised
+## one does (spec §17.3); an AssertionError keeps its details.
+fn run_test_block(block: ExampleContext -> !void, ctx: ExampleContext) -> ?Failure {
+  failure: ?Failure := nil
+  do {
+    block(ctx) match {
+      case assertion: AssertionError => { failure = failure_from_assertion(assertion) },
+      case err: Error => { failure = Failure { message: err.message(), details: nil, location: nil } },
+      case _ => {}
+    }
+  } rescue {
+    case err: Error => {
+      err.value match {
+        case assertion: AssertionError => { failure = failure_from_assertion(assertion) },
+        case _ => { failure = Failure { message: err.message(), details: nil, location: nil } }
+      }
+      nil
+    }
+  }
+  failure
+}
+
+fn run_hook_sequence(hooks: Array (ExampleContext -> !void), ctx: ExampleContext) -> ?Failure {
   idx := 0
   loop {
     if idx >= hooks.len() { break }
     hook := hooks.read_slot(idx)
-    failure: ?Failure := nil
-    do { hook(ctx) } rescue {
-      case err: Error => {
-        err.value match {
-          case assertion: AssertionError => { failure = failure_from_assertion(assertion) },
-          case _ => { failure = Failure { message: err.message(), details: nil, location: nil } }
-        }
-        nil
-      }
-    }
+    failure := run_test_block(hook, ctx)
     failure match {
       case nil => {},
       case _ => { return failure }
@@ -58,21 +71,12 @@ fn run_hook_sequence(hooks: Array (ExampleContext -> void), ctx: ExampleContext)
   nil
 }
 
-fn run_hook_sequence_reverse(hooks: Array (ExampleContext -> void), ctx: ExampleContext) -> ?Failure {
+fn run_hook_sequence_reverse(hooks: Array (ExampleContext -> !void), ctx: ExampleContext) -> ?Failure {
   idx := hooks.len() - 1
   loop {
     if idx < 0 { break }
     hook := hooks.read_slot(idx)
-    failure: ?Failure := nil
-    do { hook(ctx) } rescue {
-      case err: Error => {
-        err.value match {
-          case assertion: AssertionError => { failure = failure_from_assertion(assertion) },
-          case _ => { failure = Failure { message: err.message(), details: nil, location: nil } }
-        }
-        nil
-      }
-    }
+    failure := run_test_block(hook, ctx)
     failure match {
       case nil => {},
       case _ => { return failure }
@@ -126,15 +130,7 @@ fn run_example_body(example: ExampleDefinition) -> ?Failure {
   ctx := ExampleContext {}
   failure: ?Failure := run_hook_sequence(example.before_each, ctx)
   if failure == nil {
-    do { example.body(ctx) } rescue {
-      case err: Error => {
-        err.value match {
-          case assertion: AssertionError => { failure = failure_from_assertion(assertion) },
-          case _ => { failure = Failure { message: err.message(), details: nil, location: nil } }
-        }
-        nil
-      }
-    }
+    failure = run_test_block(example.body, ctx)
   }
   after_failure := run_hook_sequence_reverse(example.after_each, ctx)
   if failure == nil {

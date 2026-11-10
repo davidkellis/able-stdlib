@@ -12,14 +12,14 @@ fn clone_string_array(source: Array String) -> Array String {
   result
 }
 
-fn clone_hook_array(source: Array (ExampleContext -> void)) -> Array (ExampleContext -> void) {
-  result: Array (ExampleContext -> void) := Array.new()
+fn clone_hook_array(source: Array (ExampleContext -> !void)) -> Array (ExampleContext -> !void) {
+  result: Array (ExampleContext -> !void) := Array.new()
   idx := 0
   loop {
     if idx >= source.len() { break }
     source.get(idx) match {
       case nil => {},
-      case hook: (ExampleContext -> void) => result.push(hook)
+      case hook: (ExampleContext -> !void) => result.push(hook)
     }
     idx = idx + 1
   }
