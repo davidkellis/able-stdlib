@@ -1,9 +1,9 @@
 package queue
 import able.collections.deque.*
-import able.collections.enumerable.{Enumerable}
 import able.core.interfaces.{Clone, Default, Extend}
-import able.core.iteration.{Iterable, Iterator}
+import able.core.iteration.{Iterable, Iterator, Enumerable}
 
+## A mutable first-in, first-out queue. Operations are amortized O(1).
 struct Queue T {
   data: Deque T
 }
@@ -11,6 +11,13 @@ struct Queue T {
 methods Queue T {
   fn new() -> Queue T {
     Queue { data: Deque.new() }
+  }
+
+  ## A queue of `items`; the first item is dequeued first.
+  fn from(items: Iterable T) -> Queue T {
+    result: Queue T := Queue.new()
+    for item in items { result.enqueue(item) }
+    result
   }
 
   fn with_capacity(capacity: i32) -> Queue T {
@@ -26,10 +33,10 @@ methods Queue T {
   }
 
   fn peek(self: Self) -> ?T {
-    self.data.front()
+    self.data.first()
   }
 
-  fn size(self: Self) -> i32 {
+  fn len(self: Self) -> i32 {
     self.data.len()
   }
 
@@ -59,12 +66,14 @@ impl<T> Clone for Queue T {
   }
 }
 
-impl<A> Enumerable A for Queue {
-  fn each(self: Self, visit: A -> void) -> void {
+impl<T> Iterable T for Queue T {
+  fn each(self: Self, visit: T -> void) -> void {
     self.data.each(visit)
   }
 
-  fn iterator(self: Self) -> (Iterator A) {
+  fn iterator(self: Self) -> (Iterator T) {
     self.data.iterator()
   }
 }
+
+impl<A> Enumerable A for Queue {}

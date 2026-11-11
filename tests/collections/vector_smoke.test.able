@@ -63,13 +63,15 @@ fn check_pop_and_tail_rebalancing() -> void {
   assert(vec.len() == 40, "push should place all values across multiple chunks")
   expect_i32(vec.last(), 39, "last should reflect the final pushed value")
 
-  vec = vec.pop()
-  vec = vec.pop()
+  popped := vec.pop() or { raise "pop should return the last element" }
+  assert(popped.value == 39, "pop should return the last element")
+  vec = popped.rest.without_last()
   assert(vec.len() == 38, "pop should remove items from the tail")
   expect_i32(vec.last(), 37, "pop should update the final element")
 
-  empty := Vector.new().pop()
-  assert(empty.is_empty(), "pop on an empty vector should remain empty")
+  empty: Vector i32 := Vector.new()
+  assert(empty.pop() == nil, "pop on an empty vector should return nil")
+  assert(empty.without_last().is_empty(), "without_last on an empty vector should remain empty")
 }
 
 fn check_iteration() -> void {

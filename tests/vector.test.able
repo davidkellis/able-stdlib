@@ -46,14 +46,15 @@ describe("Vector") { suite =>
       vec = vec.push(i)
       i = i + 1
     }
-    popped := vec.pop()
+    popped := vec.pop() or { raise "pop should return the last element" }
 
+    expect(popped.value).to(eq(39))
     expect(vec.last()).to(eq(39))
-    expect(popped.last()).to(eq(38))
-    expect(popped.len()).to(eq(39))
+    expect(popped.rest.last()).to(eq(38))
+    expect(popped.rest.len()).to(eq(39))
 
     sum := 0
-    popped.each(fn(value: i32) -> void { sum = sum + value })
+    popped.rest.each(fn(value: i32) -> void { sum = sum + value })
     expect(sum).to(eq(741)) ## sum 0..38
   }
 }

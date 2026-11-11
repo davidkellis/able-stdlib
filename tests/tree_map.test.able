@@ -3,7 +3,8 @@ package tree_map_specs
 import able.spec.*
 import able.kernel.{Array}
 import able.collections.array
-import able.collections.tree_map.{TreeMap, TreeEntry}
+import able.collections.tree_map.{TreeMap}
+import able.collections.map.{MapEntry}
 
 describe("TreeMap") { suite =>
   suite.it("inserts, updates, and retrieves entries") { _ctx =>
@@ -25,10 +26,10 @@ describe("TreeMap") { suite =>
     map.set(2, "two")
     map.set(3, "three")
 
-    expect(map.remove(2)).to(be_truthy())
+    expect(map.remove(2)).to(eq("two"))
     expect(map.len()).to(eq(2))
     expect(map.get(2)).to(eq(nil))
-    expect(map.remove(4)).to(be_false())
+    expect(map.remove(4)).to(eq(nil))
   }
 
   suite.it("iterates in sorted order") { _ctx =>
@@ -38,7 +39,7 @@ describe("TreeMap") { suite =>
     map.set(3, "c")
 
     acc: Array String := Array.new()
-    map.each(fn(entry: TreeEntry i32 String) -> void { acc.push(entry.value) })
+    map.each(fn(entry: MapEntry i32 String) -> void { acc.push(entry.value) })
     expect(acc.get(0)).to(eq("a"))
     expect(acc.get(1)).to(eq("c"))
     expect(acc.get(2)).to(eq("e"))

@@ -30,7 +30,7 @@ describe("LinkedList") { suite =>
     expect(list.len()).to(eq(2))
 
     acc: Array i32 := Array.new()
-    list.for_each(fn(value: i32) -> void { acc.push(value) })
+    list.each(fn(value: i32) -> void { acc.push(value) })
     expect(acc.get(0)).to(eq(1))
     expect(acc.get(1)).to(eq(3))
   }

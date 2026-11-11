@@ -46,7 +46,7 @@ fn check_lazy_pulls() -> void {
   values.push(3)
   pulls := Array.new()
 
-  seq := LazySeq.from_iterator(make_iterator(values, pulls))
+  seq := LazySeq.from(make_iterator(values, pulls))
   expect_i32(seq.get(0), 1, "first pull yields the head value")
   assert(pulls.len() == 1, "first access pulls one element")
 
@@ -64,7 +64,7 @@ fn check_iteration_and_arrays() -> void {
   values.push(30)
   pulls := Array.new()
 
-  seq := LazySeq.from_iterator(make_iterator(values, pulls))
+  seq := LazySeq.from(make_iterator(values, pulls))
   taken := seq.take(2)
   assert(taken.len() == 2, "take returns the requested slice length")
   assert(pulls.len() == 2, "take pulls only requested elements")

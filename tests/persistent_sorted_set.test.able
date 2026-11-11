@@ -7,8 +7,8 @@ import able.collections.array
 
 describe("PersistentSortedSet") { suite =>
   suite.it("keeps values ordered and unique") { _ctx =>
-    set: PersistentSortedSet i32 := PersistentSortedSet.empty()
-    set = set.insert(2).insert(1).insert(3).insert(2)
+    set: PersistentSortedSet i32 := PersistentSortedSet.new()
+    set = set.add(2).add(1).add(3).add(2)
 
     expect(set.len()).to(eq(3))
     expect(set.first()).to(eq(1))
@@ -22,8 +22,8 @@ describe("PersistentSortedSet") { suite =>
   }
 
   suite.it("removes values without mutating previous versions") { _ctx =>
-    set: PersistentSortedSet String := PersistentSortedSet.empty()
-    set = set.insert("alpha").insert("beta").insert("gamma")
+    set: PersistentSortedSet String := PersistentSortedSet.new()
+    set = set.add("alpha").add("beta").add("gamma")
     trimmed := set.remove("beta")
 
     expect(trimmed.contains("beta")).to(be_false())
@@ -32,11 +32,11 @@ describe("PersistentSortedSet") { suite =>
   }
 
   suite.it("supports range queries") { _ctx =>
-    set: PersistentSortedSet i32 := PersistentSortedSet.empty()
+    set: PersistentSortedSet i32 := PersistentSortedSet.new()
     i := 0
     loop {
       if i >= 10 { break }
-      set = set.insert(i)
+      set = set.add(i)
       i = i + 1
     }
 

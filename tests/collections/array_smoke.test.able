@@ -142,7 +142,7 @@ fn check_map_and_filter() -> void {
 fn check_slice() -> void {
   values := [10, 20, 30, 40]
 
-  values.slice(1_u64, 3_u64) match {
+  values.slice(1, 3) match {
     case part: Array i32 => {
       assert(part.size() == 2, "slice should use an end-exclusive range")
       assert(part.capacity() == 2, "slice result capacity should equal its length")
@@ -154,7 +154,7 @@ fn check_slice() -> void {
     case _: IndexError => { raise "valid slice should not return IndexError" }
   }
 
-  values.slice(2_u64, 2_u64) match {
+  values.slice(2, 2) match {
     case empty: Array i32 => {
       assert(empty.size() == 0, "empty slice should have no values")
       assert(empty.capacity() == 0, "empty slice should have zero capacity")
@@ -162,11 +162,11 @@ fn check_slice() -> void {
     case _: IndexError => { raise "empty slice should not return IndexError" }
   }
 
-  values.slice(3_u64, 2_u64) match {
+  values.slice(3, 2) match {
     case _: IndexError => {},
     case _: Array i32 => { raise "reversed slice bounds should return IndexError" }
   }
-  values.slice(0_u64, 5_u64) match {
+  values.slice(0, 5) match {
     case _: IndexError => {},
     case _: Array i32 => { raise "out-of-range slice end should return IndexError" }
   }

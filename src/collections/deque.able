@@ -1,10 +1,11 @@
 package deque
 import able.kernel.{Array}
 import able.collections.array
-import able.collections.enumerable.{Enumerable}
 import able.core.interfaces.{Clone, Default, Extend}
-import able.core.iteration.{Iterable, Iterator}
+import able.core.iteration.{Iterable, Iterator, Enumerable}
 
+## A mutable double-ended queue on a growable ring buffer. Pushes and pops
+## at either end are amortized O(1).
 struct Deque T {
   data: Array T,
   head: i32,
@@ -23,6 +24,13 @@ fn wrap_index(value: i32, capacity: i32) -> i32 {
 methods Deque T {
   fn new() -> Deque T {
     Deque.with_capacity(8)
+  }
+
+  ## A deque of `items`, front to back.
+  fn from(items: Iterable T) -> Deque T {
+    result: Deque T := Deque.new()
+    for item in items { result.push_back(item) }
+    result
   }
 
   fn with_capacity(capacity: i32) -> Deque T {
@@ -78,13 +86,15 @@ methods Deque T {
     value
   }
 
-  fn front(self: Self) -> ?T {
+  ## The front element.
+  fn first(self: Self) -> ?T {
     if self.is_empty() { return nil }
     value := self.data.read_slot(self.head)
     value
   }
 
-  fn back(self: Self) -> ?T {
+  ## The back element.
+  fn last(self: Self) -> ?T {
     if self.is_empty() { return nil }
     cap := self.capacity()
     idx := wrap_index(self.tail - 1, cap)
@@ -144,8 +154,8 @@ impl Clone for Deque T {
   }
 }
 
-impl Enumerable A for Deque {
-  fn each(self: Self, visit: A -> void) -> void {
+impl Iterable T for Deque T {
+  fn each(self: Self, visit: T -> void) -> void {
     count := self.count
     capacity := self.capacity()
     i := 0
@@ -158,7 +168,7 @@ impl Enumerable A for Deque {
     }
   }
 
-  fn iterator(self: Self) -> (Iterator A) {
+  fn iterator(self: Self) -> (Iterator T) {
     start_head := self.head
     start_count := self.count
     start_capacity := self.capacity()
@@ -175,3 +185,5 @@ impl Enumerable A for Deque {
     }
   }
 }
+
+impl Enumerable A for Deque {}

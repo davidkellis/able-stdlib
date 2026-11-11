@@ -1,32 +1,68 @@
 package hash_map
 import able.kernel.{HashMap::KernelHashMap, raw_get, raw_set, raw_remove, raw_contains, raw_size, raw_clear, raw_for_each, raw_clone}
-import able.collections.map.{Map}
-import able.collections.enumerable.{Enumerable}
-import able.core.interfaces.{Clone, Default, Index, IndexMut}
-import able.core.iteration.{Iterable}
+import able.collections.map.{Map, MapEntry}
+import able.core.interfaces.{Clone, Default, Extend, Index, IndexMut, Hash, Eq}
+import able.core.iteration.{Iterable, Iterator}
 import able.core.errors.{IndexError}
 
-## Re-export kernel HashMap under the stdlib namespace.
+## Re-export kernel HashMap under the stdlib namespace. Keys need Hash + Eq.
+## Iteration order is unspecified.
 type HashMap K V = KernelHashMap K V;
 HashMap := KernelHashMap
 
 methods HashMap K V {
+  ## A map holding `entries`; later entries replace earlier ones with the
+  ## same key.
+  fn from(entries: Iterable (MapEntry K V)) -> HashMap K V {
+    result: HashMap K V := HashMap.new()
+    for entry in entries { result.raw_set(entry.key, entry.value) }
+    result
+  }
+
+  ## O(1) expected.
   fn get(self: Self, key: K) -> ?V { self.raw_get(key) }
+  ## O(1) expected.
   fn set(self: Self, key: K, value: V) -> void { self.raw_set(key, value) }
+  ## Removes the key, returning its value if it was present. O(1) expected.
   fn remove(self: Self, key: K) -> ?V { self.raw_remove(key) }
+  ## O(1) expected.
   fn contains(self: Self, key: K) -> bool { self.raw_contains(key) }
-  fn size(self: Self) -> i32 { self.raw_size() }
+  fn len(self: Self) -> i32 { self.raw_size() }
   fn is_empty(self: Self) -> bool { self.raw_size() == 0 }
   fn clear(self: Self) -> void { self.raw_clear() }
-  fn for_each(self: Self, visit: (K, V) -> void) -> void { self.raw_for_each(visit) }
-  fn clone_shallow(self: Self) -> HashMap K V { self.raw_clone() }
 
-  fn map<B>(self: Self, f: V -> B) -> HashMap K B {
-    result := HashMap.with_capacity(self.size())
-    self.for_each(fn(key: K, value: V) -> void {
-      result.set(key, f(value))
+  ## The keys, lazily.
+  fn keys(self: Self) -> (Iterator K) {
+    source := self
+    Iterator K { gen => source.raw_for_each(fn(key: K, _value: V) -> void { gen.yield(key) }) }
+  }
+
+  ## The values, lazily.
+  fn values(self: Self) -> (Iterator V) {
+    source := self
+    Iterator V { gen => source.raw_for_each(fn(_key: K, value: V) -> void { gen.yield(value) }) }
+  }
+
+  ## A new map with the same keys and `f` applied to each value.
+  fn map_values<B>(self: Self, f: V -> B) -> HashMap K B {
+    result: HashMap K B := HashMap.with_capacity(self.raw_size())
+    self.raw_for_each(fn(key: K, value: V) -> void { result.raw_set(key, f(value)) })
+    result
+  }
+
+  ## A new map of the entries for which `predicate` is true.
+  fn filter(self: Self, predicate: MapEntry K V -> bool) -> HashMap K V {
+    result: HashMap K V := HashMap.new()
+    self.raw_for_each(fn(key: K, value: V) -> void {
+      if predicate(MapEntry { key: key, value: value }) { result.raw_set(key, value) }
     })
     result
+  }
+}
+
+impl Iterable (MapEntry K V) for HashMap K V {
+  fn each(self: Self, visit: MapEntry K V -> void) -> void {
+    self.raw_for_each(fn(key: K, value: V) -> void { visit(MapEntry { key: key, value: value }) })
   }
 }
 
@@ -35,7 +71,7 @@ impl Map K V for HashMap K V {
   fn set(self: Self, key: K, value: V) -> void { self.raw_set(key, value) }
   fn remove(self: Self, key: K) -> ?V { self.raw_remove(key) }
   fn contains(self: Self, key: K) -> bool { self.raw_contains(key) }
-  fn size(self: Self) -> i32 { self.raw_size() }
+  fn len(self: Self) -> i32 { self.raw_size() }
 }
 
 impl Index K V for HashMap K V {
@@ -57,12 +93,13 @@ impl Default for HashMap K V {
   fn default() -> HashMap K V { HashMap.new() }
 }
 
-impl Enumerable V for HashMap K {
-  fn each(self: Self, visit: V -> void) -> void {
-    self.for_each(fn(_key: K, value: V) -> void { visit(value) })
+impl Extend (MapEntry K V) for HashMap K V {
+  fn extend(self: Self, entry: MapEntry K V) -> Self {
+    self.raw_set(entry.key, entry.value)
+    self
   }
 }
 
 impl Clone for HashMap K V {
-  fn clone(self: Self) -> HashMap K V { self.clone_shallow() }
+  fn clone(self: Self) -> HashMap K V { self.raw_clone() }
 }

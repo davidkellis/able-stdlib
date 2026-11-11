@@ -25,10 +25,10 @@ fn expect_string(value: ?String, expected: String, message: String) -> void {
 
 fn check_inserts_and_iteration() -> void {
   set: TreeSet i32 := TreeSet.new()
-  set.insert(2)
-  set.insert(1)
-  set.insert(2) ## duplicate insert should be ignored
-  set.insert(3)
+  set.add(2)
+  set.add(1)
+  set.add(2) ## duplicate insert should be ignored
+  set.add(3)
 
   assert(set.len() == 3, "len should count unique entries")
   assert(set.contains(1), "contains should find inserted values")
@@ -50,8 +50,8 @@ fn check_inserts_and_iteration() -> void {
 
 fn check_removals() -> void {
   set: TreeSet String := TreeSet.new()
-  set.insert("a")
-  set.insert("b")
+  set.add("a")
+  set.add("b")
   assert(set.remove("a"), "remove should succeed for present values")
   assert(!set.contains("a"), "removed values should not be contained")
   set.remove("b")

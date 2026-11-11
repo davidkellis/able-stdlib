@@ -1,6 +1,7 @@
 package tree_map_tests
 
-import able.collections.tree_map.{TreeMap, TreeEntry}
+import able.collections.tree_map.{TreeMap}
+import able.collections.map.{MapEntry}
 import able.kernel.{Array}
 import able.collections.array
 
@@ -44,10 +45,10 @@ fn check_remove_and_contains() -> void {
   map.set(2, "two")
   map.set(3, "three")
 
-  assert(map.remove(2), "remove should return true for present keys")
+  assert(map.remove(2) == "two", "remove should return the removed value")
   assert(map.len() == 2, "len should drop after removal")
   assert(map.get(2) == nil, "get should return nil for removed keys")
-  assert(!map.remove(9), "remove should return false for missing keys")
+  assert(map.remove(9) == nil, "remove should return nil for missing keys")
 }
 
 fn check_sorted_iteration() -> void {
@@ -56,7 +57,7 @@ fn check_sorted_iteration() -> void {
   map.set(1, "a")
   map.set(3, "c")
 
-  values := map.values()
+  values := map.values().to_array()
   expect_string(values.get(0), "a", "iteration should visit entries in key order")
   expect_string(values.get(1), "c", "iteration should be in-order traversal")
   expect_string(values.get(2), "e", "iteration should include all keys")

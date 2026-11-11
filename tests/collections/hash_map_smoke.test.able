@@ -18,11 +18,11 @@ fn expect_i32(value: ?i32, expected: i32, message: String) -> void {
 
 fn check_basic_set_and_get() -> void {
   map := HashMap.new()
-  assert(map.size() == 0, "new HashMap should start empty")
+  assert(map.len() == 0, "new HashMap should start empty")
 
   map.set(1, 10)
   map.set(2, 20)
-  assert(map.size() == 2, "size should reflect inserted entries")
+  assert(map.len() == 2, "size should reflect inserted entries")
   assert(map.contains(1), "contains should report present keys")
 
   expect_i32(map.get(1), 10, "get should retrieve the inserted value")
@@ -36,12 +36,12 @@ fn check_overwrite_and_remove() -> void {
   map := HashMap.new()
   map.set(5, 50)
   map.set(5, 75)
-  assert(map.size() == 1, "overwriting a key should not grow the map")
+  assert(map.len() == 1, "overwriting a key should not grow the map")
   expect_i32(map.get(5), 75, "latest set should replace the existing value")
 
   removed := map.remove(5)
   expect_i32(removed, 75, "remove should return the stored value")
-  assert(map.size() == 0, "remove should shrink the map")
+  assert(map.len() == 0, "remove should shrink the map")
 
   map.remove(5) match {
     case nil => {},
@@ -59,7 +59,7 @@ fn check_resize_and_lookup() -> void {
     i = i + 1
   }
 
-  assert(map.size() == 20, "map should track all inserted entries across resizes")
+  assert(map.len() == 20, "map should track all inserted entries across resizes")
   expect_i32(map.get(0), 0, "get should find the first inserted value")
   expect_i32(map.get(10), 20, "get should find middle entries after rehashing")
   expect_i32(map.get(19), 38, "get should find the last inserted value")
@@ -76,7 +76,7 @@ fn check_index_operator_and_clear() -> void {
   }
 
   map.clear()
-  assert(map.size() == 0, "clear should reset the map")
+  assert(map.len() == 0, "clear should reset the map")
   assert(map.is_empty(), "is_empty should reflect cleared state")
 }
 
@@ -87,13 +87,15 @@ fn check_for_each() -> void {
 
   key_sum := 0
   value_sum := 0
-  map.for_each(fn(key: i32, value: i32) -> void {
-    key_sum = key_sum + key
-    value_sum = value_sum + value
-  })
+  for entry in map {
+    key_sum = key_sum + entry.key
+    value_sum = value_sum + entry.value
+  }
 
-  assert(key_sum == 7, "for_each should visit every key")
-  assert(value_sum == 25, "for_each should visit every value")
+  assert(key_sum == 7, "iteration should visit every key")
+  assert(value_sum == 25, "iteration should visit every value")
+  assert(map.keys().fold(0) { acc, key => acc + key } == 7, "keys should yield every key")
+  assert(map.values().fold(0) { acc, value => acc + value } == 25, "values should yield every value")
 }
 
 fn check_map_values() -> void {
@@ -101,11 +103,15 @@ fn check_map_values() -> void {
   map.set(1, 10)
   map.set(2, 20)
 
-  doubled := map.map(fn(value: i32) -> i32 { value * 2 })
-  expect_i32(doubled.get(1), 20, "map should transform values")
-  expect_i32(doubled.get(2), 40, "map should preserve keys")
-  assert(doubled.size() == 2, "map should keep entry count")
-  expect_i32(map.get(1), 10, "map should not mutate the source")
+  doubled := map.map_values(fn(value: i32) -> i32 { value * 2 })
+  expect_i32(doubled.get(1), 20, "map_values should transform values")
+  expect_i32(doubled.get(2), 40, "map_values should preserve keys")
+  assert(doubled.len() == 2, "map_values should keep entry count")
+  expect_i32(map.get(1), 10, "map_values should not mutate the source")
+
+  big := map.filter { entry => entry.value > 15 }
+  assert(big.len() == 1, "filter should keep matching entries")
+  expect_i32(big.get(2), 20, "filter should keep the matching entry")
 }
 
 fn main() -> void {

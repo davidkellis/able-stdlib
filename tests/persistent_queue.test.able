@@ -7,7 +7,7 @@ import able.collections.persistent_queue.{PersistentQueue}
 
 describe("PersistentQueue") { suite =>
   suite.it("enqueues and peeks") { _ctx =>
-    queue: PersistentQueue i32 := PersistentQueue.empty()
+    queue: PersistentQueue i32 := PersistentQueue.new()
     queue = queue.enqueue(1)
     queue = queue.enqueue(2)
     queue = queue.enqueue(3)
@@ -17,17 +17,18 @@ describe("PersistentQueue") { suite =>
   }
 
   suite.it("dequeues without mutating previous versions") { _ctx =>
-    queue: PersistentQueue String := PersistentQueue.empty()
+    queue: PersistentQueue String := PersistentQueue.new()
     queue = queue.enqueue("a").enqueue("b").enqueue("c")
-    next := queue.dequeue()
+    next := queue.dequeue() or { raise "dequeue should return the front element" }
 
-    expect(next.len()).to(eq(2))
-    expect(next.peek()).to(eq("b"))
+    expect(next.value).to(eq("a"))
+    expect(next.rest.len()).to(eq(2))
+    expect(next.rest.peek()).to(eq("b"))
     expect(queue.peek()).to(eq("a"))
   }
 
   suite.it("iterates values in FIFO order") { _ctx =>
-    queue: PersistentQueue i32 := PersistentQueue.empty()
+    queue: PersistentQueue i32 := PersistentQueue.new()
     queue = queue.enqueue(10).enqueue(20).enqueue(30)
 
     acc: Array i32 := Array.new()

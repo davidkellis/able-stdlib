@@ -3,10 +3,10 @@ import able.kernel.{Array}
 import able.collections.array
 import able.collections.hash_map.*
 import able.collections.set.{Set}
-import able.collections.enumerable.{Enumerable}
 import able.core.interfaces.{Clone, Default, Extend, Hash, Eq}
-import able.core.iteration.{Iterable, Iterator, IteratorEnd}
+import able.core.iteration.{Iterable, Iterator, IteratorEnd, Enumerable}
 
+## A mutable set of Hash + Eq values. Iteration order is unspecified.
 struct HashSet T where T: Hash + Eq {
   map: HashMap T bool
 }
@@ -17,13 +17,13 @@ struct HashSetIterator T {
 }
 
 fn collect_keys<T>(source: HashMap T bool) -> HashSetIterator T where T: Hash + Eq {
-  keys: Array T := Array.with_capacity(source.size())
-  source.for_each({ key, _value => keys.push(key) })
+  keys: Array T := Array.with_capacity(source.len())
+  source.raw_for_each({ key, _value => keys.push(key) })
   HashSetIterator { keys: keys, index: 0 }
 }
 
 fn visit_keys<T>(source: HashMap T bool, visit: T -> void) -> void where T: Hash + Eq {
-  source.for_each({ key, _value => visit(key) })
+  source.raw_for_each({ key, _value => visit(key) })
 }
 
 methods HashSet T where T: Hash + Eq {
@@ -35,26 +35,38 @@ methods HashSet T where T: Hash + Eq {
     HashSet { map: HashMap.with_capacity(capacity) }
   }
 
+  ## A set of the distinct `items`.
+  fn from(items: Iterable T) -> HashSet T {
+    result: HashSet T := HashSet.new()
+    for item in items { result.add(item) }
+    result
+  }
+
+  ## Adds the value; true when it was not already present. O(1) expected.
   fn add(self: Self, value: T) -> bool {
     existed := self.map.contains(value)
     self.map.set(value, true)
     !existed
   }
 
+  ## Removes the value; true when it was present. O(1) expected.
   fn remove(self: Self, value: T) -> bool { self.map.remove(value) != nil }
 
+  ## O(1) expected.
   fn contains(self: Self, value: T) -> bool { self.map.contains(value) }
-  fn size(self: Self) -> i32 { self.map.size() }
+  fn len(self: Self) -> i32 { self.map.len() }
   fn clear(self: Self) -> void { self.map.clear() }
-  fn is_empty(self: Self) -> bool { self.map.size() == 0 }
+  fn is_empty(self: Self) -> bool { self.map.len() == 0 }
 
+  ## Values in either set.
   fn union(self: Self, other: HashSet T) -> HashSet T {
     result := self.clone()
     visit_keys(other.map, fn(value: T) -> void { result.add(value) })
     result
   }
 
-  fn intersect(self: Self, other: HashSet T) -> HashSet T {
+  ## Values in both sets.
+  fn intersection(self: Self, other: HashSet T) -> HashSet T {
     result := HashSet.new()
     visit_keys(self.map, fn(value: T) -> void {
       if other.contains(value) { result.add(value) }
@@ -62,12 +74,14 @@ methods HashSet T where T: Hash + Eq {
     result
   }
 
+  ## Values in this set but not in `other`.
   fn difference(self: Self, other: HashSet T) -> HashSet T {
     result := self.clone()
     visit_keys(other.map, fn(value: T) -> void { result.remove(value) })
     result
   }
 
+  ## Values in exactly one of the sets.
   fn symmetric_difference(self: Self, other: HashSet T) -> HashSet T {
     result := HashSet.new()
     visit_keys(self.map, fn(value: T) -> void {
@@ -95,8 +109,9 @@ methods HashSet T where T: Hash + Eq {
     result
   }
 
+  ## True when every value is also in `other`.
   fn is_subset(self: Self, other: HashSet T) -> bool {
-    if self.size() > other.size() { return false }
+    if self.len() > other.len() { return false }
     ok := true
     visit_keys(self.map, fn(value: T) -> void {
       if !other.contains(value) { ok = false }
@@ -104,10 +119,12 @@ methods HashSet T where T: Hash + Eq {
     ok
   }
 
+  ## True when every value of `other` is also in this set.
   fn is_superset(self: Self, other: HashSet T) -> bool {
     other.is_subset(self)
   }
 
+  ## True when the sets share no value.
   fn is_disjoint(self: Self, other: HashSet T) -> bool {
     ok := true
     visit_keys(self.map, fn(value: T) -> void {
@@ -142,20 +159,22 @@ impl Set T for HashSet T where T: Hash + Eq {
   fn remove(self: Self, value: T) -> bool { self.map.remove(value) != nil }
 
   fn contains(self: Self, value: T) -> bool { self.map.contains(value) }
-  fn size(self: Self) -> i32 { self.map.size() }
+  fn len(self: Self) -> i32 { self.map.len() }
   fn clear(self: Self) -> void { self.map.clear() }
-  fn is_empty(self: Self) -> bool { self.map.size() == 0 }
+  fn is_empty(self: Self) -> bool { self.map.len() == 0 }
 }
 
-impl Enumerable A for HashSet where A: Hash + Eq {
-  fn iterator(self: Self) -> (Iterator A) {
+impl Iterable T for HashSet T where T: Hash + Eq {
+  fn iterator(self: Self) -> (Iterator T) {
     collect_keys(self.map)
   }
 
-  fn each(self: Self, visit: A -> void) -> void {
+  fn each(self: Self, visit: T -> void) -> void {
     visit_keys(self.map, visit)
   }
 }
+
+impl Enumerable A for HashSet where A: Hash + Eq {}
 
 impl Iterator T for HashSetIterator T {
   fn next(self: Self) -> T | IteratorEnd {

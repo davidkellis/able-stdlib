@@ -1,10 +1,11 @@
 package lazy_seq
 import able.kernel.{Array}
 import able.collections.array
-import able.collections.enumerable.{Enumerable}
 import able.core.interfaces.{Default, Extend}
-import able.core.iteration.{Iterator, IteratorEnd, Iterable}
+import able.core.iteration.{Iterator, IteratorEnd, Iterable, Enumerable}
 
+## A sequence that pulls from its source on demand and caches what it has
+## pulled, so it can be traversed more than once.
 struct LazySeq T {
   source: ?(Iterator T),
   cache: Array T,
@@ -16,16 +17,13 @@ fn lazy_seq_from_array<T>(values: Array T) -> LazySeq T {
 }
 
 methods LazySeq T {
-  fn from_iterator(iterator: Iterator T) -> LazySeq T {
+  ## A sequence over `items`, pulled on demand.
+  fn from(items: Iterable T) -> LazySeq T {
     LazySeq T {
-      source: iterator,
+      source: items.iterator(),
       cache: Array.new(),
       exhausted: false
     }
-  }
-
-  fn from_iterable(iterable: Iterable T) -> LazySeq T {
-    LazySeq.from_iterator(iterable.iterator())
   }
 
   fn len(self: Self) -> i32 {
@@ -43,7 +41,7 @@ methods LazySeq T {
     self.cache.get(index)
   }
 
-  fn head(self: Self) -> ?T {
+  fn first(self: Self) -> ?T {
     self.get(0)
   }
 
@@ -99,7 +97,7 @@ methods LazySeq T {
     result
   }
 
-  fn for_each(self: Self, visit: T -> void) -> void {
+  fn each(self: Self, visit: T -> void) -> void {
     idx := 0
     loop {
       self.cache.get(idx) match {
@@ -119,10 +117,6 @@ methods LazySeq T {
       }
       idx = idx + 1
     }
-  }
-
-  fn each(self: Self, visit: T -> void) -> void {
-    self.for_each(visit)
   }
 
   fn ensure_all(self: Self) -> void {
@@ -193,14 +187,16 @@ impl Extend T for LazySeq T {
   }
 }
 
-impl Enumerable A for LazySeq {
-  fn each(self: Self, visit: A -> void) -> void {
+impl Iterable T for LazySeq T {
+  fn each(self: Self, visit: T -> void) -> void {
     mut_copy := self
-    mut_copy.for_each(visit)
+    mut_copy.each(visit)
   }
 
-  fn iterator(self: Self) -> (Iterator A) {
+  fn iterator(self: Self) -> (Iterator T) {
     mut_copy := self
-    Iterator { gen => mut_copy.for_each(gen.yield) }
+    Iterator { gen => mut_copy.each(gen.yield) }
   }
 }
+
+impl Enumerable A for LazySeq {}

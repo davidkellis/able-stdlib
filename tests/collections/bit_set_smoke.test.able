@@ -18,16 +18,16 @@ fn expect_i32(value: ?i32, expected: i32, message: String) -> void {
 
 fn check_set_and_reset() -> void {
   bits := BitSet.new()
-  bits.set(0)
-  bits.set(5)
-  bits.set(70)
+  bits.add(0)
+  bits.add(5)
+  bits.add(70)
 
   assert(bits.contains(0), "bit 0 should be set")
   assert(bits.contains(5), "bit 5 should be set")
   assert(bits.contains(70), "bit 70 should be set")
   assert(!bits.contains(2), "bit 2 should be clear")
 
-  bits.reset(5)
+  bits.remove(5)
   assert(!bits.contains(5), "reset should clear a bit")
 
   bits.flip(5)
@@ -38,9 +38,9 @@ fn check_set_and_reset() -> void {
 
 fn check_iteration_order() -> void {
   bits := BitSet.new()
-  bits.set(3)
-  bits.set(1)
-  bits.set(65)
+  bits.add(3)
+  bits.add(1)
+  bits.add(65)
 
   values: Array i32 := Array.new();
   for bit in bits {
@@ -55,8 +55,8 @@ fn check_iteration_order() -> void {
 
 fn check_clear() -> void {
   bits := BitSet.new()
-  bits.set(1)
-  bits.set(10)
+  bits.add(1)
+  bits.add(10)
   bits.clear()
   assert(!bits.contains(1) && !bits.contains(10), "clear should remove every set bit")
 }

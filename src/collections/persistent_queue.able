@@ -1,14 +1,15 @@
 package persistent_queue
 
 import able.collections.list.{List}
-import able.collections.enumerable.{Enumerable}
-import able.core.iteration.{Iterable}
+import able.core.iteration.{Iterable, Enumerable, Popped}
 import able.core.interfaces.{Default, Extend}
 
+## A persistent first-in, first-out queue (two lists). Operations are
+## amortized O(1).
 struct PersistentQueue T {
   front: List T,
   back: List T,
-  size: i32
+  count: i32
 }
 
 fn queue_normalize<T>(queue: PersistentQueue T) -> PersistentQueue T {
@@ -19,62 +20,58 @@ fn queue_normalize<T>(queue: PersistentQueue T) -> PersistentQueue T {
   back := (queue).back
   PersistentQueue {
     front: (back).reverse(),
-    back: List.empty(),
-    size: queue.size
+    back: List.new(),
+    count: queue.count
   }
 }
 
 methods PersistentQueue T {
-  fn empty() -> PersistentQueue T {
-    PersistentQueue { front: List.empty(), back: List.empty(), size: 0_i32 }
+  fn new() -> PersistentQueue T {
+    PersistentQueue { front: List.new(), back: List.new(), count: 0 }
   }
 
-  fn len(self: Self) -> i32 { self.size }
+  ## A queue of `items`; the first item is dequeued first.
+  fn from(items: Iterable T) -> PersistentQueue T {
+    result: PersistentQueue T := PersistentQueue.new()
+    for item in items { result = result.enqueue(item) }
+    result
+  }
 
-  fn is_empty(self: Self) -> bool { self.size == 0 }
+  fn len(self: Self) -> i32 { self.count }
+
+  fn is_empty(self: Self) -> bool { self.count == 0 }
 
   fn enqueue(self: Self, value: T) -> PersistentQueue T {
     PersistentQueue {
       front: self.front,
       back: self.back.prepend(value),
-      size: self.size + 1_i32
+      count: self.count + 1
     }
   }
 
   fn peek(self: Self) -> ?T {
     normalized := queue_normalize(self)
     front := (normalized).front
-    (front).head()
+    (front).first()
   }
 
-  fn dequeue(self: Self) -> PersistentQueue T {
-    if self.size == 0 { return self }
+  ## The front element and the queue without it.
+  fn dequeue(self: Self) -> ?Popped T (PersistentQueue T) {
+    if self.count == 0 { return nil }
     normalized := queue_normalize(self)
     front := (normalized).front
-    new_front := (front).tail()
-    PersistentQueue {
-      front: new_front,
-      back: (normalized).back,
-      size: self.size + (-1_i32)
-    }
-  }
-
-  fn for_each(self: Self, visit: T -> void) -> void {
-    normalized := queue_normalize(self)
-    front := (normalized).front
-    back := (normalized).back
-    for value in front {
-      visit(value)
-    }
-    reversed := (back).reverse()
-    for value in reversed {
-      visit(value)
+    front.first() match {
+      case nil => nil,
+      case value: T => Popped {
+        value: value,
+        rest: PersistentQueue { front: front.tail(), back: normalized.back, count: self.count - 1 }
+      }
     }
   }
 }
 
 impl Default for PersistentQueue T {
-  fn default() -> PersistentQueue T { PersistentQueue.empty() }
+  fn default() -> PersistentQueue T { PersistentQueue.new() }
 }
 
 impl Extend T for PersistentQueue T {
@@ -83,8 +80,12 @@ impl Extend T for PersistentQueue T {
   }
 }
 
-impl Enumerable A for PersistentQueue {
-  fn each(self: Self, visit: A -> void) -> void {
-    self.for_each(visit)
+impl Iterable T for PersistentQueue T {
+  fn each(self: Self, visit: T -> void) -> void {
+    normalized := queue_normalize(self)
+    for value in normalized.front { visit(value) }
+    for value in normalized.back.reverse() { visit(value) }
   }
 }
+
+impl Enumerable A for PersistentQueue {}

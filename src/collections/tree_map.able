@@ -1,205 +1,149 @@
 package tree_map
 import able.kernel.{Array}
 import able.collections.array
-import able.core.interfaces.{Ord, Clone, Less, Equal}
+import able.collections.map.{Map, MapEntry}
+import able.core.interfaces.{Ord, Clone, Default, Extend, Less, Equal}
+import able.core.iteration.{Iterable, Iterator}
 
-struct TreeEntry K V {
-  key: K,
-  value: V
-}
-
+## A mutable map ordered by key. Iteration visits entries in ascending key
+## order. Backed by a sorted array: lookups are O(log n), updates O(n).
 struct TreeMap K V {
-  entries: Array (TreeEntry K V)
+  entries: Array (MapEntry K V)
 }
 
 methods TreeMap K V where K: Ord + Clone, V: Clone {
   fn new() -> TreeMap K V {
-    entries: Array (TreeEntry K V) := Array.new();
+    entries: Array (MapEntry K V) := Array.new()
     TreeMap { entries: entries }
+  }
+
+  ## A map holding `entries`; later entries replace earlier ones with the
+  ## same key.
+  fn from(entries: Iterable (MapEntry K V)) -> TreeMap K V {
+    result: TreeMap K V := TreeMap.new()
+    for entry in entries { result.set(entry.key, entry.value) }
+    result
   }
 
   fn len(self: Self) -> i32 { self.entries.len() }
 
-  fn is_empty(self: Self) -> bool { self.len() == 0 }
+  fn is_empty(self: Self) -> bool { self.entries.len() == 0 }
 
-  fn find_index(self: Self, key: K) -> ?i32 {
-    idx := 0
-    total := self.entries.len()
-    while idx < total {
-      self.entries.get(idx) match {
-        case nil => {},
-        case entry => {
-          cmp := key.cmp(entry.key)
-          if cmp == Equal { return idx }
-          if cmp == Less { return nil }
-        }
-      }
-      idx = idx + 1
-    }
-    nil
-  }
+  ## O(log n).
+  fn get(self: Self, key: K) -> ?V { tree_map_get(self, key) }
 
-  fn insertion_index(self: Self, key: K) -> i32 {
-    idx := 0
-    total := self.entries.len()
-    while idx < total {
-      self.entries.get(idx) match {
-        case nil => {},
-        case entry => {
-          cmp := key.cmp(entry.key)
-          if cmp == Less { return idx }
-          if cmp == Equal { return idx }
-        }
-      }
-      idx = idx + 1
-    }
-    idx
-  }
+  ## O(log n).
+  fn contains(self: Self, key: K) -> bool { tree_map_find(self, key) != nil }
 
-  fn get(self: Self, key: K) -> ?V {
-    self.find_index(key) match {
-      case nil => nil,
-      case idx => {
-        self.entries.get(idx) match {
-          case nil => nil,
-          case entry => entry.value
-        }
-      }
-    }
-  }
+  ## O(n) when the key is new, O(log n) otherwise.
+  fn set(self: Self, key: K, value: V) -> void { tree_map_set(self, key, value) }
 
-  fn contains(self: Self, key: K) -> bool { self.get(key) != nil }
+  ## Removes the key, returning its value if it was present. O(n).
+  fn remove(self: Self, key: K) -> ?V { tree_map_remove(self, key) }
 
-  fn set(self: Self, key: K, value: V) -> void {
-    self.find_index(key) match {
-      case nil => {
-        insert_at := self.insertion_index(key)
-        new_entries := Array.new();
-        idx := 0
-        total := self.entries.len()
-        inserted := false
-        while idx < total {
-          if !inserted && idx == insert_at {
-            new_entries.push(TreeEntry { key: key, value: value })
-            inserted = true
-          }
-          self.entries.get(idx) match {
-            case nil => {},
-            case entry => new_entries.push(entry)
-          }
-          idx = idx + 1
-        }
-        if !inserted {
-          new_entries.push(TreeEntry { key: key, value: value })
-        }
-        self.entries = new_entries
-      },
-      case idx => {
-        self.entries.write_slot(idx, TreeEntry { key: key, value: value })
-      }
-    }
-  }
+  ## The entry with the smallest key.
+  fn first(self: Self) -> ?MapEntry K V { self.entries.first() }
 
-  fn remove(self: Self, key: K) -> bool {
-    self.find_index(key) match {
-      case nil => false,
-      case idx => {
-        new_entries := Array.new();
-        total := self.entries.len()
-        current := 0
-        while current < total {
-          if current != idx {
-            self.entries.get(current) match {
-              case nil => {},
-              case entry => new_entries.push(entry)
-            }
-          }
-          current = current + 1
-        }
-        self.entries = new_entries
-        true
-      }
-    }
-  }
+  ## The entry with the largest key.
+  fn last(self: Self) -> ?MapEntry K V { self.entries.last() }
 
-  fn first(self: Self) -> ?TreeEntry K V {
-    if self.is_empty() { return nil }
-    self.entries.get(0)
-  }
+  ## The keys in ascending order, lazily.
+  fn keys(self: Self) -> (Iterator K) { self.entries.lazy().map { entry => entry.key } }
 
-  fn last(self: Self) -> ?TreeEntry K V {
-    len := self.len()
-    if len == 0 { return nil }
-    self.entries.get(len - 1)
-  }
-
-  fn each(self: Self, visit: TreeEntry K V -> void) -> void {
-    idx := 0
-    total := self.len()
-    while idx < total {
-      self.entries.get(idx) match {
-        case nil => {},
-        case entry => visit(entry)
-      }
-      idx = idx + 1
-    }
-  }
-
-  fn to_array(self: Self) -> Array (TreeEntry K V) {
-    result: Array (TreeEntry K V) := Array.new();
-    idx := 0
-    total := self.len()
-    while idx < total {
-      self.entries.get(idx) match {
-        case nil => {},
-        case entry => result.push(entry)
-      }
-      idx = idx + 1
-    }
-    result
-  }
-
-  fn keys(self: Self) -> Array K {
-    result: Array K := Array.new();
-    idx := 0
-    total := self.len()
-    while idx < total {
-      self.entries.get(idx) match {
-        case nil => {},
-        case entry => result.push(entry.key)
-      }
-      idx = idx + 1
-    }
-    result
-  }
-
-  fn values(self: Self) -> Array V {
-    result: Array V := Array.new();
-    idx := 0
-    total := self.len()
-    while idx < total {
-      self.entries.get(idx) match {
-        case nil => {},
-        case entry => result.push(entry.value)
-      }
-      idx = idx + 1
-    }
-    result
-  }
-
-  fn each_key(self: Self, visit: K -> void) -> void {
-    idx := 0
-    total := self.len()
-    while idx < total {
-      self.entries.get(idx) match {
-        case nil => {},
-        case entry => visit(entry.key)
-      }
-      idx = idx + 1
-    }
-  }
+  ## The values in ascending key order, lazily.
+  fn values(self: Self) -> (Iterator V) { self.entries.lazy().map { entry => entry.value } }
 
   fn clear(self: Self) -> void {
     self.entries = Array.new()
+  }
+}
+
+impl Iterable (MapEntry K V) for TreeMap K V where K: Ord + Clone, V: Clone {
+  fn each(self: Self, visit: MapEntry K V -> void) -> void {
+    for entry in self.entries { visit(entry) }
+  }
+}
+
+impl Map K V for TreeMap K V where K: Ord + Clone, V: Clone {
+  fn get(self: Self, key: K) -> ?V { tree_map_get(self, key) }
+  fn set(self: Self, key: K, value: V) -> void { tree_map_set(self, key, value) }
+  fn remove(self: Self, key: K) -> ?V { tree_map_remove(self, key) }
+  fn contains(self: Self, key: K) -> bool { tree_map_find(self, key) != nil }
+  fn len(self: Self) -> i32 { self.entries.len() }
+}
+
+impl Default for TreeMap K V where K: Ord + Clone, V: Clone {
+  fn default() -> TreeMap K V { TreeMap.new() }
+}
+
+impl Extend (MapEntry K V) for TreeMap K V where K: Ord + Clone, V: Clone {
+  fn extend(self: Self, entry: MapEntry K V) -> Self {
+    self.set(entry.key, entry.value)
+    self
+  }
+}
+
+impl Clone for TreeMap K V where K: Ord + Clone, V: Clone {
+  fn clone(self: Self) -> TreeMap K V { TreeMap { entries: self.entries.clone() } }
+}
+
+## The index of `key` in the sorted entries, or where it would be inserted.
+private fn tree_map_search<K, V>(map: TreeMap K V, key: K) -> i32 where K: Ord {
+  low := 0
+  high := map.entries.len()
+  while low < high {
+    mid := (low + high) // 2
+    if map.entries.read_slot(mid).key.cmp(key) == Less {
+      low = mid + 1
+    } else {
+      high = mid
+    }
+  }
+  low
+}
+
+private fn tree_map_find<K, V>(map: TreeMap K V, key: K) -> ?i32 where K: Ord {
+  idx := tree_map_search(map, key)
+  if idx < map.entries.len() && map.entries.read_slot(idx).key.cmp(key) == Equal { idx } else { nil }
+}
+
+private fn tree_map_get<K, V>(map: TreeMap K V, key: K) -> ?V where K: Ord {
+  tree_map_find(map, key) match {
+    case nil => nil,
+    case idx: i32 => map.entries.read_slot(idx).value
+  }
+}
+
+private fn tree_map_set<K, V>(map: TreeMap K V, key: K, value: V) -> void where K: Ord {
+  idx := tree_map_search(map, key)
+  total := map.entries.len()
+  entry := MapEntry { key: key, value: value }
+  if idx < total && map.entries.read_slot(idx).key.cmp(key) == Equal {
+    map.entries.write_slot(idx, entry)
+    return
+  }
+  map.entries.push(entry)
+  current := total
+  while current > idx {
+    map.entries.write_slot(current, map.entries.read_slot(current - 1))
+    current = current - 1
+  }
+  map.entries.write_slot(idx, entry)
+}
+
+private fn tree_map_remove<K, V>(map: TreeMap K V, key: K) -> ?V where K: Ord {
+  tree_map_find(map, key) match {
+    case nil => nil,
+    case idx: i32 => {
+      removed := map.entries.read_slot(idx).value
+      total := map.entries.len()
+      current := idx
+      while current + 1 < total {
+        map.entries.write_slot(current, map.entries.read_slot(current + 1))
+        current = current + 1
+      }
+      map.entries.pop()
+      removed
+    }
   }
 }

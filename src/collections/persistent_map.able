@@ -3,8 +3,7 @@ package persistent_map
 import able.kernel.{Array, KernelHasher}
 import able.collections.array
 import able.collections.map.{MapEntry}
-import able.collections.enumerable.{Enumerable}
-import able.core.iteration.{Iterable}
+import able.core.iteration.{Iterable, Iterator, Enumerable}
 import able.core.interfaces.{Hash, Eq, Clone, Default, Extend}
 import able.core.options
 
@@ -419,18 +418,30 @@ fn hamt_each<K, V>(slot: HamtSlot K V, visit: MapEntry K V -> void) -> void wher
   }
 }
 
+## A persistent hash map (hash array mapped trie). `get`, `set` and `remove`
+## are O(log32 n), effectively constant; updates share structure. Iterates
+## its entries in unspecified order.
 struct PersistentMap K V where K: Hash + Eq + Clone, V: Clone {
   root: HamtSlot K V,
   count: i32
 }
 
+## Builds a PersistentMap from many entries without the intermediate maps.
 struct PersistentMapBuilder K V where K: Hash + Eq + Clone, V: Clone {
   entries: Array (MapEntry K V)
 }
 
 methods PersistentMap K V where K: Hash + Eq + Clone, V: Clone {
-  fn empty() -> PersistentMap K V {
-    PersistentMap { root: HamtSlotEmpty {}, count: 0_i32 }
+  fn new() -> PersistentMap K V {
+    PersistentMap { root: HamtSlotEmpty {}, count: 0 }
+  }
+
+  ## A map holding `entries`; later entries replace earlier ones with the
+  ## same key.
+  fn from(entries: Iterable (MapEntry K V)) -> PersistentMap K V {
+    result: PersistentMap K V := PersistentMap.new()
+    for entry in entries { result = result.set(entry.key, entry.value) }
+    result
   }
 
   fn len(self: Self) -> i32 { self.count }
@@ -447,29 +458,47 @@ methods PersistentMap K V where K: Hash + Eq + Clone, V: Clone {
     hamt_contains(self.root, hash, key, 0)
   }
 
+  ## A new map with `key` set to `value`.
   fn set(self: Self, key: K, value: V) -> PersistentMap K V {
     hash := hash_key(key)
     result := assoc_slot(self.root, hash, key, value, 0)
-    new_count := if result.added { self.count + 1_i32 } else { self.count }
+    new_count := if result.added { self.count + 1 } else { self.count }
     PersistentMap { root: result.slot, count: new_count }
   }
 
+  ## A new map without `key`.
   fn remove(self: Self, key: K) -> PersistentMap K V {
     hash := hash_key(key)
     result := dissoc_slot(self.root, hash, key, 0)
-    new_count := if result.removed { self.count + (-1_i32) } else { self.count }
+    new_count := if result.removed { self.count - 1 } else { self.count }
     PersistentMap { root: result.slot, count: new_count }
   }
 
-  fn for_each(self: Self, visit: MapEntry K V -> void) -> void {
-    hamt_each(self.root, visit)
+  ## The keys, lazily.
+  fn keys(self: Self) -> (Iterator K) {
+    root := self.root
+    Iterator K { gen => hamt_each(root, fn(entry: MapEntry K V) -> void { gen.yield(entry.key) }) }
+  }
+
+  ## The values, lazily.
+  fn values(self: Self) -> (Iterator V) {
+    root := self.root
+    Iterator V { gen => hamt_each(root, fn(entry: MapEntry K V) -> void { gen.yield(entry.value) }) }
   }
 }
 
 impl Iterable (MapEntry K V) for PersistentMap K V where K: Hash + Eq + Clone, V: Clone {
   fn each(self: Self, visit: MapEntry K V -> void) -> void {
-    self.for_each(visit)
+    hamt_each(self.root, visit)
   }
+}
+
+impl Default for PersistentMap K V where K: Hash + Eq + Clone, V: Clone {
+  fn default() -> PersistentMap K V { PersistentMap.new() }
+}
+
+impl Extend (MapEntry K V) for PersistentMap K V where K: Hash + Eq + Clone, V: Clone {
+  fn extend(self: Self, entry: MapEntry K V) -> Self { self.set(entry.key, entry.value) }
 }
 
 methods PersistentMapBuilder K V where K: Hash + Eq + Clone, V: Clone {
@@ -477,39 +506,41 @@ methods PersistentMapBuilder K V where K: Hash + Eq + Clone, V: Clone {
     PersistentMapBuilder { entries: Array.new() }
   }
 
-  fn insert(self: Self, key: K, value: V) -> void {
+  fn set(self: Self, key: K, value: V) -> void {
     self.entries.push(MapEntry { key: key, value: value })
   }
 
-  fn extend(self: Self, entries: Iterable (MapEntry K V)) -> void {
-    entries.each(fn(entry: MapEntry K V) -> void { self.entries.push(entry) })
+  fn set_all(self: Self, entries: Iterable (MapEntry K V)) -> void {
+    for entry in entries { self.entries.push(entry) }
   }
 
   fn finish(self: Self) -> PersistentMap K V {
-    map := PersistentMap.empty<K, V>()
-    idx := 0
-    loop {
-      self.entries.get(idx) match {
-        case nil => { break },
-        case entry: MapEntry K V => map = map.set(entry.key, entry.value),
-      }
-      idx = idx + 1
-    }
+    map := PersistentMap.new<K, V>()
+    for entry in self.entries { map = map.set(entry.key, entry.value) }
     map
   }
 }
 
+## A persistent hash set. Iterates in unspecified order.
 struct PersistentSet T where T: Hash + Eq + Clone {
   map: PersistentMap T nil
 }
 
+## Builds a PersistentSet from many values without the intermediate sets.
 struct PersistentSetBuilder T where T: Hash + Eq + Clone {
   builder: PersistentMapBuilder T nil
 }
 
 methods PersistentSet T where T: Hash + Eq + Clone {
-  fn empty() -> PersistentSet T {
-    PersistentSet { map: PersistentMap.empty() }
+  fn new() -> PersistentSet T {
+    PersistentSet { map: PersistentMap.new() }
+  }
+
+  ## A set of the distinct `items`.
+  fn from(items: Iterable T) -> PersistentSet T {
+    result: PersistentSet T := PersistentSet.new()
+    for item in items { result = result.add(item) }
+    result
   }
 
   fn len(self: Self) -> i32 { self.map.len() }
@@ -520,64 +551,82 @@ methods PersistentSet T where T: Hash + Eq + Clone {
     self.map.contains(value)
   }
 
-  fn insert(self: Self, value: T) -> PersistentSet T {
+  ## A new set that also holds `value`.
+  fn add(self: Self, value: T) -> PersistentSet T {
     PersistentSet { map: self.map.set(value, nil) }
   }
 
+  ## A new set without `value`.
   fn remove(self: Self, value: T) -> PersistentSet T {
     PersistentSet { map: self.map.remove(value) }
   }
 
+  ## Values in either set.
   fn union(self: Self, other: PersistentSet T) -> PersistentSet T {
     result := self
-    other.map.each(fn(entry: MapEntry T nil) -> void {
-      result = result.insert(entry.key)
-    })
+    for value in other { result = result.add(value) }
     result
   }
 
-  fn intersect(self: Self, other: PersistentSet T) -> PersistentSet T {
-    result := PersistentSet.empty()
-    self.map.each(fn(entry: MapEntry T nil) -> void {
-      if other.contains(entry.key) {
-        result = result.insert(entry.key)
-      }
-    })
+  ## Values in both sets.
+  fn intersection(self: Self, other: PersistentSet T) -> PersistentSet T {
+    result: PersistentSet T := PersistentSet.new()
+    for value in self { if other.contains(value) { result = result.add(value) } }
     result
   }
 
-  fn for_each(self: Self, visit: T -> void) -> void {
-    self.map.for_each(fn(entry: MapEntry T nil) -> void { visit(entry.key) })
+  ## Values in this set but not in `other`.
+  fn difference(self: Self, other: PersistentSet T) -> PersistentSet T {
+    result := self
+    for value in other { result = result.remove(value) }
+    result
   }
+
+  ## Values in exactly one of the sets.
+  fn symmetric_difference(self: Self, other: PersistentSet T) -> PersistentSet T {
+    result := self.difference(other)
+    for value in other { if !self.contains(value) { result = result.add(value) } }
+    result
+  }
+
+  ## True when every value is also in `other`.
+  fn is_subset(self: Self, other: PersistentSet T) -> bool {
+    self.all { value => other.contains(value) }
+  }
+
+  ## True when every value of `other` is also in this set.
+  fn is_superset(self: Self, other: PersistentSet T) -> bool { other.is_subset(self) }
 }
 
 impl Default for PersistentSet T where T: Hash + Eq + Clone {
-  fn default() -> PersistentSet T { PersistentSet.empty() }
+  fn default() -> PersistentSet T { PersistentSet.new() }
 }
 
 impl Extend T for PersistentSet T where T: Hash + Eq + Clone {
   fn extend(self: Self, value: T) -> Self {
-    self.insert(value)
+    self.add(value)
   }
 }
 
-impl Enumerable A for PersistentSet where A: Hash + Eq + Clone {
-  fn each(self: Self, visit: A -> void) -> void {
-    self.for_each(visit)
+impl Iterable T for PersistentSet T where T: Hash + Eq + Clone {
+  fn each(self: Self, visit: T -> void) -> void {
+    hamt_each(self.map.root, fn(entry: MapEntry T nil) -> void { visit(entry.key) })
   }
 }
+
+impl Enumerable A for PersistentSet where A: Hash + Eq + Clone {}
 
 methods PersistentSetBuilder T where T: Hash + Eq + Clone {
   fn new() -> PersistentSetBuilder T {
     PersistentSetBuilder { builder: PersistentMapBuilder.new() }
   }
 
-  fn insert(self: Self, value: T) -> void {
-    self.builder.insert(value, nil)
+  fn add(self: Self, value: T) -> void {
+    self.builder.set(value, nil)
   }
 
-  fn extend(self: Self, values: Iterable T) -> void {
-    values.each(fn(value: T) -> void { self.builder.insert(value, nil) })
+  fn add_all(self: Self, values: Iterable T) -> void {
+    for value in values { self.builder.set(value, nil) }
   }
 
   fn finish(self: Self) -> PersistentSet T {

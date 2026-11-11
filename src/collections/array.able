@@ -1,6 +1,6 @@
 package array
 import able.core.interfaces.{Default, Extend, Clone, Index, IndexMut}
-import able.core.iteration.{Iterable, Iterator, IteratorEnd}
+import able.core.iteration.{Iterable, Iterator, IteratorEnd, Enumerable}
 import able.core.errors.{IndexError}
 import able.kernel.{Array::KernelArray}
 
@@ -24,37 +24,34 @@ methods Array T {
     void
   }
 
-  ## Returns an independently-backed shallow copy of [start, end).
-  fn slice(self: Self, start: u64, end: u64) -> !Array T {
-    count := self.size()
-    if start > end || end > count {
-      return IndexError { index: start as i64, length: count as i64 }
+  ## An independently-backed shallow copy of [start, end). O(end - start).
+  fn slice(self: Self, start: i32, end: i32) -> !Array T {
+    count := self.len()
+    if start < 0 || start > end || end > count {
+      return IndexError { index: start, length: count }
     }
-
-    length := (end - start) as i32
-    result: Array T := Array.with_capacity(length)
+    result: Array T := Array.with_capacity(end - start)
     index := start
-    loop {
-      if index >= end { break }
-      result.push(self.read_slot(index as i32))
-      index = index + 1_u64
+    while index < end {
+      result.push(self.read_slot(index))
+      index = index + 1
     }
     result
   }
 
-  fn push_all(self: Self, values: Array T) -> void {
-    values_count := values.len()
-    i := 0
-    loop {
-      if i >= values_count { break }
-      values.get(i) match {
-        case nil => {},
-        case value: T => self.push(value)
-      }
-      i = i + 1
-    }
+  ## Appends every element of `values`, in order.
+  fn push_all(self: Self, values: Iterable T) -> void {
+    for value in values { self.push(value) }
   }
 
+  ## A new array of `items`, in order.
+  fn from(items: Iterable T) -> Array T {
+    result: Array T := Array.new()
+    for item in items { result.push(item) }
+    result
+  }
+
+  ## A new array of `f` applied to each element.
   fn map<U>(self: Self, f: T -> U) -> Array U {
     count := self.len()
     result: Array U := Array.with_capacity(count)
@@ -69,23 +66,15 @@ methods Array T {
     }
     result
   }
-}
 
-methods Array T where T: Clone {
+  ## A new array of the elements for which `predicate` is true.
   fn filter(self: Self, predicate: T -> bool) -> Array T {
     count := self.len()
-    result: Array T := Array.with_capacity(count)
+    result: Array T := Array.new()
     i := 0
-    loop {
-      if i >= count { break }
-      self.get(i) match {
-        case nil => {},
-        case item: T => {
-          if predicate(item.clone()) {
-            result.push(item)
-          }
-        }
-      }
+    while i < count {
+      item := self.read_slot(i)
+      if predicate(item) { result.push(item) }
       i = i + 1
     }
     result
@@ -151,4 +140,7 @@ impl IndexMut i32 T for Array T {
     self.set(idx, value)!
     void
   }
+}
+
+impl Enumerable A for Array {
 }

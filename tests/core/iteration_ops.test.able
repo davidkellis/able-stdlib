@@ -1,0 +1,161 @@
+package iteration_ops_specs
+
+import able.spec.*
+import able.collections.array
+import able.collections.list.{List}
+import able.collections.vector.{Vector}
+import able.collections.hash_set.{HashSet}
+import able.collections.hash_map.{HashMap}
+import able.collections.tree_map.{TreeMap}
+import able.collections.map.{MapEntry}
+import able.collections.persistent_queue.{PersistentQueue}
+import able.core.iteration.{Iterator, Indexed, Pair}
+
+fn naturals() -> (Iterator i32) {
+  Iterator i32 { gen =>
+    n := 0
+    loop {
+      gen.yield(n)
+      n = n + 1
+    }
+  }
+}
+
+describe("lazy adapters") { suite =>
+  suite.it("map, filter and filter_map") { _ctx =>
+    xs := [1, 2, 3, 4]
+    expect(xs.lazy().map { x => x * 10 }.to_array().join(",")).to(eq("10,20,30,40"))
+    expect(xs.lazy().filter { x => x % 2 == 0 }.to_array().join(",")).to(eq("2,4"))
+    expect(xs.lazy().filter_map { x => if x > 2 { x } else { nil } }.to_array().join(",")).to(eq("3,4"))
+  }
+
+  suite.it("flat_map, take, drop, take_while and drop_while") { _ctx =>
+    xs := [1, 2, 3, 4]
+    expect(xs.lazy().flat_map { x => [x, x] }.to_array().join(",")).to(eq("1,1,2,2,3,3,4,4"))
+    expect(xs.lazy().take(2).to_array().join(",")).to(eq("1,2"))
+    expect(xs.lazy().drop(3).to_array().join(",")).to(eq("4"))
+    expect(xs.lazy().take_while { x => x < 3 }.to_array().join(",")).to(eq("1,2"))
+    expect(xs.lazy().drop_while { x => x < 3 }.to_array().join(",")).to(eq("3,4"))
+  }
+
+  suite.it("is lazy over an endless source") { _ctx =>
+    expect(naturals().map { x => x * x }.take(4).to_array().join(",")).to(eq("0,1,4,9"))
+    expect(naturals().find { x => x > 5 }).to(eq(6))
+  }
+
+  suite.it("zip, enumerate, chunks and windows") { _ctx =>
+    pairs := [1, 2, 3].lazy().zip(["a", "b"]).to_array()
+    expect(pairs.len()).to(eq(2))
+    expect(pairs[1]!!.second).to(eq("b"))
+    indexed := ["x", "y"].lazy().enumerate().to_array()
+    expect(indexed[1]!!.index).to(eq(1))
+    expect(indexed[1]!!.value).to(eq("y"))
+    expect([1, 2, 3, 4, 5].lazy().chunks(2).map { c => c.join(" ") }.join(",")).to(eq("1 2,3 4,5"))
+    expect([1, 2, 3, 4].lazy().windows(3).map { w => w.join(" ") }.join(",")).to(eq("1 2 3,2 3 4"))
+  }
+}
+
+describe("terminal operations") { suite =>
+  suite.it("fold, reduce, count, any and all") { _ctx =>
+    xs := [3, 1, 4, 1, 5]
+    expect(xs.fold(0) { acc, x => acc + x }).to(eq(14))
+    expect(xs.reduce { a, b => a * b }).to(eq(60))
+    empty: Array i32 := []
+    expect(empty.reduce { a, b => a + b }).to(eq(nil))
+    expect(xs.count { x => x == 1 }).to(eq(2))
+    expect(xs.any { x => x > 4 }).to(be_truthy())
+    expect(xs.all { x => x > 0 }).to(be_truthy())
+    expect(xs.all { x => x > 1 }).to(be_false())
+  }
+
+  suite.it("min, max, min_by and max_by") { _ctx =>
+    xs := [3, 1, 4, 1, 5]
+    expect(xs.min()).to(eq(1))
+    expect(xs.max()).to(eq(5))
+    words := ["pear", "fig", "banana"]
+    expect(words.min_by { w => w.len_bytes() }).to(eq("fig"))
+    expect(words.max_by { w => w.len_bytes() }).to(eq("banana"))
+    none: Array i32 := []
+    expect(none.max()).to(eq(nil))
+  }
+
+  suite.it("group_by, partition, join and collect") { _ctx =>
+    words := ["apple", "avocado", "banana"]
+    groups := words.group_by { w => w.len_bytes() > 5 }
+    expect(groups.get(true)!!.len()).to(eq(2))
+    split := [1, 2, 3, 4].partition { x => x % 2 == 0 }
+    expect(split.matching.join(",")).to(eq("2,4"))
+    expect(split.rest.join(",")).to(eq("1,3"))
+    expect([1, 2, 3].join(", ")).to(eq("1, 2, 3"))
+    seen: HashSet i32 := [1, 2, 2, 3].collect()
+    expect(seen.len()).to(eq(3))
+  }
+
+  suite.it("work the same on every iterable") { _ctx =>
+    list := List.from([1, 2, 3])
+    expect(list.fold(0) { acc, x => acc + x }).to(eq(6))
+    expect(list.max()).to(eq(3))
+    expect(list.to_array().join(",")).to(eq("1,2,3"))
+    set := HashSet.from([4, 4, 5])
+    expect(set.count { x => x > 3 }).to(eq(2))
+    expect((1..4).fold(0) { acc, x => acc + x }).to(eq(10)) ## `..` includes the end
+  }
+}
+
+describe("eager transforms keep the collection type") { suite =>
+  suite.it("on arrays, lists and vectors") { _ctx =>
+    expect([1, 2, 3, 4].take_while { x => x < 3 }.join(",")).to(eq("1,2"))
+    expect([1, 2, 3].filter_map { x => if x != 2 { x * 2 } else { nil } }.join(",")).to(eq("2,6"))
+    list := List.from([1, 2, 3]).drop(1)
+    expect(list.len()).to(eq(2))
+    expect(list.first()).to(eq(2))
+    vec := Vector.from([1, 2, 3]).map { x => x + 1 }
+    expect(vec.get(2)).to(eq(4))
+    expect([1, 2].enumerate()[1]!!.index).to(eq(1))
+  }
+
+  suite.it("on sets") { _ctx =>
+    set := HashSet.from([1, 2, 3])
+    doubled := set.map { x => x * 2 }
+    expect(doubled.contains(6)).to(be_truthy())
+    expect(doubled.len()).to(eq(3))
+  }
+}
+
+describe("maps iterate entries") { suite =>
+  suite.it("HashMap") { _ctx =>
+    m := HashMap.from([MapEntry { key: "a", value: 1 }, MapEntry { key: "b", value: 2 }])
+    total := 0
+    for entry in m { total = total + entry.value }
+    expect(total).to(eq(3))
+    expect(m.keys().count { k => k == "a" }).to(eq(1))
+    expect(m.map_values { v => v * 10 }.get("b")).to(eq(20))
+  }
+
+  suite.it("TreeMap in key order") { _ctx =>
+    m: TreeMap i32 String := TreeMap.new()
+    m.set(3, "c")
+    m.set(1, "a")
+    m.set(2, "b")
+    expect(m.keys().to_array().join(",")).to(eq("1,2,3"))
+    expect(m.lazy().map { e => e.value }.join("")).to(eq("abc"))
+    expect(m.remove(2)).to(eq("b"))
+    expect(m.len()).to(eq(2))
+  }
+}
+
+describe("persistent removal returns the element and the rest") { suite =>
+  suite.it("Vector.pop and PersistentQueue.dequeue") { _ctx =>
+    vec := Vector.from([1, 2, 3])
+    popped := vec.pop()!!
+    expect(popped.value).to(eq(3))
+    expect(popped.rest.len()).to(eq(2))
+    expect(vec.len()).to(eq(3))
+    queue := PersistentQueue.from(["a", "b"])
+    front := queue.dequeue()!!
+    expect(front.value).to(eq("a"))
+    expect(front.rest.len()).to(eq(1))
+    empty: Vector i32 := Vector.new()
+    expect(empty.pop() == nil).to(be_truthy())
+  }
+}

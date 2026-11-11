@@ -1,9 +1,8 @@
 package vector
 import able.kernel.{Array}
 import able.collections.array
-import able.collections.enumerable.{Enumerable}
 import able.core.interfaces.{Default, Extend}
-import able.core.iteration.{Iterable, Iterator, IteratorEnd}
+import able.core.iteration.{Iterable, Iterator, IteratorEnd, Enumerable, Popped}
 
 private fn branch_bits() -> i32 { 5 }
 private fn branch_size() -> i32 { 32 }
@@ -19,6 +18,8 @@ struct VectorNode T {
   slots: Array (VectorSlot T)
 }
 
+## A persistent vector (32-way trie with a tail). `get`, `set`, `push` and
+## `pop` are O(log32 n), effectively constant; updates share structure.
 struct Vector T {
   count: i32,
   shift: i32,
@@ -222,6 +223,13 @@ fn vector_empty<T>() -> Vector T {
 methods Vector T {
   fn new() -> Vector T { vector_empty() }
 
+  ## A vector of `items`, in order.
+  fn from(items: Iterable T) -> Vector T {
+    result: Vector T := vector_empty()
+    for item in items { result = result.push(item) }
+    result
+  }
+
   fn len(self: Self) -> i32 { self.count }
 
   fn is_empty(self: Self) -> bool { self.count == 0 }
@@ -280,7 +288,16 @@ methods Vector T {
     }
   }
 
-  fn pop(self: Self) -> Vector T {
+  ## The last element and the vector without it.
+  fn pop(self: Self) -> ?Popped T (Vector T) {
+    self.last() match {
+      case nil => nil,
+      case value: T => Popped { value: value, rest: self.without_last() }
+    }
+  }
+
+  ## The vector without its last element (itself when empty).
+  fn without_last(self: Self) -> Vector T {
     if self.count == 0 { return self }
     if self.count == 1 { return vector_empty() }
     if self.tail_len > 1 {
@@ -332,20 +349,22 @@ impl Iterator T for VectorIterator T {
   }
 }
 
-impl Enumerable A for Vector {
-  fn each(self: Self, visit: A -> void) -> void {
+impl Iterable T for Vector T {
+  fn each(self: Self, visit: T -> void) -> void {
     idx := 0
     loop {
       if idx >= self.count { break }
       self.get(idx) match {
         case nil => {},
-        case value: A => visit(value)
+        case value: T => visit(value)
       }
       idx = idx + 1
     }
   }
 
-  fn iterator(self: Self) -> (Iterator A) {
+  fn iterator(self: Self) -> (Iterator T) {
     VectorIterator { vector: self, index: 0 }
   }
 }
+
+impl Enumerable A for Vector {}

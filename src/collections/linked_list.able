@@ -1,9 +1,8 @@
 package linked_list
 import able.kernel.{Array}
 import able.collections.array
-import able.collections.enumerable.{Enumerable}
 import able.core.interfaces.{Default, Extend}
-import able.core.iteration.{Iterable, Iterator, IteratorEnd}
+import able.core.iteration.{Iterable, Iterator, IteratorEnd, Enumerable}
 
 struct ListNode T {
   value: T,
@@ -15,6 +14,8 @@ struct LinkedListIterator T {
   current: ?ListNode T
 }
 
+## A mutable doubly linked list. Pushes and pops at either end are O(1);
+## node handles allow O(1) insertion and removal in the middle.
 struct LinkedList T {
   head: ?ListNode T,
   tail: ?ListNode T,
@@ -26,13 +27,38 @@ methods LinkedList T {
     LinkedList { head: nil, tail: nil, length: 0 }
   }
 
+  ## A list of `items`, in order.
+  fn from(items: Iterable T) -> LinkedList T {
+    result: LinkedList T := LinkedList.new()
+    for item in items { result.push_back(item) }
+    result
+  }
+
   fn len(self: Self) -> i32 { self.length }
 
   fn is_empty(self: Self) -> bool { self.length == 0 }
 
-  fn head_node(self: Self) -> ?ListNode T { self.head }
+  ## The first element.
+  fn first(self: Self) -> ?T {
+    self.head match {
+      case nil => nil,
+      case node: ListNode T => node.value
+    }
+  }
 
-  fn tail_node(self: Self) -> ?ListNode T { self.tail }
+  ## The last element.
+  fn last(self: Self) -> ?T {
+    self.tail match {
+      case nil => nil,
+      case node: ListNode T => node.value
+    }
+  }
+
+  ## The first node, for insert_after and remove_node.
+  fn first_node(self: Self) -> ?ListNode T { self.head }
+
+  ## The last node.
+  fn last_node(self: Self) -> ?ListNode T { self.tail }
 
   fn push_front(self: Self, value: T) -> ListNode T {
     new_node := ListNode { value: value, prev: nil, next: self.head }
@@ -115,19 +141,6 @@ methods LinkedList T {
     self.tail = nil
     self.length = 0
   }
-
-  fn for_each(self: Self, visit: T -> void) -> void {
-    current := self.head
-    loop {
-      current match {
-        case nil => { break },
-        case node: ListNode T => {
-          visit(node.value)
-          current = node.next
-        }
-      }
-    }
-  }
 }
 
 impl Default for LinkedList T {
@@ -153,12 +166,23 @@ impl Iterator T for LinkedListIterator T {
   }
 }
 
-impl Enumerable A for LinkedList {
-  fn each(self: Self, visit: A -> void) -> void {
-    self.for_each(visit)
+impl Iterable T for LinkedList T {
+  fn each(self: Self, visit: T -> void) -> void {
+    current := self.head
+    loop {
+      current match {
+        case nil => { break },
+        case node: ListNode T => {
+          visit(node.value)
+          current = node.next
+        }
+      }
+    }
   }
 
-  fn iterator(self: Self) -> (Iterator A) {
+  fn iterator(self: Self) -> (Iterator T) {
     LinkedListIterator { current: self.head }
   }
 }
+
+impl Enumerable A for LinkedList {}

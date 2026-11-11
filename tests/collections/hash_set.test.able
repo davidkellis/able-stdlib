@@ -12,7 +12,7 @@ describe("HashSet") { suite =>
     expect(set.contains(1)).to(be_truthy())
     expect(set.remove(1)).to(be_truthy())
     expect(set.contains(1)).to(be_false())
-    expect(set.size()).to(eq(0))
+    expect(set.len()).to(eq(0))
   }
 
   suite.it("unions and intersects") { _ctx =>
@@ -24,12 +24,12 @@ describe("HashSet") { suite =>
     right.add("c")
 
     merged := left.union(right)
-    expect(merged.size()).to(eq(3))
+    expect(merged.len()).to(eq(3))
     expect(merged.contains("c")).to(be_truthy())
-    expect(left.size()).to(eq(2))
+    expect(left.len()).to(eq(2))
 
-    common := left.intersect(right)
-    expect(common.size()).to(eq(1))
+    common := left.intersection(right)
+    expect(common.len()).to(eq(1))
     expect(common.contains("b")).to(be_truthy())
     expect(common.contains("a")).to(be_false())
   }
@@ -44,12 +44,12 @@ describe("HashSet") { suite =>
     right.add(4)
 
     diff := left.difference(right)
-    expect(diff.size()).to(eq(2))
+    expect(diff.len()).to(eq(2))
     expect(diff.contains(1)).to(be_truthy())
     expect(diff.contains(3)).to(be_false())
 
     sym := left.symmetric_difference(right)
-    expect(sym.size()).to(eq(3))
+    expect(sym.len()).to(eq(3))
     expect(sym.contains(1)).to(be_truthy())
     expect(sym.contains(4)).to(be_truthy())
     expect(sym.contains(3)).to(be_false())

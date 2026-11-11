@@ -1,8 +1,11 @@
 package heap
 import able.kernel.{Array}
 import able.collections.array
-import able.core.interfaces.{Ord, Less, Greater}
+import able.core.interfaces.{Ord, Less, Greater, Default, Extend}
+import able.core.iteration.{Iterable}
 
+## A mutable binary min-heap: `pop` and `peek` give the smallest value.
+## `push` and `pop` are O(log n), `peek` O(1).
 struct Heap T {
   data: Array T
 }
@@ -10,6 +13,13 @@ struct Heap T {
 methods Heap T where T: Ord {
   fn new() -> Heap T {
     Heap { data: Array.new() }
+  }
+
+  ## A heap of `items`.
+  fn from(items: Iterable T) -> Heap T {
+    result: Heap T := Heap.new()
+    for item in items { result.push(item) }
+    result
   }
 
   fn len(self: Self) -> i32 { self.data.len() }
@@ -92,5 +102,16 @@ methods Heap T where T: Ord {
       case _: Greater => 1,
       case _ => 0
     }
+  }
+}
+
+impl Default for Heap T where T: Ord {
+  fn default() -> Heap T { Heap.new() }
+}
+
+impl Extend T for Heap T where T: Ord {
+  fn extend(self: Self, value: T) -> Self {
+    self.push(value)
+    self
   }
 }

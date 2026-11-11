@@ -24,8 +24,8 @@ fn check_push_and_pop() -> void {
   deque.push_back(3)
   assert(deque.len() == 3, "push_front/push_back should grow the deque")
 
-  expect_i32(deque.front(), 1, "front should peek the head without removal")
-  expect_i32(deque.back(), 3, "back should peek the tail without removal")
+  expect_i32(deque.first(), 1, "front should peek the head without removal")
+  expect_i32(deque.last(), 3, "back should peek the tail without removal")
 
   expect_i32(deque.pop_front(), 1, "pop_front should remove from the head")
   expect_i32(deque.pop_back(), 3, "pop_back should remove from the tail")

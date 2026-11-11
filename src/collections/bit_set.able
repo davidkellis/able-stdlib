@@ -1,8 +1,11 @@
 package bit_set
 import able.kernel.{Array}
 import able.collections.array
+import able.core.interfaces.{Default, Extend, Clone}
 import able.core.iteration.{Iterable, Iterator}
 
+## A mutable set of non-negative i32 values stored as bits. Iterates in
+## ascending order.
 struct BitSet {
   words: Array u64
 }
@@ -15,6 +18,16 @@ fn word_index(bit: i32) -> i32 {
 
 fn bit_mask(bit: i32) -> u64 {
   1_u64 .<< ((bit % word_bits()) as u64)
+}
+
+fn word_population(word: u64) -> i32 {
+  count := 0
+  rest := word
+  while rest != 0 {
+    rest = rest .& (rest - 1_u64)
+    count = count + 1
+  }
+  count
 }
 
 fn visit_bits(set: BitSet, visit: i32 -> void) -> void {
@@ -44,6 +57,13 @@ methods BitSet {
     BitSet { words: Array.new() }
   }
 
+  ## A set of `items`; negative values are ignored.
+  fn from(items: Iterable i32) -> BitSet {
+    result := BitSet.new()
+    for item in items { result.add(item) }
+    result
+  }
+
   fn ensure_capacity(self: Self, bit: i32) -> void {
     idx := word_index(bit)
     while idx >= self.words.len() {
@@ -51,28 +71,32 @@ methods BitSet {
     }
   }
 
-  fn set(self: Self, bit: i32) -> void {
-    if bit < 0 { return }
+  ## Adds `bit`; true when it was not already present. Negative values are
+  ## ignored.
+  fn add(self: Self, bit: i32) -> bool {
+    if bit < 0 || self.contains(bit) { return false }
     self.ensure_capacity(bit)
     idx := word_index(bit)
     value := self.words.read_slot(idx)
     self.words.write_slot(idx, value .| bit_mask(bit))
+    true
   }
 
-  fn reset(self: Self, bit: i32) -> void {
-    if bit < 0 { return }
+  ## Removes `bit`; true when it was present.
+  fn remove(self: Self, bit: i32) -> bool {
+    if !self.contains(bit) { return false }
     idx := word_index(bit)
-    if idx >= self.words.len() { return }
     value := self.words.read_slot(idx)
     self.words.write_slot(idx, value .& .~bit_mask(bit))
+    true
   }
 
   fn flip(self: Self, bit: i32) -> void {
     if bit < 0 { return }
     if self.contains(bit) {
-      self.reset(bit)
+      self.remove(bit)
     } else {
-      self.set(bit)
+      self.add(bit)
     }
   }
 
@@ -91,12 +115,38 @@ methods BitSet {
     }
   }
 
-  fn each(self: Self, visit: i32 -> void) -> void {
-    visit_bits(self, visit)
+  ## The number of values. O(words).
+  fn len(self: Self) -> i32 {
+    total := 0
+    for word in self.words {
+      if word != 0 { total = total + word_population(word) }
+    }
+    total
+  }
+
+  fn is_empty(self: Self) -> bool {
+    self.words.all { word => word == 0 }
   }
 }
 
+impl Default for BitSet {
+  fn default() -> BitSet { BitSet.new() }
+}
+
+impl Extend i32 for BitSet {
+  fn extend(self: Self, value: i32) -> Self {
+    self.add(value)
+    self
+  }
+}
+
+impl Clone for BitSet {
+  fn clone(self: Self) -> BitSet { BitSet { words: self.words.clone() } }
+}
+
 impl Iterable i32 for BitSet {
+  fn each(self: Self, visit: i32 -> void) -> void { visit_bits(self, visit) }
+
   fn iterator(self: Self) -> (Iterator i32) {
     Iterator { gen =>
       idx := 0

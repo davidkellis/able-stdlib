@@ -2,38 +2,46 @@ package tree_set
 import able.collections.tree_map.*
 import able.kernel.{Array}
 import able.collections.array
-import able.collections.enumerable.{Enumerable}
-import able.core.iteration.{Iterable}
+import able.collections.set.{Set}
+import able.core.iteration.{Iterable, Iterator, Enumerable}
 import able.core.interfaces.{Ord, Clone, Default, Extend}
 
+## A mutable set ordered by value. Iteration visits values in ascending order.
 struct TreeSet T {
   map: TreeMap T bool
 }
 
 methods TreeSet T where T: Ord + Clone {
   fn new() -> TreeSet T {
-    map: TreeMap T bool := TreeMap.new();
+    map: TreeMap T bool := TreeMap.new()
     TreeSet { map: map }
+  }
+
+  ## A set of the distinct `items`.
+  fn from(items: Iterable T) -> TreeSet T {
+    result: TreeSet T := TreeSet.new()
+    for item in items { result.add(item) }
+    result
   }
 
   fn len(self: Self) -> i32 { self.map.len() }
 
   fn is_empty(self: Self) -> bool { self.map.is_empty() }
 
-  fn insert(self: Self, value: T) -> bool {
+  ## Adds the value; true when it was not already present.
+  fn add(self: Self, value: T) -> bool {
     existed := self.map.contains(value)
     self.map.set(value, true)
     !existed
   }
 
-  fn remove(self: Self, value: T) -> bool {
-    self.map.remove(value)
-  }
+  ## Removes the value; true when it was present.
+  fn remove(self: Self, value: T) -> bool { self.map.remove(value) != nil }
 
-  fn contains(self: Self, value: T) -> bool {
-    self.map.contains(value)
-  }
+  ## O(log n).
+  fn contains(self: Self, value: T) -> bool { self.map.contains(value) }
 
+  ## The smallest value.
   fn first(self: Self) -> ?T {
     self.map.first() match {
       case nil => nil,
@@ -41,6 +49,7 @@ methods TreeSet T where T: Ord + Clone {
     }
   }
 
+  ## The largest value.
   fn last(self: Self) -> ?T {
     self.map.last() match {
       case nil => nil,
@@ -48,17 +57,55 @@ methods TreeSet T where T: Ord + Clone {
     }
   }
 
-  fn to_array(self: Self) -> Array T {
-    self.map.keys()
+  fn clear(self: Self) -> void { self.map.clear() }
+
+  ## Values in either set.
+  fn union(self: Self, other: TreeSet T) -> TreeSet T {
+    result := self.clone()
+    for value in other { result.add(value) }
+    result
   }
 
-  fn each(self: Self, visit: T -> void) -> void {
-    self.map.each_key(visit)
+  ## Values in both sets.
+  fn intersection(self: Self, other: TreeSet T) -> TreeSet T {
+    result: TreeSet T := TreeSet.new()
+    for value in self { if other.contains(value) { result.add(value) } }
+    result
   }
 
-  fn clear(self: Self) -> void {
-    self.map.clear()
+  ## Values in this set but not in `other`.
+  fn difference(self: Self, other: TreeSet T) -> TreeSet T {
+    result: TreeSet T := TreeSet.new()
+    for value in self { if !other.contains(value) { result.add(value) } }
+    result
   }
+
+  ## Values in exactly one of the sets.
+  fn symmetric_difference(self: Self, other: TreeSet T) -> TreeSet T {
+    result := self.difference(other)
+    for value in other { if !self.contains(value) { result.add(value) } }
+    result
+  }
+
+  ## True when every value is also in `other`.
+  fn is_subset(self: Self, other: TreeSet T) -> bool {
+    self.all { value => other.contains(value) }
+  }
+
+  ## True when every value of `other` is also in this set.
+  fn is_superset(self: Self, other: TreeSet T) -> bool { other.is_subset(self) }
+}
+
+impl Set T for TreeSet T where T: Ord + Clone {
+  fn add(self: Self, value: T) -> bool {
+    existed := self.map.contains(value)
+    self.map.set(value, true)
+    !existed
+  }
+  fn remove(self: Self, value: T) -> bool { self.map.remove(value) != nil }
+  fn contains(self: Self, value: T) -> bool { self.map.contains(value) }
+  fn len(self: Self) -> i32 { self.map.len() }
+  fn clear(self: Self) -> void { self.map.clear() }
 }
 
 impl Default for TreeSet T where T: Ord + Clone {
@@ -67,13 +114,21 @@ impl Default for TreeSet T where T: Ord + Clone {
 
 impl Extend T for TreeSet T where T: Ord + Clone {
   fn extend(self: Self, value: T) -> Self {
-    self.insert(value)
+    self.add(value)
     self
   }
 }
 
-impl Enumerable A for TreeSet where A: Ord + Clone {
-  fn each(self: Self, visit: A -> void) -> void {
-    self.map.each_key(visit)
-  }
+impl Clone for TreeSet T where T: Ord + Clone {
+  fn clone(self: Self) -> TreeSet T { TreeSet { map: self.map.clone() } }
 }
+
+impl Iterable T for TreeSet T where T: Ord + Clone {
+  fn each(self: Self, visit: T -> void) -> void {
+    for entry in self.map { visit(entry.key) }
+  }
+
+  fn iterator(self: Self) -> (Iterator T) { self.map.keys() }
+}
+
+impl Enumerable A for TreeSet where A: Ord + Clone {}

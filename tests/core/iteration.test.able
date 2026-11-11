@@ -94,7 +94,7 @@ describe("Iteration") { suite =>
       gen.yield(3)
     }
     collected := iter.collect<HashSet i32>()
-    expect(collected.size()).to(eq(3))
+    expect(collected.len()).to(eq(3))
     expect(collected.contains(2)).to(eq(true))
   }
 
@@ -115,7 +115,7 @@ describe("Iteration") { suite =>
       .filter(ascii.is_ascii_alpha)
       .map(ascii.to_ascii_lower)
       .collect<HashSet u8>()
-    expect(collected.size()).to(eq(3))
+    expect(collected.len()).to(eq(3))
     expect(collected.contains(97_u8)).to(eq(true))
     expect(collected.contains(98_u8)).to(eq(true))
     expect(collected.contains(99_u8)).to(eq(true))

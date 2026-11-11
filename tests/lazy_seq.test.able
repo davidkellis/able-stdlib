@@ -37,7 +37,7 @@ describe("LazySeq") { suite =>
     pulls: Array i32 := Array.new()
     iter := make_iterator(values, pulls)
 
-    seq := LazySeq.from_iterator(iter)
+    seq := LazySeq.from(iter)
     first := seq.get(0)
     expect(first).to(eq(1))
     expect(pulls.len()).to(eq(1))
@@ -57,7 +57,7 @@ describe("LazySeq") { suite =>
     values.push(20)
     values.push(30)
     pulls: Array i32 := Array.new()
-    seq := LazySeq.from_iterator(make_iterator(values, pulls))
+    seq := LazySeq.from(make_iterator(values, pulls))
 
     taken := seq.take(2)
     expect(taken.len()).to(eq(2))
