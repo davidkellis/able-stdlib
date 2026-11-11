@@ -14,24 +14,6 @@ struct ArrayIterator T {
 type Array T = KernelArray T;
 Array := KernelArray
 
-## get, first and last are kernel Array methods. These free functions keep
-## them importable by name from this module (`import able.collections.array.{get}`).
-fn get<T>(arr: Array T, idx: i32) -> ?T {
-  if idx < 0 || idx >= arr.len() { return nil }
-  arr.read_slot(idx)
-}
-
-fn first<T>(arr: Array T) -> ?T {
-  if arr.len() == 0 { return nil }
-  arr.read_slot(0)
-}
-
-fn last<T>(arr: Array T) -> ?T {
-  count := arr.len()
-  if count == 0 { return nil }
-  arr.read_slot(count - 1)
-}
-
 ## Stdlib extensions layered on the kernel-backed Array.
 methods Array T {
   fn set(self: Self, idx: i32, value: T) -> !void {
