@@ -41,7 +41,10 @@ methods Array T {
 
   ## Appends every element of `values`, in order.
   fn push_all(self: Self, values: Iterable T) -> void {
-    for value in values { self.push(value) }
+    values match {
+      case items: Array T => append_array(self, items),
+      case _ => { for value in values { self.push(value) } }
+    }
   }
 
   ## A new array of `items`, in order.
@@ -143,4 +146,19 @@ impl IndexMut i32 T for Array T {
 }
 
 impl Enumerable A for Array {
+}
+
+## Kept as a plain counted loop over two arrays: compilers recognize this shape
+## and emit a single bulk copy.
+private fn append_array<T>(target: Array T, source: Array T) -> void {
+  count := source.len()
+  i := 0
+  loop {
+    if i >= count { break }
+    source.get(i) match {
+      case nil => {},
+      case value: T => target.push(value)
+    }
+    i = i + 1
+  }
 }
