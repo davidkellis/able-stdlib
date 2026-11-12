@@ -3,7 +3,7 @@ package biguint
 import able.collections.array.{Array}
 import able.core.errors.{OverflowError}
 import able.core.interfaces.{PartialEq, PartialOrd, Eq, Ord, Less, Greater, Equal, Display, Ordering, Error, Add, Sub, Mul}
-import able.core.numeric.{Numeric, NumericConversions, NumericConversionError}
+import able.core.numeric.{Numeric, Number, NumericConversions, NumericConversionError}
 import able.core.options.{Result}
 import able.text.string.{String, StringBuilder}
 
@@ -401,6 +401,9 @@ impl Ord for BigUint {
 impl Numeric for BigUint {
   fn zero() -> BigUint { BigUint.zero() }
   fn one() -> BigUint { BigUint.one() }
+}
+
+impl Number for BigUint {
   fn abs(self: Self) -> BigUint { self }
   fn sign(self: Self) -> i32 { if self.is_zero() { 0 } else { 1 } }
   fn min(self: Self, other: BigUint) -> BigUint { self.min(other) }

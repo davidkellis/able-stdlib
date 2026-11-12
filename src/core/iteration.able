@@ -1,5 +1,5 @@
 package iteration
-import able.core.interfaces.{Default, Extend, Ord, Greater, Less, Display, Hash, Eq}
+import able.core.interfaces.{Default, Extend, Ord, Greater, Less, Display, Hash, Eq, Numeric}
 import able.kernel.{Range::KernelRange, RangeFactory, Array, HashMap}
 
 ## Sentinel returned by Iterator.next() to signal completion.
@@ -375,6 +375,21 @@ interface Iterable T for Self {
     for value in self {
       if predicate(value) { total = total + 1 }
     }
+    total
+  }
+
+  ## The sum of the elements in order; zero when there are none. Overflow
+  ## raises, as `+` does.
+  fn sum(self: Self) -> T where T: Numeric {
+    total := T.zero()
+    for value in self { total = total + value }
+    total
+  }
+
+  ## The product of the elements in order; one when there are none.
+  fn product(self: Self) -> T where T: Numeric {
+    total := T.one()
+    for value in self { total = total * value }
     total
   }
 

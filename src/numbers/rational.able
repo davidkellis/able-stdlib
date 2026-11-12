@@ -1,9 +1,10 @@
 package rational
 
 import able.core.errors.{DivisionByZeroError, OverflowError}
-import able.core.interfaces.{PartialEq, PartialOrd, Eq, Ord, Less, Greater, Equal, Display, Ordering}
+import able.core.interfaces.{PartialEq, PartialOrd, Eq, Ord, Less, Greater, Equal, Display, Ordering, Add, Sub, Mul}
 import able.core.numeric.{
   Numeric,
+  Number,
   Signed,
   Fractional,
   NumericConversions,
@@ -233,10 +234,24 @@ impl Ord for Rational {
   }
 }
 
+impl Add Rational Rational for Rational {
+  fn add(self: Self, rhs: Rational) -> Rational { self.add(rhs) }
+}
+
+impl Sub Rational Rational for Rational {
+  fn sub(self: Self, rhs: Rational) -> Rational { self.sub(rhs) }
+}
+
+impl Mul Rational Rational for Rational {
+  fn mul(self: Self, rhs: Rational) -> Rational { self.mul(rhs) }
+}
+
 impl Numeric for Rational {
   fn zero() -> Rational { Rational.from_i64(0) }
   fn one() -> Rational { Rational.from_i64(1) }
+}
 
+impl Number for Rational {
   fn abs(self: Self) -> Rational { self.abs() }
 
   fn sign(self: Self) -> i32 {

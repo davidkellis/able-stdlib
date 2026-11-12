@@ -12,7 +12,20 @@ import able.kernel.{
   PartialOrd::KernelPartialOrd,
   Ord::KernelOrd,
   Hash::KernelHash,
-  Hasher::KernelHasherInterface
+  Hasher::KernelHasherInterface,
+  Add::KernelAdd,
+  Sub::KernelSub,
+  Mul::KernelMul,
+  Div::KernelDiv,
+  Rem::KernelRem,
+  BitAnd::KernelBitAnd,
+  BitOr::KernelBitOr,
+  BitXor::KernelBitXor,
+  Shl::KernelShl,
+  Shr::KernelShr,
+  Neg::KernelNeg,
+  Not::KernelNot,
+  Numeric::KernelNumeric
 }
 
 ## Kernel-resident comparison + hashing types.
@@ -56,54 +69,21 @@ interface ExitStatus for T {
   fn exit_code(self: Self) -> i32;
 }
 
-## Operator families.
-interface Add Rhs Output for T {
-  fn add(self: Self, rhs: Rhs) -> Output;
-}
-
-interface Sub Rhs Output for T {
-  fn sub(self: Self, rhs: Rhs) -> Output;
-}
-
-interface Mul Rhs Output for T {
-  fn mul(self: Self, rhs: Rhs) -> Output;
-}
-
-interface Div Rhs Output for T {
-  fn div(self: Self, rhs: Rhs) -> Output;
-}
-
-interface Rem Rhs Output for T {
-  fn rem(self: Self, rhs: Rhs) -> Output;
-}
-
-interface Neg Output for T {
-  fn neg(self: Self) -> Output;
-}
-
-interface BitAnd Rhs Output for T {
-  fn bit_and(self: Self, rhs: Rhs) -> Output;
-}
-
-interface BitOr Rhs Output for T {
-  fn bit_or(self: Self, rhs: Rhs) -> Output;
-}
-
-interface BitXor Rhs Output for T {
-  fn bit_xor(self: Self, rhs: Rhs) -> Output;
-}
-
-interface Shl Rhs Output for T {
-  fn shl(self: Self, rhs: Rhs) -> Output;
-}
-
-interface Shr Rhs Output for T {
-  fn shr(self: Self, rhs: Rhs) -> Output;
-}
-
-interface Not Output for T {
-  fn not(self: Self) -> Output;
-}
+## Operator families and Numeric are kernel-resident (spec 14.1.4); these
+## aliases re-export them.
+type Add Rhs Output = KernelAdd Rhs Output;
+type Sub Rhs Output = KernelSub Rhs Output;
+type Mul Rhs Output = KernelMul Rhs Output;
+type Div Rhs Output = KernelDiv Rhs Output;
+type Rem Rhs Output = KernelRem Rhs Output;
+type BitAnd Rhs Output = KernelBitAnd Rhs Output;
+type BitOr Rhs Output = KernelBitOr Rhs Output;
+type BitXor Rhs Output = KernelBitXor Rhs Output;
+type Shl Shift Output = KernelShl Shift Output;
+type Shr Shift Output = KernelShr Shift Output;
+type Neg Output = KernelNeg Output;
+type Not Output = KernelNot Output;
+type Numeric = KernelNumeric;
 
 ## Callable values implement Apply (function call operator).
 interface Apply Args Result for T {

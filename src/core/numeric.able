@@ -1,6 +1,6 @@
 package numeric
 import able.core.errors.{DivisionByZeroError, OverflowError}
-import able.core.interfaces.{Error, Add, Sub, Mul, Div, Neg, Eq, Ord, Ordering, Less, Equal, Greater}
+import able.core.interfaces.{Error, Add, Sub, Mul, Div, Neg, Eq, Ord, PartialOrd, Ordering, Less, Equal, Greater, Numeric::CoreNumeric}
 import able.core.options.{Result}
 import able.kernel.{Ratio, ratio_from_float}
 
@@ -29,15 +29,41 @@ struct DivModResult T {
   remainder: T
 }
 
-## Core numeric surface shared across integers/floats.
-interface Numeric for T {
-  fn zero() -> Self;
-  fn one() -> Self;
-  fn abs(self: Self) -> Self;
-  fn sign(self: Self) -> i32;
-  fn min(self: Self, other: Self) -> Self;
-  fn max(self: Self, other: Self) -> Self;
-  fn clamp(self: Self, min_value: Self, max_value: Self) -> Self;
+## Same-type arithmetic with zero and one; kernel-resident (spec 14.1.4).
+type Numeric = CoreNumeric;
+
+## An ordered Numeric type, with the helpers that follow from ordering. Every
+## primitive number implements it; the defaults suit any ordered Numeric type.
+interface Number for T : Numeric + PartialOrd T {
+  fn abs(self: Self) -> Self {
+    zero := T.zero()
+    if self < zero { zero - self } else { self }
+  }
+
+  fn sign(self: Self) -> i32 {
+    zero := T.zero()
+    if self > zero { 1 }
+    elsif self < zero { -1 }
+    else { 0 }
+  }
+
+  fn min(self: Self, other: Self) -> Self {
+    if other < self { other } else { self }
+  }
+
+  fn max(self: Self, other: Self) -> Self {
+    if other > self { other } else { self }
+  }
+
+  ## Raises when `min_value > max_value`.
+  fn clamp(self: Self, min_value: Self, max_value: Self) -> Self {
+    if min_value > max_value {
+      raise NumericConversionError { message: "clamp bounds must satisfy min <= max" }
+    }
+    if self < min_value { return min_value }
+    if self > max_value { return max_value }
+    self
+  }
 }
 
 interface Signed for T {
@@ -397,6 +423,11 @@ impl Mul Ratio Ratio for Ratio {
 
 impl Div Ratio Ratio for Ratio {
   fn div(self: Self, rhs: Ratio) -> Ratio { ratio_div(self, rhs) }
+}
+
+impl Numeric for Ratio {
+  fn zero() -> Ratio { Ratio { num: 0, den: 1 } }
+  fn one() -> Ratio { Ratio { num: 1, den: 1 } }
 }
 
 impl Neg Ratio for Ratio {

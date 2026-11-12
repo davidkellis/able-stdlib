@@ -2,7 +2,7 @@ package bigint
 
 import able.collections.array.{Array}
 import able.core.interfaces.{PartialEq, PartialOrd, Eq, Ord, Less, Greater, Equal, Display, Ordering, Error, Add, Sub, Mul, Neg}
-import able.core.numeric.{Numeric, Signed, NumericConversions, NumericConversionError}
+import able.core.numeric.{Numeric, Number, Signed, NumericConversions, NumericConversionError}
 import able.core.options.{Result}
 import able.text.string.{String, StringBuilder}
 
@@ -498,6 +498,9 @@ impl Ord for BigInt {
 impl Numeric for BigInt {
   fn zero() -> BigInt { BigInt.zero() }
   fn one() -> BigInt { BigInt.one() }
+}
+
+impl Number for BigInt {
   fn abs(self: Self) -> BigInt { self.abs() }
   fn sign(self: Self) -> i32 {
     if self.sign > 0 { 1 }

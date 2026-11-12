@@ -2,7 +2,7 @@ package primitives
 
 import able.core.errors.{DivisionByZeroError, OverflowError}
 import able.core.numeric.{
-  Numeric,
+  Number,
   Integral,
   Signed,
   Unsigned,
@@ -84,10 +84,7 @@ fn __f64_fract(value: f64) -> f64 {
 
 ## i32 implementations -------------------------------------------------------
 
-impl Numeric for i32 {
-  fn zero() -> i32 { 0 }
-  fn one() -> i32 { 1 }
-
+impl Number for i32 {
   fn abs(self: Self) -> Self {
     min_value := I32_MIN
     if self == min_value {
@@ -182,10 +179,7 @@ impl NumericConversions for i32 {
 
 ## i64 implementations -------------------------------------------------------
 
-impl Numeric for i64 {
-  fn zero() -> i64 { 0 }
-  fn one() -> i64 { 1 }
-
+impl Number for i64 {
   fn abs(self: Self) -> Self {
     min_value := I64_MIN
     if self == min_value {
@@ -291,10 +285,7 @@ impl NumericConversions for i64 {
 
 ## u32 implementations -------------------------------------------------------
 
-impl Numeric for u32 {
-  fn zero() -> u32 { 0_u32 }
-  fn one() -> u32 { 1_u32 }
-
+impl Number for u32 {
   fn abs(self: Self) -> Self { self }
 
   fn sign(self: Self) -> i32 {
@@ -400,10 +391,7 @@ impl NumericConversions for u32 {
 
 ## f64 implementations -------------------------------------------------------
 
-impl Numeric for f64 {
-  fn zero() -> f64 { 0.0 }
-  fn one() -> f64 { 1.0 }
-
+impl Number for f64 {
   fn abs(self: Self) -> Self {
     if self < 0.0 { -self } else { self }
   }
@@ -517,3 +505,13 @@ impl NumericConversions for f64 {
 
   fn to_f64(self: Self) -> Result f64 { self }
 }
+
+## The remaining widths use Number's defaults.
+impl Number for i8 {}
+impl Number for i16 {}
+impl Number for i128 {}
+impl Number for u8 {}
+impl Number for u16 {}
+impl Number for u64 {}
+impl Number for u128 {}
+impl Number for f32 {}

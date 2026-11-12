@@ -1,9 +1,10 @@
 package int128
 
 import able.core.errors.{OverflowError, DivisionByZeroError}
-import able.core.interfaces.{PartialEq, PartialOrd, Eq, Ord, Less, Greater, Equal, Display, Ordering}
+import able.core.interfaces.{PartialEq, PartialOrd, Eq, Ord, Less, Greater, Equal, Display, Ordering, Add, Sub, Mul}
 import able.core.numeric.{
   Numeric,
+  Number,
   Signed,
   NumericConversions,
   NumericConversionError
@@ -175,9 +176,24 @@ impl Ord for Int128 {
   }
 }
 
+impl Add Int128 Int128 for Int128 {
+  fn add(self: Self, rhs: Int128) -> Int128 { self.add(rhs) }
+}
+
+impl Sub Int128 Int128 for Int128 {
+  fn sub(self: Self, rhs: Int128) -> Int128 { self.sub(rhs) }
+}
+
+impl Mul Int128 Int128 for Int128 {
+  fn mul(self: Self, rhs: Int128) -> Int128 { self.mul(rhs) }
+}
+
 impl Numeric for Int128 {
   fn zero() -> Int128 { Int128.zero() }
   fn one() -> Int128 { Int128.one() }
+}
+
+impl Number for Int128 {
   fn abs(self: Self) -> Int128 { self.abs() }
   fn sign(self: Self) -> i32 {
     if self.is_positive() { 1 }
