@@ -421,9 +421,7 @@ impl Clone for String {
   }
 }
 
-impl Default for String {
-  fn default() -> String { String.empty() }
-}
+## `Default for String` (the empty string) is kernel-provided (spec 14.1.7).
 
 impl Extend char for String {
   fn extend(self: Self, value: char) -> Self {
