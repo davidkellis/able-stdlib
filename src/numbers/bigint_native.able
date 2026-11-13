@@ -158,6 +158,38 @@ func ableBigIntNativeToString(value int32) string {
 }
 }
 
+prelude java {
+import java.math.BigInteger;
+
+final class AbleBigIntNative {
+  private static BigInteger[] values = new BigInteger[16];
+  private static int next = 1;
+
+  static synchronized int alloc(BigInteger value) {
+    int id = next++;
+    if (id <= 0) throw new IllegalStateException("BigIntRef id overflow");
+    if (id >= values.length) values = java.util.Arrays.copyOf(values, Math.max(id + 1, values.length * 2));
+    values[id] = value;
+    return id;
+  }
+
+  static synchronized BigInteger get(int id) {
+    BigInteger value = id > 0 && id < values.length ? values[id] : null;
+    if (value == null) throw new IllegalStateException("invalid BigIntRef id " + id);
+    return value;
+  }
+
+  static synchronized void set(int id, BigInteger value) {
+    get(id);
+    values[id] = value;
+  }
+
+  static synchronized void dispose(int id) {
+    if (id > 0 && id < values.length) values[id] = null;
+  }
+}
+}
+
 struct BigIntRef {
   id: i32
 }
@@ -166,8 +198,16 @@ extern go fn bigint_native_new_i64(value: i64) -> i32 {
   return ableBigIntNativeNewI64(value)
 }
 
+extern java fn bigint_native_new_i64(value: i64) -> i32 {
+  return AbleBigIntNative.alloc(BigInteger.valueOf(value));
+}
+
 extern go fn bigint_native_clone(src: i32) -> i32 {
   return ableBigIntNativeClone(src)
+}
+
+extern java fn bigint_native_clone(src: i32) -> i32 {
+  return AbleBigIntNative.alloc(AbleBigIntNative.get(src));
 }
 
 extern go fn bigint_native_dispose(id: i32) -> i32 {
@@ -175,9 +215,19 @@ extern go fn bigint_native_dispose(id: i32) -> i32 {
   return int32(0)
 }
 
+extern java fn bigint_native_dispose(id: i32) -> i32 {
+  AbleBigIntNative.dispose(id);
+  return 0;
+}
+
 extern go fn bigint_native_set_i64(dst: i32, value: i64) -> i32 {
   ableBigIntNativeSetI64(dst, value)
   return int32(0)
+}
+
+extern java fn bigint_native_set_i64(dst: i32, value: i64) -> i32 {
+  AbleBigIntNative.set(dst, BigInteger.valueOf(value));
+  return 0;
 }
 
 extern go fn bigint_native_add(dst: i32, lhs: i32, rhs: i32) -> i32 {
@@ -185,9 +235,19 @@ extern go fn bigint_native_add(dst: i32, lhs: i32, rhs: i32) -> i32 {
   return int32(0)
 }
 
+extern java fn bigint_native_add(dst: i32, lhs: i32, rhs: i32) -> i32 {
+  AbleBigIntNative.set(dst, AbleBigIntNative.get(lhs).add(AbleBigIntNative.get(rhs)));
+  return 0;
+}
+
 extern go fn bigint_native_sub(dst: i32, lhs: i32, rhs: i32) -> i32 {
   ableBigIntNativeSub(dst, lhs, rhs)
   return int32(0)
+}
+
+extern java fn bigint_native_sub(dst: i32, lhs: i32, rhs: i32) -> i32 {
+  AbleBigIntNative.set(dst, AbleBigIntNative.get(lhs).subtract(AbleBigIntNative.get(rhs)));
+  return 0;
 }
 
 extern go fn bigint_native_mul(dst: i32, lhs: i32, rhs: i32) -> i32 {
@@ -195,9 +255,19 @@ extern go fn bigint_native_mul(dst: i32, lhs: i32, rhs: i32) -> i32 {
   return int32(0)
 }
 
+extern java fn bigint_native_mul(dst: i32, lhs: i32, rhs: i32) -> i32 {
+  AbleBigIntNative.set(dst, AbleBigIntNative.get(lhs).multiply(AbleBigIntNative.get(rhs)));
+  return 0;
+}
+
 extern go fn bigint_native_mul_i64(dst: i32, lhs: i32, rhs: i64) -> i32 {
   ableBigIntNativeMulI64(dst, lhs, rhs)
   return int32(0)
+}
+
+extern java fn bigint_native_mul_i64(dst: i32, lhs: i32, rhs: i64) -> i32 {
+  AbleBigIntNative.set(dst, AbleBigIntNative.get(lhs).multiply(BigInteger.valueOf(rhs)));
+  return 0;
 }
 
 extern go fn bigint_native_lsh(dst: i32, lhs: i32, shift: i32) -> i32 {
@@ -205,9 +275,20 @@ extern go fn bigint_native_lsh(dst: i32, lhs: i32, shift: i32) -> i32 {
   return int32(0)
 }
 
+extern java fn bigint_native_lsh(dst: i32, lhs: i32, shift: i32) -> i32 {
+  if (shift < 0) throw new IllegalArgumentException("negative BigIntRef shift");
+  AbleBigIntNative.set(dst, AbleBigIntNative.get(lhs).shiftLeft(shift));
+  return 0;
+}
+
 extern go fn bigint_native_div(dst: i32, lhs: i32, rhs: i32) -> i32 {
   ableBigIntNativeDiv(dst, lhs, rhs)
   return int32(0)
+}
+
+extern java fn bigint_native_div(dst: i32, lhs: i32, rhs: i32) -> i32 {
+  AbleBigIntNative.set(dst, AbleBigIntNative.get(lhs).divide(AbleBigIntNative.get(rhs)));
+  return 0;
 }
 
 extern go fn bigint_native_div_i64(dst: i32, lhs: i32, rhs: i64) -> i32 {
@@ -215,20 +296,41 @@ extern go fn bigint_native_div_i64(dst: i32, lhs: i32, rhs: i64) -> i32 {
   return int32(0)
 }
 
+extern java fn bigint_native_div_i64(dst: i32, lhs: i32, rhs: i64) -> i32 {
+  AbleBigIntNative.set(dst, AbleBigIntNative.get(lhs).divide(BigInteger.valueOf(rhs)));
+  return 0;
+}
+
 extern go fn bigint_native_cmp(lhs: i32, rhs: i32) -> i32 {
   return ableBigIntNativeCmp(lhs, rhs)
+}
+
+extern java fn bigint_native_cmp(lhs: i32, rhs: i32) -> i32 {
+  return AbleBigIntNative.get(lhs).compareTo(AbleBigIntNative.get(rhs));
 }
 
 extern go fn bigint_native_cmp_i64(lhs: i32, rhs: i64) -> i32 {
   return ableBigIntNativeCmpI64(lhs, rhs)
 }
 
+extern java fn bigint_native_cmp_i64(lhs: i32, rhs: i64) -> i32 {
+  return AbleBigIntNative.get(lhs).compareTo(BigInteger.valueOf(rhs));
+}
+
 extern go fn bigint_native_to_i64(value: i32) -> i64 {
   return ableBigIntNativeToI64(value)
 }
 
+extern java fn bigint_native_to_i64(value: i32) -> i64 {
+  return AbleBigIntNative.get(value).longValue();
+}
+
 extern go fn bigint_native_to_string(value: i32) -> String {
   return ableBigIntNativeToString(value)
+}
+
+extern java fn bigint_native_to_string(value: i32) -> String {
+  return AbleBigIntNative.get(value).toString();
 }
 
 methods BigIntRef {
