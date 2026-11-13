@@ -15,6 +15,87 @@ import { Buffer } from "node:buffer";
 import { TextDecoder } from "node:util";
 }
 
+prelude java {
+final class AbleBase64 {
+  static byte[] bytes(short[] values) {
+    byte[] out = new byte[values.length];
+    for (int i = 0; i < values.length; i++) out[i] = (byte) values[i];
+    return out;
+  }
+
+  static short[] shorts(byte[] values) {
+    short[] out = new short[values.length];
+    for (int i = 0; i < values.length; i++) out[i] = (short) (values[i] & 0xff);
+    return out;
+  }
+
+  // Go's StdEncoding decoder (encoding/base64 decodeQuantum), so offsets and
+  // padding rules match the Go runtimes: padding is required, CR and LF are
+  // skipped, and data after the padding is an error.
+  static byte[] decode(byte[] src) {
+    byte[] out = new byte[src.length / 4 * 3 + 3];
+    int n = 0;
+    int si = 0;
+    while (true) {
+      int[] dbuf = new int[4];
+      int dlen = 4;
+      boolean end = false;
+      for (int j = 0; j < 4; j++) {
+        if (si == src.length) {
+          if (j == 0) return java.util.Arrays.copyOf(out, n);
+          throw corrupt(si - j);
+        }
+        int in = src[si] & 0xff;
+        si++;
+        int value = sextet(in);
+        if (value >= 0) { dbuf[j] = value; continue; }
+        if (in == '\n' || in == '\r') { j--; continue; }
+        if (in != '=') throw corrupt(si - 1);
+        if (j < 2) throw corrupt(si - 1);
+        if (j == 2) {
+          while (si < src.length && (src[si] == '\n' || src[si] == '\r')) si++;
+          if (si == src.length) throw corrupt(src.length);
+          if (src[si] != '=') throw corrupt(si - 1);
+          si++;
+        }
+        while (si < src.length && (src[si] == '\n' || src[si] == '\r')) si++;
+        if (si < src.length) throw corrupt(si);
+        dlen = j;
+        end = true;
+        break;
+      }
+      int val = dbuf[0] << 18 | dbuf[1] << 12 | dbuf[2] << 6 | dbuf[3];
+      if (dlen == 4) out[n + 2] = (byte) val;
+      if (dlen >= 3) out[n + 1] = (byte) (val >> 8);
+      out[n] = (byte) (val >> 16);
+      n += dlen - 1;
+      if (end) return java.util.Arrays.copyOf(out, n);
+    }
+  }
+
+  static int sextet(int c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+  }
+
+  static IllegalArgumentException corrupt(int offset) {
+    return new IllegalArgumentException("illegal base64 data at input byte " + offset);
+  }
+
+  static String utf8(byte[] decoded) {
+    try {
+      return java.nio.charset.StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(decoded)).toString();
+    } catch (java.nio.charset.CharacterCodingException error) {
+      throw new IllegalArgumentException("decoded bytes are not valid UTF-8");
+    }
+  }
+}
+}
+
 struct DecodeError {
   message: String
 }
@@ -33,6 +114,10 @@ extern go fn encode(bytes: Array u8) -> String {
   return base64.StdEncoding.EncodeToString(bytes)
 }
 
+extern java fn encode(bytes: Array u8) -> String {
+  return java.util.Base64.getEncoder().encodeToString(AbleBase64.bytes(bytes));
+}
+
 extern typescript fn encode_bytes(bytes: Array u8) -> Array u8 {
   const text = Buffer.from(bytes ?? []).toString("base64");
   return Array.from(text, (char) => char.charCodeAt(0));
@@ -45,12 +130,20 @@ extern go fn encode_bytes(bytes: Array u8) -> Array u8 {
   return encoded
 }
 
+extern java fn encode_bytes(bytes: Array u8) -> Array u8 {
+  return AbleBase64.shorts(java.util.Base64.getEncoder().encode(AbleBase64.bytes(bytes)));
+}
+
 extern typescript fn encode_string(value: String) -> String {
   return Buffer.from(value ?? "", "utf8").toString("base64");
 }
 
 extern go fn encode_string(value: String) -> String {
   return base64.StdEncoding.EncodeToString([]byte(value))
+}
+
+extern java fn encode_string(value: String) -> String {
+  return java.util.Base64.getEncoder().encodeToString(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
 }
 
 extern typescript fn decode(value: String) -> DecodeError | Array u8 {
@@ -106,4 +199,38 @@ extern go fn decode_string(value: String) -> DecodeError | String {
     return map[string]any{"message": "decoded bytes are not valid UTF-8"}
   }
   return string(decoded)
+}
+
+## JVM: the decoders return `!T` from Java and map failures to DecodeError.
+extern java fn java_decode(value: String) -> !Array u8 {
+  return AbleBase64.shorts(AbleBase64.decode(value.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+}
+
+extern java fn java_decode_bytes(value: Array u8) -> !Array u8 {
+  return AbleBase64.shorts(AbleBase64.decode(AbleBase64.bytes(value)));
+}
+
+extern java fn java_decode_string(value: String) -> !String {
+  return AbleBase64.utf8(AbleBase64.decode(value.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+}
+
+fn decode(value: String) -> DecodeError | Array u8 {
+  java_decode(value) match {
+    case error: Error => DecodeError { message: error.message() },
+    case bytes: Array u8 => bytes
+  }
+}
+
+fn decode_bytes(value: Array u8) -> DecodeError | Array u8 {
+  java_decode_bytes(value) match {
+    case error: Error => DecodeError { message: error.message() },
+    case bytes: Array u8 => bytes
+  }
+}
+
+fn decode_string(value: String) -> DecodeError | String {
+  java_decode_string(value) match {
+    case error: Error => DecodeError { message: error.message() },
+    case text: String => text
+  }
 }
