@@ -66,11 +66,9 @@ impl Error for StringEncodingError {
 }
 
 methods String {
-  fn empty() -> String {
-    String { bytes: Array.with_capacity(0), len_bytes: 0 }
-  }
+  fn empty() -> String { "" }
 
-  fn from_bytes_unchecked(bytes: Array u8) -> String { String { len_bytes: bytes.len(), bytes: bytes } }
+  fn from_bytes_unchecked(bytes: Array u8) -> String { __able_String_to_builtin(bytes) }
 
   fn from_bytes(bytes: Array u8) -> Result String {
     utf8_validate(bytes) match {
@@ -87,14 +85,14 @@ methods String {
     }
   }
 
-  fn is_empty(self: Self) -> bool { self.len_bytes == 0 }
+  fn is_empty(self: Self) -> bool { self.len_bytes() == 0 }
 
   fn to_builtin(self: Self) -> Result String {
     __able_String_to_builtin(__able_String_from_builtin(self))
   }
 
   fn to_builder(self: Self) -> StringBuilder {
-    builder := StringBuilder.with_capacity(self.len_bytes)
+    builder := StringBuilder.with_capacity(self.len_bytes() as i32)
     builder.push_bytes(__able_String_from_builtin(self))
     builder
   }

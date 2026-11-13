@@ -151,7 +151,7 @@ methods ExampleOptions {
 fn expect<T>(value: T) -> Expectation T {
   assertions_expect(value)
 }
-fn eq<T>(expected: T) -> EqMatcher T {
+fn eq<T>(expected: T) -> EqMatcher T where T: PartialEq T {
   assertions_eq(expected)
 }
 fn eq_string(expected: String) -> StringEqMatcher {

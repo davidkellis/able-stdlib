@@ -62,10 +62,10 @@ describe("Int128") { suite =>
 
   suite.it("converts to native numeric ranges when possible") { _ctx =>
     value := Int128.from_i128(42_i128)
-    expect(value.to_i32()).to(eq(42))
-    expect(value.to_u32()).to(eq(42_u32))
-    expect(value.to_i64()).to(eq(42))
-    expect(value.to_u64()).to(eq(42_u64))
+    expect(value.to_i32()!!).to(eq(42))
+    expect(value.to_u32()!!).to(eq(42_u32))
+    expect(value.to_i64()!!).to(eq(42))
+    expect(value.to_u64()!!).to(eq(42_u64))
     expect(value.to_f64()!!).to(be_within(1e-12, 42.0))
 
     too_large := Int128.from_i128(9223372036854775808_i128)

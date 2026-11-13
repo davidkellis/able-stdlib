@@ -113,7 +113,7 @@ describe("able.io Path") { suite =>
 
   suite.it("resolves path.home when available") { _ctx =>
     os.home_dir() match {
-      case nil => expect(path.home()).to(eq(nil)),
+      case nil => expect(path.home()).to(be_nil()),
       case home: String => {
         path.home() match {
           case nil => expect(false).to(be_truthy()),

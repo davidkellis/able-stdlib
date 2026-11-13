@@ -32,7 +32,7 @@ methods LazySeq T {
   }
 
   fn is_empty(self: Self) -> bool {
-    self.peek(0) == nil
+    self.get(0) == nil
   }
 
   fn get(self: Self, index: i32) -> ?T {

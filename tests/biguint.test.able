@@ -46,7 +46,7 @@ describe("BigUint") { suite =>
     expect(mid.clamp(low, high)).to(eq(mid))
     expect(high.clamp(low, mid)).to(eq(mid))
 
-    expect(BigUint.from_u64(42_u64).to_i32()).to(eq(42))
+    expect(BigUint.from_u64(42_u64).to_i32()!!).to(eq(42))
     expect(fn() { BigUint.from_i64(-1) }).to(raise_error())
   }
 

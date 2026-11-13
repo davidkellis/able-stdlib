@@ -30,12 +30,12 @@ describe("Numeric primitives") { suite =>
   }
 
   suite.it("converts i32 values safely") { _ctx =>
-    expect(12.to_u32()).to(eq(12_u32))
+    expect(12.to_u32()!!).to(eq(12_u32))
     expect(fn() { (-1).to_u32() }).to(raise_error())
   }
 
   suite.it("supports i64 conversions") { _ctx =>
-    expect(200_i64.to_i32()).to(eq(200))
+    expect(200_i64.to_i32()!!).to(eq(200))
     expect(fn() { 5000000000_i64.to_i32() }).to(raise_error())
   }
 
@@ -50,7 +50,7 @@ describe("Numeric primitives") { suite =>
     expect((-5.25).abs()).to(eq(5.25))
     expect(5.5.clamp(0.0, 5.0)).to(eq(5.0))
     expect(fn() { 1.0.clamp(2.0, 0.0) }).to(raise_error())
-    expect(12.0.to_i32()).to(eq(12))
+    expect(12.0.to_i32()!!).to(eq(12))
     expect(fn() { 1.5.to_i32() }).to(raise_error())
     expect(fn() { 1e20.to_i32() }).to(raise_error())
   }

@@ -69,10 +69,10 @@ describe("Rational") { suite =>
 
   suite.it("converts to native numeric types when integral") { _ctx =>
     integer := Rational.new(12, 4)
-    expect(integer.to_i32()).to(eq(3))
-    expect(integer.to_i64()).to(eq(3))
-    expect(integer.to_u32()).to(eq(3_u32))
-    expect(integer.to_u64()).to(eq(3_u64))
+    expect(integer.to_i32()!!).to(eq(3))
+    expect(integer.to_i64()!!).to(eq(3))
+    expect(integer.to_u32()!!).to(eq(3_u32))
+    expect(integer.to_u64()!!).to(eq(3_u64))
     expect(integer.to_f64()).to(be_within(1e-12, 3.0))
 
     expect(fn() { Rational.new(1, 2).to_i32() }).to(raise_error())

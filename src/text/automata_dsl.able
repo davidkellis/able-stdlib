@@ -218,7 +218,7 @@ methods AutomataDSL {
 
   fn literal_string(value: String) -> AutomataExpr {
     iter := value.chars().iterator()
-    parts: Array AutomataExpr := Array.with_capacity(value.len_bytes())
+    parts: Array AutomataExpr := Array.with_capacity(value.len_bytes() as i32)
     loop {
       iter.next() match {
         case _: IteratorEnd => { break },
