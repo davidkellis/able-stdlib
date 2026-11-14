@@ -1,0 +1,48 @@
+package numbers_parse_specs
+
+import able.numbers.parse.{parse_i32, parse_i64, parse_u32, parse_u64, NumberParseError}
+import able.spec.*
+
+fn rejected(value: NumberParseError | i64) -> bool {
+  value match {
+    case _: NumberParseError => true,
+    case _: i64 => false
+  }
+}
+
+fn message_of(value: NumberParseError | u64) -> String {
+  value match {
+    case e: NumberParseError => e.message,
+    case n: u64 => `parsed ${n}`
+  }
+}
+
+describe("decimal integer parsing") { suite =>
+  suite.it("parses signed values up to each bound") { _ctx =>
+    expect(parse_i64("0")!).to(eq(0_i64))
+    expect(parse_i64("+42")!).to(eq(42_i64))
+    expect(parse_i64("-17")!).to(eq(-17_i64))
+    expect(parse_i64("9223372036854775807")!).to(eq(9223372036854775807_i64))
+    expect(parse_i64("-9223372036854775808")!).to(eq((-9223372036854775807_i64) - 1_i64))
+    expect(parse_i32("2147483647")!).to(eq(2147483647_i32))
+    expect(parse_i32("-2147483648")!).to(eq((-2147483647_i32) - 1_i32))
+    expect(parse_i32("007")!).to(eq(7_i32))
+  }
+
+  suite.it("parses unsigned values up to each bound") { _ctx =>
+    expect(parse_u64("18446744073709551615")!).to(eq(18446744073709551615_u64))
+    expect(parse_u32("4294967295")!).to(eq(4294967295_u32))
+  }
+
+  suite.it("rejects malformed and out-of-range text") { _ctx =>
+    expect(rejected(parse_i64(""))).to(be_truthy())
+    expect(rejected(parse_i64("-"))).to(be_truthy())
+    expect(rejected(parse_i64(" 1"))).to(be_truthy())
+    expect(rejected(parse_i64("1_000"))).to(be_truthy())
+    expect(rejected(parse_i64("--1"))).to(be_truthy())
+    expect(rejected(parse_i64("9223372036854775808"))).to(be_truthy())
+    expect(rejected(parse_i64("-9223372036854775809"))).to(be_truthy())
+    expect(message_of(parse_u64("-1"))).to(eq_string("invalid digit in u64 literal: \"-1\""))
+    expect(message_of(parse_u64("18446744073709551616"))).to(eq_string("value out of range for u64: \"18446744073709551616\""))
+  }
+}

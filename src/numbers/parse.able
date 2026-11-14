@@ -1,0 +1,81 @@
+package parse
+
+## Decimal integer parsing.
+##
+## Each function accepts an optional leading `+` (or `-` for signed types)
+## followed by one or more ASCII digits, with nothing else: no whitespace,
+## underscores or base prefixes. Anything else, or a value outside the
+## target type's range, returns a NumberParseError.
+
+import able.core.interfaces.{Error}
+import able.text.string
+
+## Error returned when text is not a decimal integer in the target range.
+struct NumberParseError {
+  message: String
+}
+
+impl Error for NumberParseError {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+## Sign and magnitude of a decimal integer whose magnitude is at most `limit`.
+struct ParsedMagnitude {
+  negative: bool,
+  magnitude: u64
+}
+
+fn parse_magnitude(text: String, kind: String, allow_negative: bool, positive_limit: u64, negative_limit: u64) -> NumberParseError | ParsedMagnitude {
+  negative := false
+  digits := 0
+  magnitude := 0_u64
+  limit := positive_limit
+  index := 0
+  for byte in text.bytes() {
+    if index == 0 && (byte == 43_u8 || (byte == 45_u8 && allow_negative)) {
+      negative = byte == 45_u8
+      if negative { limit = negative_limit }
+    } else {
+      if byte < 48_u8 || byte > 57_u8 {
+        return NumberParseError { message: `invalid digit in ${kind} literal: "${text}"` }
+      }
+      digit := (byte - 48_u8) as u64
+      if magnitude > (limit - digit) // 10_u64 {
+        return NumberParseError { message: `value out of range for ${kind}: "${text}"` }
+      }
+      magnitude = magnitude * 10_u64 + digit
+      digits = digits + 1
+    }
+    index = index + 1
+  }
+  if digits == 0 {
+    return NumberParseError { message: `no digits in ${kind} literal: "${text}"` }
+  }
+  ParsedMagnitude { negative, magnitude }
+}
+
+fn parse_i64(text: String) -> NumberParseError | i64 {
+  parsed := parse_magnitude(text, "i64", true, 9223372036854775807_u64, 9223372036854775808_u64)!
+  if !parsed.negative {
+    parsed.magnitude as i64
+  } elsif parsed.magnitude == 9223372036854775808_u64 {
+    (-9223372036854775807_i64) - 1_i64
+  } else {
+    0_i64 - (parsed.magnitude as i64)
+  }
+}
+
+fn parse_i32(text: String) -> NumberParseError | i32 {
+  parsed := parse_magnitude(text, "i32", true, 2147483647_u64, 2147483648_u64)!
+  value := parsed.magnitude as i64
+  (if parsed.negative { 0_i64 - value } else { value }) as i32
+}
+
+fn parse_u64(text: String) -> NumberParseError | u64 {
+  parse_magnitude(text, "u64", false, 18446744073709551615_u64, 0_u64)!.magnitude
+}
+
+fn parse_u32(text: String) -> NumberParseError | u32 {
+  parse_magnitude(text, "u32", false, 4294967295_u64, 0_u64)!.magnitude as u32
+}
