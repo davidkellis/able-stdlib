@@ -11,8 +11,7 @@ fn assert(condition: bool, message: String) -> void {
 fn expect_i32(value: ?i32, expected: i32, message: String) -> void {
   value match {
     case actual: i32 => assert(actual == expected, message),
-    case nil => { raise message },
-    case _ => { raise message }
+    case nil => { raise message }
   }
 }
 
