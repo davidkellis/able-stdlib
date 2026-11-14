@@ -42,7 +42,8 @@ describe("able.json") { suite =>
           case err: Error => { raise err }
         }
       },
-      case err: Error => { raise err }
+      case err: Error => { raise err },
+      case _ => { raise "expected a JSON object" }
     }
   }
 

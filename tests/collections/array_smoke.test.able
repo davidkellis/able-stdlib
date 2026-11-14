@@ -36,13 +36,15 @@ fn check_basic_ops() -> void {
 
   arr.set(idx_out, 9) match {
     case _: IndexError => {},
-    case void => { raise "set should return IndexError when out of bounds" }
+    case void => { raise "set should return IndexError when out of bounds" },
+    case e: Error => { raise e }
   }
 
   idx1: i32 = 1
   arr.set(idx1, 7) match {
     case void => {},
-    case _: IndexError => { raise "set within bounds should return void" }
+    case _: IndexError => { raise "set within bounds should return void" },
+    case e: Error => { raise e }
   }
 
   arr.get(idx1) match {
@@ -151,7 +153,8 @@ fn check_slice() -> void {
       part.write_slot(0, 99)
       assert(values.read_slot(1) == 20, "slice storage should not alias its source")
     },
-    case _: IndexError => { raise "valid slice should not return IndexError" }
+    case _: IndexError => { raise "valid slice should not return IndexError" },
+    case e: Error => { raise e }
   }
 
   values.slice(2, 2) match {
@@ -159,16 +162,19 @@ fn check_slice() -> void {
       assert(empty.size() == 0, "empty slice should have no values")
       assert(empty.capacity() == 0, "empty slice should have zero capacity")
     },
-    case _: IndexError => { raise "empty slice should not return IndexError" }
+    case _: IndexError => { raise "empty slice should not return IndexError" },
+    case e: Error => { raise e }
   }
 
   values.slice(3, 2) match {
     case _: IndexError => {},
-    case _: Array i32 => { raise "reversed slice bounds should return IndexError" }
+    case _: Array i32 => { raise "reversed slice bounds should return IndexError" },
+    case e: Error => { raise e }
   }
   values.slice(0, 5) match {
     case _: IndexError => {},
-    case _: Array i32 => { raise "out-of-range slice end should return IndexError" }
+    case _: Array i32 => { raise "out-of-range slice end should return IndexError" },
+    case e: Error => { raise e }
   }
 }
 
