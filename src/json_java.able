@@ -1,0 +1,474 @@
+package json
+
+## The JVM implementation of parse and f64_field_means. On other targets
+## their extern bodies in json.able are used instead.
+
+import able.core.interfaces.{Error}
+import able.kernel.{Array}
+
+## JVM: a strict JSON parser. `parse` and `f64_field_means` below have Able
+## bodies, used where no extern is given, that call it through the
+## java_json_* externs.
+prelude java {
+final class AbleJson {
+  private AbleJson() {}
+
+  // Character codes, so the Able parser sees balanced braces in this prelude.
+  private static final char LBRACE = 123;
+  private static final char RBRACE = 125;
+  private static final char LBRACKET = 91;
+  private static final char RBRACKET = 93;
+
+  private static final Object NULL = new Object();
+
+  static final class Dom {
+    int[] codes;
+    String[] strings;
+    double[] numbers;
+  }
+
+  private static final ThreadLocal<Object[]> LAST = new ThreadLocal<>();
+
+  // The three java_json_* externs read one parse; the last releases it.
+  static Dom dom(String text) {
+    Object[] last = LAST.get();
+    if (last != null && last[0].equals(text)) {
+      return (Dom) last[1];
+    }
+    Dom dom = encode(new Parser(text).document());
+    LAST.set(new Object[] {text, dom});
+    return dom;
+  }
+
+  static Dom release(String text) {
+    Dom dom = dom(text);
+    LAST.remove();
+    return dom;
+  }
+
+  private static final class Parser {
+    private final String text;
+    private int index;
+
+    Parser(String text) {
+      this.text = text == null ? "" : text;
+    }
+
+    Object document() {
+      Object root = value(0);
+      skipWhitespace();
+      if (index != text.length()) {
+        throw fail("extra JSON value after top-level value");
+      }
+      return root;
+    }
+
+    private IllegalArgumentException fail(String message) {
+      return new IllegalArgumentException(message + " at offset " + index);
+    }
+
+    private void skipWhitespace() {
+      while (index < text.length()) {
+        char c = text.charAt(index);
+        if (c != ' ' && c != '\n' && c != '\r' && c != '\t') {
+          return;
+        }
+        index++;
+      }
+    }
+
+    private Object value(int depth) {
+      if (depth > 10000) {
+        throw fail("JSON nesting is too deep");
+      }
+      skipWhitespace();
+      if (index >= text.length()) {
+        throw fail("unexpected end of JSON input");
+      }
+      char c = text.charAt(index);
+      switch (c) {
+        case LBRACE: return object(depth);
+        case LBRACKET: return array(depth);
+        case '"': return string();
+        case 't': literal("true"); return Boolean.TRUE;
+        case 'f': literal("false"); return Boolean.FALSE;
+        case 'n': literal("null"); return NULL;
+        default:
+          if (c == '-' || (c >= '0' && c <= '9')) {
+            return number();
+          }
+          throw fail("invalid character '" + c + "' looking for beginning of value");
+      }
+    }
+
+    private void literal(String word) {
+      if (!text.startsWith(word, index)) {
+        throw fail("invalid literal");
+      }
+      index += word.length();
+    }
+
+    private java.util.TreeMap<String, Object> object(int depth) {
+      java.util.TreeMap<String, Object> entries = new java.util.TreeMap<>();
+      index++;
+      skipWhitespace();
+      if (index < text.length() && text.charAt(index) == RBRACE) {
+        index++;
+        return entries;
+      }
+      while (true) {
+        skipWhitespace();
+        if (index >= text.length() || text.charAt(index) != '"') {
+          throw fail("expected object key");
+        }
+        String key = string();
+        skipWhitespace();
+        if (index >= text.length() || text.charAt(index) != ':') {
+          throw fail("expected colon after object key");
+        }
+        index++;
+        entries.put(key, value(depth + 1)); // a repeated key keeps its last value
+        skipWhitespace();
+        if (index < text.length() && text.charAt(index) == ',') {
+          index++;
+          continue;
+        }
+        if (index < text.length() && text.charAt(index) == RBRACE) {
+          index++;
+          return entries;
+        }
+        throw fail("expected comma or end of object");
+      }
+    }
+
+    private java.util.ArrayList<Object> array(int depth) {
+      java.util.ArrayList<Object> values = new java.util.ArrayList<>();
+      index++;
+      skipWhitespace();
+      if (index < text.length() && text.charAt(index) == RBRACKET) {
+        index++;
+        return values;
+      }
+      while (true) {
+        values.add(value(depth + 1));
+        skipWhitespace();
+        if (index < text.length() && text.charAt(index) == ',') {
+          index++;
+          continue;
+        }
+        if (index < text.length() && text.charAt(index) == RBRACKET) {
+          index++;
+          return values;
+        }
+        throw fail("expected comma or end of array");
+      }
+    }
+
+    private String string() {
+      index++;
+      StringBuilder out = new StringBuilder();
+      while (index < text.length()) {
+        char c = text.charAt(index++);
+        if (c == '"') {
+          return out.toString();
+        }
+        if (c < 0x20) {
+          throw fail("invalid control character in string");
+        }
+        if (c != '\\') {
+          out.append(c);
+          continue;
+        }
+        if (index >= text.length()) {
+          break;
+        }
+        char escape = text.charAt(index++);
+        switch (escape) {
+          case '"': out.append('"'); break;
+          case '\\': out.append('\\'); break;
+          case '/': out.append('/'); break;
+          case 'b': out.append('\b'); break;
+          case 'f': out.append('\f'); break;
+          case 'n': out.append('\n'); break;
+          case 'r': out.append('\r'); break;
+          case 't': out.append('\t'); break;
+          case 'u': {
+            char unit = hex4();
+            if (Character.isHighSurrogate(unit) && text.startsWith("\\u", index)) {
+              int saved = index;
+              index += 2;
+              char low = hex4();
+              if (Character.isLowSurrogate(low)) {
+                out.append(unit).append(low);
+                break;
+              }
+              index = saved;
+            }
+            out.append(Character.isSurrogate(unit) ? '�' : unit);
+            break;
+          }
+          default:
+            throw fail("invalid escape in string");
+        }
+      }
+      throw fail("unterminated string");
+    }
+
+    private char hex4() {
+      if (index + 4 > text.length()) {
+        throw fail("invalid unicode escape");
+      }
+      int value = 0;
+      for (int i = 0; i < 4; i++) {
+        int digit = Character.digit(text.charAt(index++), 16);
+        if (digit < 0) {
+          throw fail("invalid unicode escape");
+        }
+        value = value * 16 + digit;
+      }
+      return (char) value;
+    }
+
+    private Double number() {
+      int start = index;
+      if (text.charAt(index) == '-') {
+        index++;
+      }
+      if (index < text.length() && text.charAt(index) == '0') {
+        index++;
+      } else if (!digits()) {
+        throw fail("invalid number");
+      }
+      if (index < text.length() && text.charAt(index) == '.') {
+        index++;
+        if (!digits()) {
+          throw fail("invalid number");
+        }
+      }
+      if (index < text.length() && (text.charAt(index) == 'e' || text.charAt(index) == 'E')) {
+        index++;
+        if (index < text.length() && (text.charAt(index) == '+' || text.charAt(index) == '-')) {
+          index++;
+        }
+        if (!digits()) {
+          throw fail("invalid number");
+        }
+      }
+      return Double.valueOf(Double.parseDouble(text.substring(start, index)));
+    }
+
+    private boolean digits() {
+      int start = index;
+      while (index < text.length() && text.charAt(index) >= '0' && text.charAt(index) <= '9') {
+        index++;
+      }
+      return index > start;
+    }
+  }
+
+  // Value codes: 0 null, 1 true, 2 false, 3 number, 4 string, 5 array and
+  // 6 object (each followed by its count; an object entry's key is the next
+  // string). Strings and numbers are taken in order from their own arrays.
+  private static Dom encode(Object root) {
+    java.util.ArrayList<Integer> codes = new java.util.ArrayList<>();
+    java.util.ArrayList<String> strings = new java.util.ArrayList<>();
+    java.util.ArrayList<Double> numbers = new java.util.ArrayList<>();
+    java.util.ArrayDeque<Object> pending = new java.util.ArrayDeque<>();
+    pending.push(root);
+    while (!pending.isEmpty()) {
+      Object value = pending.pop();
+      if (value instanceof KeyMark) {
+        strings.add(((KeyMark) value).key);
+      } else if (value == NULL) {
+        codes.add(0);
+      } else if (value instanceof Boolean) {
+        codes.add(((Boolean) value) ? 1 : 2);
+      } else if (value instanceof Double) {
+        codes.add(3);
+        numbers.add((Double) value);
+      } else if (value instanceof String) {
+        codes.add(4);
+        strings.add((String) value);
+      } else if (value instanceof java.util.List) {
+        java.util.List<?> list = (java.util.List<?>) value;
+        codes.add(5);
+        codes.add(list.size());
+        for (int i = list.size() - 1; i >= 0; i--) {
+          pending.push(list.get(i));
+        }
+      } else {
+        java.util.Map<?, ?> map = (java.util.Map<?, ?>) value;
+        codes.add(6);
+        codes.add(map.size());
+        java.util.ArrayList<java.util.Map.Entry<?, ?>> entries = new java.util.ArrayList<>(map.entrySet());
+        for (int i = entries.size() - 1; i >= 0; i--) {
+          pending.push(entries.get(i).getValue());
+          pending.push(new KeyMark((String) entries.get(i).getKey()));
+        }
+      }
+    }
+    Dom dom = new Dom();
+    dom.codes = new int[codes.size()];
+    for (int i = 0; i < dom.codes.length; i++) {
+      dom.codes[i] = codes.get(i);
+    }
+    dom.strings = strings.toArray(new String[0]);
+    dom.numbers = new double[numbers.size()];
+    for (int i = 0; i < dom.numbers.length; i++) {
+      dom.numbers[i] = numbers.get(i);
+    }
+    return dom;
+  }
+
+  private static final class KeyMark {
+    final String key;
+
+    KeyMark(String key) {
+      this.key = key;
+    }
+  }
+
+  // Mirrors the Go helper's checks and messages; fields missing from an item
+  // add nothing to its sums.
+  static double[] f64FieldMeans(String text, String arrayKey, String[] fieldNames) {
+    if (arrayKey == null || arrayKey.isEmpty()) {
+      throw new IllegalArgumentException("array key must not be empty");
+    }
+    if (fieldNames == null || fieldNames.length == 0) {
+      throw new IllegalArgumentException("field_names must not be empty");
+    }
+    for (String name : fieldNames) {
+      if (name == null || name.isEmpty()) {
+        throw new IllegalArgumentException("field name must not be empty");
+      }
+    }
+    Object root = new Parser(text).document();
+    if (!(root instanceof java.util.Map)) {
+      throw new IllegalArgumentException("invalid JSON object: expected top-level object");
+    }
+    Object target = ((java.util.Map<?, ?>) root).get(arrayKey);
+    if (target == null) {
+      throw new IllegalArgumentException("missing top-level array \"" + arrayKey + "\"");
+    }
+    if (!(target instanceof java.util.List)) {
+      throw new IllegalArgumentException("target value is not an array");
+    }
+    java.util.List<?> items = (java.util.List<?>) target;
+    if (items.isEmpty()) {
+      throw new IllegalArgumentException("array \"" + arrayKey + "\" is empty");
+    }
+    double[] sums = new double[fieldNames.length];
+    for (Object item : items) {
+      if (!(item instanceof java.util.Map)) {
+        throw new IllegalArgumentException("array item is not an object");
+      }
+      java.util.Map<?, ?> fields = (java.util.Map<?, ?>) item;
+      for (int i = 0; i < fieldNames.length; i++) {
+        Object value = fields.get(fieldNames[i]);
+        if (value == null) {
+          continue;
+        }
+        if (!(value instanceof Double)) {
+          throw new IllegalArgumentException("field \"" + fieldNames[i] + "\" is not a number");
+        }
+        sums[i] += (Double) value;
+      }
+    }
+    for (int i = 0; i < sums.length; i++) {
+      sums[i] /= items.size();
+    }
+    return sums;
+  }
+}
+}
+
+extern java fn java_json_codes(text: String) -> !Array i32 {
+  try { return AbleJson.dom(text).codes; }
+  catch (IllegalArgumentException error) { throw host_error(error.getMessage()); }
+}
+
+extern java fn java_json_strings(text: String) -> Array String {
+  return AbleJson.dom(text).strings;
+}
+
+extern java fn java_json_numbers(text: String) -> Array f64 {
+  return AbleJson.release(text).numbers;
+}
+
+extern java fn java_f64_field_means(text: String, array_key: String, field_names: Array String) -> !Array f64 {
+  try { return AbleJson.f64FieldMeans(text, array_key, field_names); }
+  catch (IllegalArgumentException error) { throw host_error(error.getMessage()); }
+}
+
+## Rebuilds a DOM from the Java parser's value codes, strings and numbers.
+struct JsonDomReader {
+  codes: Array i32,
+  texts: Array String,
+  values: Array f64,
+  code_at: i32,
+  text_at: i32,
+  value_at: i32
+}
+
+methods JsonDomReader {
+  fn take_code(self: Self) -> i32 {
+    code := self.codes.read_slot(self.code_at)
+    self.code_at = self.code_at + 1
+    code
+  }
+
+  fn take_text(self: Self) -> String {
+    text := self.texts.read_slot(self.text_at)
+    self.text_at = self.text_at + 1
+    text
+  }
+
+  fn take_value(self: Self) -> f64 {
+    value := self.values.read_slot(self.value_at)
+    self.value_at = self.value_at + 1
+    value
+  }
+
+  fn next(self: Self) -> JsonValue {
+    code := self.take_code()
+    if code == 0 { return JsonNull {} }
+    if code == 1 { return JsonBool { bool_value: true } }
+    if code == 2 { return JsonBool { bool_value: false } }
+    if code == 3 { return JsonNumber { number_value: self.take_value() } }
+    if code == 4 { return JsonString { string_value: self.take_text() } }
+    count := self.take_code()
+    if code == 5 {
+      items: Array JsonValue := Array.with_capacity(count)
+      index := 0
+      while index < count {
+        items.push(self.next())
+        index = index + 1
+      }
+      return JsonArray { array_values: items }
+    }
+    entries: Array JsonObjectEntry := Array.with_capacity(count)
+    index := 0
+    while index < count {
+      key := self.take_text()
+      entries.push(JsonObjectEntry { key, entry_value: self.next() })
+      index = index + 1
+    }
+    JsonObject { object_entries: entries }
+  }
+}
+
+fn parse(text: String) -> JsonError | JsonValue {
+  codes := java_json_codes(text) match {
+    case error: Error => { return JsonError { message: error.message() } },
+    case found: Array i32 => found
+  }
+  reader := JsonDomReader { codes, texts: java_json_strings(text), values: java_json_numbers(text), code_at: 0, text_at: 0, value_at: 0 }
+  reader.next()
+}
+
+fn f64_field_means(text: String, array_key: String, field_names: Array String) -> JsonError | Array f64 {
+  java_f64_field_means(text, array_key, field_names) match {
+    case error: Error => JsonError { message: error.message() },
+    case means: Array f64 => means
+  }
+}
