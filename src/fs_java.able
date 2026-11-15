@@ -123,3 +123,8 @@ fn fs_rename(source: String, destination: String) -> IOError | void { fs_java_st
 fn fs_copy_file(source: String, destination: String) -> IOError | void { fs_java_status(fs_java_copy_file(source, destination)) }
 fn fs_copy_dir(source: String, destination: String) -> IOError | void { fs_java_status(fs_java_copy_dir(source, destination)) }
 fn fs_touch(path: String) -> IOError | void { fs_java_status(fs_java_touch(path)) }
+
+extern java fn fs_read_lines_prefix_native(path: String, count: i32) -> !(?Array String) {
+  try { return FileSystem.readPrefixLines(path, count); }
+  catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
+}

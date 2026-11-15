@@ -523,16 +523,20 @@ struct BufferedReader {
   buffer: Array u8,
   offset: i32,
   eof: bool,
-  chunk_size: i32
+  chunk_size: i32,
+  line_state: ?IoHandle
 }
 
 methods BufferedReader {
   fn new(handle: IoHandle, chunk_size: ?i32) -> BufferedReader {
     size := chunk_size match { case nil => 4096, case n: i32 => if n <= 0 { 4096 } else { n } }
-    BufferedReader { handle, buffer: Array.new(), offset: 0, eof: false, chunk_size: size }
+    BufferedReader { handle, buffer: Array.new(), offset: 0, eof: false, chunk_size: size, line_state: io_line_state(handle, size) }
   }
 
   fn fill(self: Self) -> void {
+    ## The JVM line scanner buffers for itself; filling here would skip what
+    ## it has already read ahead.
+    self.line_state match { case _: IoHandle => { return }, case nil => {} }
     if self.eof { return }
     read(self.handle, self.chunk_size) match {
       case nil => {
@@ -548,6 +552,13 @@ methods BufferedReader {
   }
 
   fn read_line(self: Self) -> ?String {
+    self.line_state match {
+      case state: IoHandle => { return io_native_read_line(state) },
+      case nil => self.read_line_fallback()
+    }
+  }
+
+  fn read_line_fallback(self: Self) -> ?String {
     line := Array.new()
     loop {
       if self.offset < self.buffer.len() {

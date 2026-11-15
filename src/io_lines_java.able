@@ -1,0 +1,30 @@
+package io
+
+## Other targets keep the Able buffering and validation path.
+fn io_line_state(handle: IoHandle, chunk_size: i32) -> ?IoHandle { nil }
+
+extern java fn io_line_state(handle: IoHandle, chunk_size: i32) -> ?IoHandle {
+  return new FileText.Reader(handle, chunk_size);
+}
+
+extern java fn io_java_line_next(state: IoHandle) -> !(?String) {
+  try { return ((FileText.Reader)state).next(true); }
+  catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
+}
+
+extern java fn io_java_line_invalid(state: IoHandle) -> ?Array u8 {
+  return ((FileText.Reader)state).invalidBytes();
+}
+
+fn io_native_read_line(state: IoHandle) -> ?String {
+  io_java_line_next(state) match {
+    case error: Error => {
+      io_java_line_invalid(state) match {
+        ## Retain StringEncodingError, including its byte offset and message.
+        case bytes: Array u8 => bytes_to_string(bytes),
+        case nil => { raise io_java_error(error.message()) }
+      }
+    },
+    case value: ?String => value
+  }
+}
