@@ -1,0 +1,38 @@
+package string
+
+import able.kernel.{Array}
+
+## Strings already contain valid scalars; count UTF-8 widths without encoding.
+extern java fn string_byte_length(value: String) -> i64 {
+  return Str.lenBytes(value);
+}
+
+extern java fn string_contains(value: String, needle: String) -> bool {
+  return value.indexOf(needle) >= 0;
+}
+
+extern java fn string_starts_with(value: String, prefix: String) -> bool {
+  return value.startsWith(prefix);
+}
+
+extern java fn string_ends_with(value: String, suffix: String) -> bool {
+  return value.endsWith(suffix);
+}
+
+## Count literal, non-overlapping matches to size the host array exactly.
+extern java fn string_split_nonempty(value: String, delimiter: String) -> Array String {
+  int width = delimiter.length();
+  int count = 1;
+  for (int start = 0, hit; (hit = value.indexOf(delimiter, start)) >= 0; start = hit + width) {
+    count++;
+  }
+  String[] parts = new String[count];
+  int start = 0;
+  for (int i = 0; i < count - 1; i++) {
+    int hit = value.indexOf(delimiter, start);
+    parts[i] = value.substring(start, hit);
+    start = hit + width;
+  }
+  parts[count - 1] = value.substring(start);
+  return parts;
+}

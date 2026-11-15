@@ -1,0 +1,145 @@
+package string
+
+import able.kernel.{Array, __able_String_to_builtin}
+import able.collections.array
+
+private fn string_byte_length(value: String) -> i64 {
+  bytes := validated_bytes(value)
+  bytes.len() as i64
+}
+
+private fn string_contains(value: String, needle: String) -> bool {
+  haystack := validated_bytes(value)
+  target := validated_bytes(needle)
+  hay_len := haystack.len()
+  needle_len := target.len()
+  if needle_len == 0 { return true }
+  if needle_len > hay_len { return false }
+  pos := 0
+  loop {
+    if pos > hay_len - needle_len { break }
+    matched := true
+    j := 0
+    loop {
+      if j >= needle_len { break }
+      read_byte(haystack, pos + j) match {
+        case nil => { matched = false; break },
+        case hb: u8 => {
+          read_byte(target, j) match {
+            case nil => { matched = false; break },
+            case nb: u8 => {
+              if hb != nb { matched = false; break }
+            }
+          }
+        }
+      }
+      j = j + 1
+    }
+    if matched { return true }
+    pos = pos + 1
+  }
+  false
+}
+
+private fn string_split_fallback(value: String, delimiter: String) -> Array String {
+  haystack := validated_bytes(value)
+  needle := validated_bytes(delimiter)
+  hay_len := haystack.len()
+  needle_len := needle.len()
+  result: Array String := Array.new();
+
+  if needle_len == 0 {
+    offset := 0
+    while offset < hay_len {
+      end := next_grapheme_boundary(haystack, offset, hay_len)
+      result.push(__able_String_to_builtin(slice_bytes(haystack, offset, end)))
+      offset = end
+    }
+    return result
+  }
+
+  start := 0
+  pos := 0
+  loop {
+    if pos > hay_len - needle_len { break }
+    matched := true
+    j := 0
+    loop {
+      if j >= needle_len { break }
+      read_byte(haystack, pos + j) match {
+        case nil => { matched = false; break },
+        case hb: u8 => {
+          read_byte(needle, j) match {
+            case nil => { matched = false; break },
+            case nb: u8 => {
+              if hb != nb { matched = false; break }
+            }
+          }
+        }
+      }
+      j = j + 1
+    }
+    if matched {
+      segment := slice_bytes(haystack, start, pos)
+      result.push(__able_String_to_builtin(segment))
+      pos = pos + needle_len
+      start = pos
+    }
+    if !matched {
+      pos = pos + 1
+    }
+  }
+
+  tail := slice_bytes(haystack, start, hay_len)
+  result.push(__able_String_to_builtin(tail))
+
+  result
+}
+
+private fn string_starts_with(value: String, prefix: String) -> bool {
+  haystack := validated_bytes(value)
+  needle := validated_bytes(prefix)
+  if needle.len() > haystack.len() { return false }
+  compare_length := needle.len()
+  idx := 0
+  loop {
+    if idx >= compare_length { break }
+    read_byte(needle, idx) match {
+      case nil => { return false },
+      case pb: u8 => {
+        read_byte(haystack, idx) match {
+          case nil => { return false },
+          case sb: u8 => { if pb != sb { return false } }
+        }
+      }
+    }
+    idx = idx + 1
+  }
+  true
+}
+
+private fn string_ends_with(value: String, suffix: String) -> bool {
+  haystack := validated_bytes(value)
+  needle := validated_bytes(suffix)
+  if needle.len() > haystack.len() { return false }
+  offset := haystack.len() - needle.len()
+  idx := 0
+  loop {
+    if idx >= needle.len() { break }
+    read_byte(needle, idx) match {
+      case nil => { return false },
+      case sb: u8 => {
+        read_byte(haystack, offset + idx) match {
+          case nil => { return false },
+          case pb: u8 => { if sb != pb { return false } }
+        }
+      }
+    }
+    idx = idx + 1
+  }
+  true
+}
+
+private fn string_split_nonempty(value: String, delimiter: String) -> Array String {
+  string_split_fallback(value, delimiter)
+}

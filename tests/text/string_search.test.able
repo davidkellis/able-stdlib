@@ -1,0 +1,67 @@
+package string_search_specs
+
+import able.spec.*
+import able.text.string
+import able.collections.array
+
+describe("String byte length and literal search") { suite =>
+  suite.it("counts UTF-8 widths including NUL and supplementary scalars") { _ctx =>
+    expect("".len_bytes()).to(eq(0_u64))
+    expect("a\u{0}éπ日本😀".len_bytes()).to(eq(16_u64))
+    expect("e\u{301}".len_bytes()).to(eq(3_u64))
+  }
+
+  suite.it("searches literal Unicode and embedded NUL strings") { _ctx =>
+    text := "\u{0}é😀\u{0}"
+    expect(text.contains("é😀")).to(eq(true))
+    expect(text.contains("😀é")).to(eq(false))
+    expect(text.starts_with("\u{0}é")).to(eq(true))
+    expect(text.ends_with("😀\u{0}")).to(eq(true))
+    expect(text.contains("longer than the text")).to(eq(false))
+    expect("".contains("x")).to(eq(false))
+    expect("".contains("")).to(eq(true))
+    expect(text.starts_with("")).to(eq(true))
+    expect(text.ends_with("")).to(eq(true))
+  }
+
+  suite.it("preserves empty leading adjacent and trailing segments") { _ctx =>
+    parts := "😀é😀😀".split("😀")
+    expect(parts.len()).to(eq(4))
+    expect(parts.get(0)!!).to(eq(""))
+    expect(parts.get(1)!!).to(eq("é"))
+    expect(parts.get(2)!!).to(eq(""))
+    expect(parts.get(3)!!).to(eq(""))
+    expect(parts.get(4)).to(eq(nil))
+  }
+
+  suite.it("splits non-overlapping literal delimiters including NUL") { _ctx =>
+    parts := "aaaaa".split("aa")
+    expect(parts.len()).to(eq(3))
+    expect(parts.get(2)!!).to(eq("a"))
+    nuls := "a\u{0}ba\u{0}b".split("a\u{0}b")
+    expect(nuls.len()).to(eq(3))
+    expect(nuls.get(0)!!).to(eq(""))
+    expect(nuls.get(1)!!).to(eq(""))
+    expect(nuls.get(2)!!).to(eq(""))
+    expect("a.b".split(".").len()).to(eq(2))
+  }
+
+  suite.it("retains an empty or unmatched receiver as one segment") { _ctx =>
+    empty := "".split(",")
+    expect(empty.len()).to(eq(1))
+    expect(empty.get(0)!!).to(eq(""))
+    missing := "é😀".split("longer delimiter")
+    expect(missing.len()).to(eq(1))
+    expect(missing.get(0)!!).to(eq("é😀"))
+  }
+
+  suite.it("uses grapheme clusters for an empty delimiter") { _ctx =>
+    parts := "e\u{301}👩‍👩‍👧‍👦🇺🇸\r\n".split("")
+    expect(parts.len()).to(eq(4))
+    expect(parts.get(0)!!).to(eq("e\u{301}"))
+    expect(parts.get(1)!!).to(eq("👩‍👩‍👧‍👦"))
+    expect(parts.get(2)!!).to(eq("🇺🇸"))
+    expect(parts.get(3)!!).to(eq("\r\n"))
+    expect("".split("").len()).to(eq(0))
+  }
+}
