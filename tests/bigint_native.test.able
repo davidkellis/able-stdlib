@@ -62,4 +62,38 @@ describe("BigIntRef") { suite =>
     expect(result.to_string()).to(eq("24386526"))
   }
 
+  suite.it("corrects short quotients near an exact multiple before writing an aliased result") { _ctx =>
+    one := BigIntRef.one()
+    divisor := BigIntRef.one()
+    divisor.lsh(divisor, 192)
+    divisor.add(divisor, one)
+
+    dividend := BigIntRef.zero()
+    dividend.mul_i64(divisor, -7_i64)
+    dividend.add(dividend, one)
+    quotient := BigIntRef.zero()
+    quotient.div(dividend, divisor)
+    expect(quotient.to_i64()).to(eq(-6_i64))
+
+    dividend.sub(dividend, one)
+    divisor.div(dividend, divisor)
+    expect(divisor.to_i64()).to(eq(-7_i64))
+  }
+
+  suite.it("preserves wide products and signed word conversion with reused operands") { _ctx =>
+    one := BigIntRef.one()
+    wide := BigIntRef.one()
+    wide.lsh(wide, 65)
+    wide.add(wide, one)
+    min := -9223372036854775807_i64 - 1_i64
+    result := BigIntRef.new(min)
+    result.mul(wide, result)
+    expect(result.to_string()).to(eq("-340282366920938463472597979468622987264"))
+    expect(result.to_i64()).to(eq(min))
+
+    result.div_i64(result, min)
+    expect(result.compare(wide)).to(eq(0))
+    result.sub(wide, result)
+    expect(result.compare_i64(0)).to(eq(0))
+  }
 }
