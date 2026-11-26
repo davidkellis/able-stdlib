@@ -1,0 +1,52 @@
+package string
+
+import able.core.iteration.{Iterable, Iterator, IteratorEnd, SizedIterator}
+import able.kernel.{__able_char_to_codepoint}
+
+private struct StringUtf16CharsIter {
+  text: String,
+  offset: i32,
+  limit: i32
+}
+
+impl SizedIterator char for StringUtf16CharsIter {
+  fn next(self: Self) -> char | IteratorEnd {
+    if self.offset >= self.limit { return IteratorEnd {} }
+    value := string_utf16_scalar_at(self.text, self.offset)
+    self.offset = self.offset + (if __able_char_to_codepoint(value) >= 0x10000 { 2 } else { 1 })
+    value
+  }
+
+  fn size(self: Self) -> u64 {
+    string_utf16_scalar_count(self.text, self.offset, self.limit) as u64
+  }
+
+  fn close(self: Self) -> void { self.offset = self.limit }
+}
+
+impl Iterable char for StringUtf16CharsIter {
+  fn iterator(self: Self) -> (Iterator char) { self }
+}
+
+## Only construct this cursor on hosts that index String by UTF-16 code units.
+private fn string_utf16_length(value: String) -> i32 { -1 }
+
+private fn string_utf16_scalar_at(value: String, offset: i32) -> char {
+  raise "UTF-16 String cursor is unavailable"
+}
+
+private fn string_utf16_scalar_count(value: String, offset: i32, limit: i32) -> i32 {
+  raise "UTF-16 String cursor is unavailable"
+}
+
+extern java fn string_utf16_length(value: String) -> i32 {
+  return value.length();
+}
+
+extern java fn string_utf16_scalar_at(value: String, offset: i32) -> char {
+  return value.codePointAt(offset);
+}
+
+extern java fn string_utf16_scalar_count(value: String, offset: i32, limit: i32) -> i32 {
+  return value.codePointCount(offset, limit);
+}

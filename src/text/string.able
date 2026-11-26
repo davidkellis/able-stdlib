@@ -265,6 +265,10 @@ methods String {
   }
 
   fn chars(self: Self) -> (Iterator char) {
+    limit := string_utf16_length(self)
+    if limit >= 0 {
+      return StringUtf16CharsIter { text: self, offset: 0, limit: limit }
+    }
     data := validated_bytes(self)
     RawStringCharsIter { bytes: data, offset: 0, len_bytes: data.len() }
   }

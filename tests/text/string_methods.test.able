@@ -3,6 +3,7 @@ package string_methods_specs
 import able.spec.*
 import able.core.interfaces.{Error}
 import able.core.errors.{RangeError}
+import able.core.iteration.{IteratorEnd, SizedIterator}
 import able.text.string.{String}
 import able.collections.array
 
@@ -46,6 +47,35 @@ describe("String methods") { suite =>
     expect(parts.len()).to(eq(2))
     expect(parts.get(0)!!).to(eq("a"))
     expect(parts.get(1)!!).to(eq("b"))
+  }
+
+  suite.it("counts and consumes Unicode scalars independently") { _ctx =>
+    text := s("a😀é")
+    chars := text.chars() as SizedIterator char
+    other := text.chars() as SizedIterator char
+    expect(chars.size()).to(eq(3_u64))
+    chars.next() match {
+      case value: char => expect(value).to(eq('a')),
+      case _: IteratorEnd => { raise "missing ASCII scalar" }
+    }
+    chars.next() match {
+      case value: char => expect(value).to(eq('😀')),
+      case _: IteratorEnd => { raise "missing supplementary scalar" }
+    }
+    expect(chars.size()).to(eq(1_u64))
+    expect(other.size()).to(eq(3_u64))
+    chars.next() match {
+      case value: char => expect(value).to(eq('é')),
+      case _: IteratorEnd => { raise "missing BMP scalar" }
+    }
+    expect(chars.size()).to(eq(0_u64))
+    other.close()
+    other.close()
+    expect(other.size()).to(eq(0_u64))
+    other.next() match {
+      case _: IteratorEnd => {},
+      case _: char => { raise "closed iterator returned a scalar" }
+    }
   }
 
   suite.it("maps and filters characters eagerly") { _ctx =>
