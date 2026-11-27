@@ -46,9 +46,7 @@ extern go fn hex_string(value: String) -> String {
 }
 
 extern java fn hex(bytes: Array u8) -> String {
-  byte[] input = new byte[bytes.length];
-  for (int i = 0; i < bytes.length; i++) input[i] = (byte) bytes[i];
-  return AbleMd5.hex(input);
+  return AbleMd5.hex(bytes);
 }
 
 extern java fn hex_string(value: String) -> String {

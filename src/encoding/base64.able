@@ -17,18 +17,6 @@ import { TextDecoder } from "node:util";
 
 prelude java {
 final class AbleBase64 {
-  static byte[] bytes(short[] values) {
-    byte[] out = new byte[values.length];
-    for (int i = 0; i < values.length; i++) out[i] = (byte) values[i];
-    return out;
-  }
-
-  static short[] shorts(byte[] values) {
-    short[] out = new short[values.length];
-    for (int i = 0; i < values.length; i++) out[i] = (short) (values[i] & 0xff);
-    return out;
-  }
-
   // Go's StdEncoding decoder (encoding/base64 decodeQuantum), so offsets and
   // padding rules match the Go runtimes: padding is required, CR and LF are
   // skipped, and data after the padding is an error.
@@ -115,7 +103,7 @@ extern go fn encode(bytes: Array u8) -> String {
 }
 
 extern java fn encode(bytes: Array u8) -> String {
-  return java.util.Base64.getEncoder().encodeToString(AbleBase64.bytes(bytes));
+  return java.util.Base64.getEncoder().encodeToString(bytes);
 }
 
 extern typescript fn encode_bytes(bytes: Array u8) -> Array u8 {
@@ -131,7 +119,7 @@ extern go fn encode_bytes(bytes: Array u8) -> Array u8 {
 }
 
 extern java fn encode_bytes(bytes: Array u8) -> Array u8 {
-  return AbleBase64.shorts(java.util.Base64.getEncoder().encode(AbleBase64.bytes(bytes)));
+  return java.util.Base64.getEncoder().encode(bytes);
 }
 
 extern typescript fn encode_string(value: String) -> String {
@@ -203,11 +191,11 @@ extern go fn decode_string(value: String) -> DecodeError | String {
 
 ## JVM: the decoders return `!T` from Java and map failures to DecodeError.
 extern java fn java_decode(value: String) -> !Array u8 {
-  return AbleBase64.shorts(AbleBase64.decode(value.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+  return AbleBase64.decode(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
 }
 
 extern java fn java_decode_bytes(value: Array u8) -> !Array u8 {
-  return AbleBase64.shorts(AbleBase64.decode(AbleBase64.bytes(value)));
+  return AbleBase64.decode(value);
 }
 
 extern java fn java_decode_string(value: String) -> !String {
