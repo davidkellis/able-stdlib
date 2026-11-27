@@ -43,7 +43,8 @@ describe("UInt128") { suite =>
     remainder := product.rem(y)
     expect(remainder.is_zero()).to(be_truthy())
 
-    expect(fn() { x.mul(UInt128.from_u128(340282366920938463463374607431768211456_u128)) }).to(raise_error())
+    ## x * 1001 exceeds 2^128 - 1.
+    expect(fn() { x.mul(UInt128.from_u128(1001_u128)) }).to(raise_error())
     expect(fn() { x.div(UInt128.zero()) }).to(raise_error())
   }
 
