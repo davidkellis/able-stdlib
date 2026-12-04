@@ -17,6 +17,16 @@ impl Error for UnwrapError {
   fn cause(self: Self) -> ?Error { nil }
 }
 
+## Raised in dynamic code when a declaration, assignment or `for` pattern fails
+## to match, a `match` has no matching clause, or a call argument or return
+## does not fit its type (spec §5.1, §6.10). The message says which.
+struct MatchError { message: String }
+
+impl Error for MatchError {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
 impl Error for DivisionByZeroError {
   fn message(self: Self) -> String { "division by zero" }
   fn cause(self: Self) -> ?Error { nil }
