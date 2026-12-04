@@ -183,9 +183,9 @@ methods String {
       case value: i32 => offset = value
     }
     target_end := bytes.len()
-    if length != nil {
-      if length < 0 { return RangeError { message: "substring length must be non-negative" } }
-      limit := start + length
+    if count: i32 = length {
+      if count < 0 { return RangeError { message: "substring length must be non-negative" } }
+      limit := start + count
       if limit > total_chars { return RangeError { message: "substring range out of bounds" } }
       codepoint_offset(bytes, bytes.len(), limit) match {
         case err: Error => { return err },
