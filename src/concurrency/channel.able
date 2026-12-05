@@ -37,9 +37,10 @@ impl Error for ChannelTimeout {
 
 private fn channel_each<T>(channel: Channel T, visit: T -> void) -> void {
   loop {
-    received := channel.receive()
-    if received == nil { break }
-    visit(received)
+    channel.receive() match {
+      case nil => { break },
+      case received: T => visit(received)
+    }
   }
 }
 
