@@ -2,6 +2,7 @@ package linked_list
 import able.kernel.{Array}
 import able.collections.array
 import able.core.interfaces.{Default, Extend}
+import able.kernel.{PartialEq, Eq, Hash, Hasher}
 import able.core.iteration.{Iterable, Iterator, IteratorEnd, Enumerable}
 
 struct ListNode T {
@@ -186,3 +187,49 @@ impl Iterable T for LinkedList T {
 }
 
 impl Enumerable A for LinkedList {}
+
+impl PartialEq (LinkedList T) for LinkedList T where T: PartialEq T {
+  fn eq(self: Self, other: LinkedList T) -> bool { linked_list_elements_equal(self, other) }
+}
+
+impl Eq for LinkedList T where T: Eq {
+  fn eq(self: Self, other: Self) -> bool { linked_list_elements_equal(self, other) }
+}
+
+impl Hash for LinkedList T where T: Hash {
+  fn hash(self: Self, hasher: Hasher) -> void {
+    hasher.write_i32(self.length)
+    current := self.head
+    loop {
+      current match {
+        case nil => { break },
+        case node: ListNode T => {
+          node.value.hash(hasher)
+          current = node.next
+        }
+      }
+    }
+  }
+}
+
+private fn linked_list_elements_equal<T>(left: LinkedList T, right: LinkedList T) -> bool where T: PartialEq T {
+  if left.length != right.length { return false }
+  a := left.head
+  b := right.head
+  loop {
+    a match {
+      case nil => { break },
+      case x: ListNode T => {
+        b match {
+          case nil => { return false },
+          case y: ListNode T => {
+            if x.value != y.value { return false }
+            a = x.next
+            b = y.next
+          }
+        }
+      }
+    }
+  }
+  true
+}

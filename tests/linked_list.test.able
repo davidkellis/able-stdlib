@@ -4,6 +4,7 @@ import able.spec.*
 import able.kernel.{Array}
 import able.collections.array
 import able.collections.linked_list.{LinkedList, ListNode}
+import able.collections.hash_map.{HashMap}
 
 describe("LinkedList") { suite =>
   suite.it("pushes and pops from both ends") { _ctx =>
@@ -33,5 +34,24 @@ describe("LinkedList") { suite =>
     list.each(fn(value: i32) -> void { acc.push(value) })
     expect(acc.get(0)).to(eq(1))
     expect(acc.get(1)).to(eq(3))
+  }
+
+  suite.it("is equal and hashable when its elements are") { _ctx =>
+    a := LinkedList.from([1, 2, 3])
+    expect(a == LinkedList.from([1, 2, 3])).to(be_truthy())
+    expect(a != LinkedList.from([1, 3, 2])).to(be_truthy())
+    expect(a == LinkedList.from([1, 2])).to(be_false())
+    built: LinkedList i32 := LinkedList.new()
+    built.push_back(2)
+    built.push_front(1)
+    built.push_back(3)
+    expect(built == a).to(be_truthy())
+    nested := LinkedList.from([LinkedList.from([1]), LinkedList.from([2])])
+    expect(nested == LinkedList.from([LinkedList.from([1]), LinkedList.from([2])])).to(be_truthy())
+    counts: HashMap (LinkedList i32) i32 := HashMap.new()
+    counts.set(a, 7)
+    expect(counts.get(built)).to(eq(7))
+    built.pop_back()
+    expect(counts.contains(built)).to(be_false())
   }
 }

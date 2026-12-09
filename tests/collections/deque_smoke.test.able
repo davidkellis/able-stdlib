@@ -2,6 +2,7 @@ package deque_tests
 
 import able.collections.deque.{Deque}
 import able.core.iteration.{IteratorEnd}
+import able.collections.hash_map.{HashMap}
 
 fn assert(condition: bool, message: String) -> void {
   if condition { return }
@@ -70,9 +71,27 @@ fn check_iteration_and_growth() -> void {
   assert(for_sum == sum, "Enumerable.each should power for-in loops")
 }
 
+fn check_equality_and_hashing() -> void {
+  wrapped: Deque i32 := Deque.with_capacity(4)
+  wrapped.push_back(2)
+  wrapped.push_back(3)
+  wrapped.push_front(1)
+  assert(wrapped == Deque.from([1, 2, 3]), "deques with the same elements in order should be equal")
+  assert(wrapped != Deque.from([1, 3, 2]), "order should matter")
+  assert(!(wrapped == Deque.from([1, 2])), "deques of different lengths should differ")
+  nested := Deque.from([Deque.from([1]), Deque.from([2])])
+  assert(nested == Deque.from([Deque.from([1]), Deque.from([2])]), "nested deques should compare by contents")
+  counts: HashMap (Deque i32) i32 := HashMap.new()
+  counts.set(Deque.from([1, 2, 3]), 7)
+  expect_i32(counts.get(wrapped), 7, "an equal deque should find the same map entry")
+  wrapped.pop_back()
+  assert(!counts.contains(wrapped), "a shorter deque should not find the entry")
+}
+
 fn main() -> void {
   check_push_and_pop()
   check_iteration_and_growth()
+  check_equality_and_hashing()
 }
 
 main()

@@ -3,6 +3,7 @@ package vector_specs
 import able.spec.assertions.{AssertionError}
 import able.spec.*
 import able.collections.vector.{Vector}
+import able.collections.hash_map.{HashMap}
 
 describe("Vector") { suite =>
   suite.it("pushes values and reads them back") { _ctx =>
@@ -56,5 +57,29 @@ describe("Vector") { suite =>
     sum := 0
     popped.rest.each(fn(value: i32) -> void { sum = sum + value })
     expect(sum).to(eq(741)) ## sum 0..38
+  }
+
+  suite.it("is equal and hashable when its elements are") { _ctx =>
+    a := Vector.from([1, 2, 3])
+    expect(a == Vector.from([1, 2, 3])).to(be_truthy())
+    expect(a != Vector.from([1, 2, 4])).to(be_truthy())
+    expect(a == Vector.from([1, 2])).to(be_false())
+    ## Across the tail boundary (more than 32 elements).
+    long: Vector i32 := Vector.new()
+    other: Vector i32 := Vector.new()
+    i := 0
+    while i < 40 {
+      long = long.push(i)
+      other = other.push(i)
+      i = i + 1
+    }
+    expect(long == other).to(be_truthy())
+    expect(long == other.set(3, 99)).to(be_false())
+    expect(long == other.without_last()).to(be_false())
+    expect(Vector.from([Vector.from([1]), Vector.from([2])]) == Vector.from([Vector.from([1]), Vector.from([2])])).to(be_truthy())
+    counts: HashMap (Vector i32) i32 := HashMap.new()
+    counts.set(long, 7)
+    expect(counts.get(other)).to(eq(7))
+    expect(counts.contains(a)).to(be_false())
   }
 }

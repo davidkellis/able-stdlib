@@ -4,6 +4,7 @@ import able.spec.assertions.{AssertionError}
 import able.spec.*
 import able.collections.list.{List}
 import able.collections.array
+import able.collections.hash_map.{HashMap}
 
 describe("List") { suite =>
   suite.it("supports prepend/head/tail with structural sharing") { _ctx =>
@@ -60,5 +61,18 @@ describe("List") { suite =>
     expect(arr.len()).to(eq(3))
     expect(arr.get(0)).to(eq(3))
     expect(arr.get(2)).to(eq(1))
+  }
+
+  suite.it("is equal and hashable when its elements are") { _ctx =>
+    a := List.from([1, 2, 3])
+    expect(a == List.from([1, 2, 3])).to(be_truthy())
+    expect(a != List.from([3, 2, 1])).to(be_truthy())
+    expect(a == List.from([1, 2])).to(be_false())
+    expect(List.from([List.from([1]), List.from([2, 3])]) == List.from([List.from([1]), List.from([2, 3])])).to(be_truthy())
+    expect(List.from([List.from([1]), List.from([2, 3])]) == List.from([List.from([1]), List.from([3, 2])])).to(be_false())
+    counts: HashMap (List i32) i32 := HashMap.new()
+    counts.set(a, 7)
+    expect(counts.get(List.from([1, 2, 3]))).to(eq(7))
+    expect(counts.contains(List.from([1, 2]))).to(be_false())
   }
 }

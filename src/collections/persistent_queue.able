@@ -3,6 +3,7 @@ package persistent_queue
 import able.collections.list.{List}
 import able.core.iteration.{Iterable, Enumerable, Popped}
 import able.core.interfaces.{Default, Extend}
+import able.kernel.{PartialEq, Eq, Hash, Hasher}
 
 ## A persistent first-in, first-out queue (two lists). Operations are
 ## amortized O(1).
@@ -89,3 +90,25 @@ impl Iterable T for PersistentQueue T {
 }
 
 impl Enumerable A for PersistentQueue {}
+
+impl PartialEq (PersistentQueue T) for PersistentQueue T where T: PartialEq T {
+  fn eq(self: Self, other: PersistentQueue T) -> bool {
+    self.count == other.count && queue_in_order(self) == queue_in_order(other)
+  }
+}
+
+impl Eq for PersistentQueue T where T: Eq {
+  fn eq(self: Self, other: Self) -> bool {
+    self.count == other.count && queue_in_order(self) == queue_in_order(other)
+  }
+}
+
+## Hashes as the list of its elements, front to back.
+impl Hash for PersistentQueue T where T: Hash {
+  fn hash(self: Self, hasher: Hasher) -> void { queue_in_order(self).hash(hasher) }
+}
+
+## The elements front to back (the front list, then the back list reversed).
+private fn queue_in_order<T>(queue: PersistentQueue T) -> List T {
+  queue.front.concat(queue.back.reverse())
+}

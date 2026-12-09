@@ -2,6 +2,7 @@ package list
 import able.kernel.{Array}
 import able.collections.array
 import able.core.interfaces.{Default, Extend}
+import able.kernel.{PartialEq, Eq, Hash, Hasher}
 import able.core.iteration.{Iterable, Iterator, IteratorEnd, Enumerable}
 
 struct ListNode T {
@@ -183,3 +184,49 @@ impl Iterable T for List T {
 }
 
 impl Enumerable A for List {}
+
+impl PartialEq (List T) for List T where T: PartialEq T {
+  fn eq(self: Self, other: List T) -> bool { list_elements_equal(self, other) }
+}
+
+impl Eq for List T where T: Eq {
+  fn eq(self: Self, other: Self) -> bool { list_elements_equal(self, other) }
+}
+
+impl Hash for List T where T: Hash {
+  fn hash(self: Self, hasher: Hasher) -> void {
+    hasher.write_i32(self.count)
+    current := self.head
+    loop {
+      current match {
+        case nil => { break },
+        case node => {
+          node.value.hash(hasher)
+          current = node.next
+        }
+      }
+    }
+  }
+}
+
+private fn list_elements_equal<T>(left: List T, right: List T) -> bool where T: PartialEq T {
+  if left.count != right.count { return false }
+  a := left.head
+  b := right.head
+  loop {
+    a match {
+      case nil => { break },
+      case x => {
+        b match {
+          case nil => { return false },
+          case y => {
+            if x.value != y.value { return false }
+            a = x.next
+            b = y.next
+          }
+        }
+      }
+    }
+  }
+  true
+}

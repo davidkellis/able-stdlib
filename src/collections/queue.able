@@ -1,6 +1,7 @@
 package queue
 import able.collections.deque.*
 import able.core.interfaces.{Clone, Default, Extend}
+import able.kernel.{PartialEq, Eq, Hash, Hasher}
 import able.core.iteration.{Iterable, Iterator, Enumerable}
 
 ## A mutable first-in, first-out queue. Operations are amortized O(1).
@@ -77,3 +78,16 @@ impl<T> Iterable T for Queue T {
 }
 
 impl<A> Enumerable A for Queue {}
+
+## Queues compare and hash as their deques: front to back.
+impl<T> PartialEq (Queue T) for Queue T where T: PartialEq T {
+  fn eq(self: Self, other: Queue T) -> bool { self.data == other.data }
+}
+
+impl<T> Eq for Queue T where T: Eq {
+  fn eq(self: Self, other: Self) -> bool { self.data == other.data }
+}
+
+impl<T> Hash for Queue T where T: Hash {
+  fn hash(self: Self, hasher: Hasher) -> void { self.data.hash(hasher) }
+}

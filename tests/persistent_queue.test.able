@@ -4,6 +4,7 @@ import able.spec.*
 import able.kernel.{Array}
 import able.collections.array
 import able.collections.persistent_queue.{PersistentQueue}
+import able.collections.hash_map.{HashMap}
 
 describe("PersistentQueue") { suite =>
   suite.it("enqueues and peeks") { _ctx =>
@@ -35,5 +36,23 @@ describe("PersistentQueue") { suite =>
     queue.each(fn(value: i32) -> void { acc.push(value) })
     expect(acc.get(0)).to(eq(10))
     expect(acc.get(2)).to(eq(30))
+  }
+
+  suite.it("is equal and hashable when its elements are, in order") { _ctx =>
+    a := PersistentQueue.from([1, 2, 3])
+    ## The same elements split differently between the front and back lists.
+    split: PersistentQueue i32 := PersistentQueue.from([0, 1, 2]).dequeue() match {
+      case nil => PersistentQueue.new(),
+      case popped => popped.rest.enqueue(3)
+    }
+    expect(split == a).to(be_truthy())
+    expect(a != PersistentQueue.from([3, 2, 1])).to(be_truthy())
+    expect(a == PersistentQueue.from([1, 2])).to(be_false())
+    nested := PersistentQueue.from([PersistentQueue.from([1]), PersistentQueue.from([2])])
+    expect(nested == PersistentQueue.from([PersistentQueue.from([1]), PersistentQueue.from([2])])).to(be_truthy())
+    counts: HashMap (PersistentQueue i32) i32 := HashMap.new()
+    counts.set(a, 7)
+    expect(counts.get(split)).to(eq(7))
+    expect(counts.contains(PersistentQueue.from([1, 2]))).to(be_false())
   }
 }

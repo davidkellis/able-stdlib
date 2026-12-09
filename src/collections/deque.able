@@ -2,6 +2,7 @@ package deque
 import able.kernel.{Array}
 import able.collections.array
 import able.core.interfaces.{Clone, Default, Extend}
+import able.kernel.{PartialEq, Eq, Hash, Hasher}
 import able.core.iteration.{Iterable, Iterator, Enumerable}
 
 ## A mutable double-ended queue on a growable ring buffer. Pushes and pops
@@ -187,3 +188,37 @@ impl Iterable T for Deque T {
 }
 
 impl Enumerable A for Deque {}
+
+impl PartialEq (Deque T) for Deque T where T: PartialEq T {
+  fn eq(self: Self, other: Deque T) -> bool { deque_elements_equal(self, other) }
+}
+
+impl Eq for Deque T where T: Eq {
+  fn eq(self: Self, other: Self) -> bool { deque_elements_equal(self, other) }
+}
+
+impl Hash for Deque T where T: Hash {
+  fn hash(self: Self, hasher: Hasher) -> void {
+    hasher.write_i32(self.count)
+    i := 0
+    while i < self.count {
+      deque_read(self, i).hash(hasher)
+      i = i + 1
+    }
+  }
+}
+
+## The element `offset` places from the front, which must be in range.
+private fn deque_read<T>(deque: Deque T, offset: i32) -> T {
+  deque.data.read_slot(wrap_index(deque.head + offset, deque.capacity()))
+}
+
+private fn deque_elements_equal<T>(left: Deque T, right: Deque T) -> bool where T: PartialEq T {
+  if left.count != right.count { return false }
+  i := 0
+  while i < left.count {
+    if deque_read(left, i) != deque_read(right, i) { return false }
+    i = i + 1
+  }
+  true
+}
