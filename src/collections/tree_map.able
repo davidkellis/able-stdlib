@@ -7,7 +7,7 @@ import able.core.iteration.{Iterable, Iterator}
 
 ## A mutable map ordered by key. Iteration visits entries in ascending key
 ## order. Backed by a sorted array: lookups are O(log n), updates O(n).
-struct TreeMap K V {
+struct TreeMap K V where K: Ord {
   entries: Array (MapEntry K V)
 }
 

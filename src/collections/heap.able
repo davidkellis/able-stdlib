@@ -6,7 +6,7 @@ import able.core.iteration.{Iterable}
 
 ## A mutable binary min-heap: `pop` and `peek` give the smallest value.
 ## `push` and `pop` are O(log n), `peek` O(1).
-struct Heap T {
+struct Heap T where T: Ord {
   data: Array T
 }
 

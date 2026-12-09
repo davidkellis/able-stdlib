@@ -7,7 +7,7 @@ import able.core.iteration.{Iterable, Iterator, Enumerable}
 import able.core.interfaces.{Ord, Clone, Default, Extend}
 
 ## A mutable set ordered by value. Iteration visits values in ascending order.
-struct TreeSet T {
+struct TreeSet T where T: Ord {
   map: TreeMap T bool
 }
 
