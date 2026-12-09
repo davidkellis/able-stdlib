@@ -1,5 +1,5 @@
 package hash_set
-import able.kernel.{Array}
+import able.kernel.{Array, KernelHasher, Hasher}
 import able.collections.array
 import able.collections.hash_map.*
 import able.collections.set.{Set}
@@ -175,6 +175,33 @@ impl Iterable T for HashSet T where T: Hash + Eq {
 }
 
 impl Enumerable A for HashSet where A: Hash + Eq {}
+
+## Sets are equal when they hold the same values, whatever their order.
+impl Eq for HashSet T where T: Hash + Eq {
+  fn eq(self: Self, other: Self) -> bool {
+    if self.len() != other.len() { return false }
+    equal := true
+    visit_keys(self.map, fn(value: T) -> void {
+      if equal && !other.contains(value) { equal = false }
+    })
+    equal
+  }
+}
+
+## Value hashes are combined with XOR so the result does not depend on
+## iteration order.
+impl Hash for HashSet T where T: Hash + Eq {
+  fn hash(self: Self, hasher: Hasher) -> void {
+    combined: u64 := 0_u64
+    visit_keys(self.map, fn(value: T) -> void {
+      element := KernelHasher.new()
+      value.hash(element)
+      combined = combined .^ element.finish()
+    })
+    hasher.write_i32(self.len())
+    hasher.write_u64(combined)
+  }
+}
 
 impl Iterator T for HashSetIterator T {
   fn next(self: Self) -> T | IteratorEnd {

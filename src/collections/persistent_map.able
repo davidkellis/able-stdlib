@@ -1,6 +1,6 @@
 package persistent_map
 
-import able.kernel.{Array, KernelHasher}
+import able.kernel.{Array, KernelHasher, PartialEq, Hasher}
 import able.collections.array
 import able.collections.map.{MapEntry}
 import able.core.iteration.{Iterable, Iterator, Enumerable}
@@ -493,6 +493,48 @@ impl Iterable (MapEntry K V) for PersistentMap K V where K: Hash + Eq + Clone, V
   }
 }
 
+impl PartialEq (PersistentMap K V) for PersistentMap K V where K: Hash + Eq + Clone, V: Clone + PartialEq V {
+  fn eq(self: Self, other: PersistentMap K V) -> bool { persistent_map_entries_equal(self, other) }
+}
+
+impl Eq for PersistentMap K V where K: Hash + Eq + Clone, V: Clone + Eq {
+  fn eq(self: Self, other: Self) -> bool { persistent_map_entries_equal(self, other) }
+}
+
+## Entry hashes are combined with XOR so the result does not depend on
+## iteration order.
+impl Hash for PersistentMap K V where K: Hash + Eq + Clone, V: Clone + Hash {
+  fn hash(self: Self, hasher: Hasher) -> void {
+    combined: u64 := 0_u64
+    hamt_each(self.root, fn(entry: MapEntry K V) -> void {
+      element := KernelHasher.new()
+      entry.key.hash(element)
+      entry.value.hash(element)
+      combined = combined .^ element.finish()
+    })
+    hasher.write_i32(self.count)
+    hasher.write_u64(combined)
+  }
+}
+
+## The same number of entries and, for every key, an equal value.
+private fn persistent_map_entries_equal<K, V>(left: PersistentMap K V, right: PersistentMap K V) -> bool where K: Hash + Eq + Clone, V: Clone + PartialEq V {
+  if left.count != right.count { return false }
+  equal := true
+  hamt_each(left.root, fn(entry: MapEntry K V) -> void {
+    if equal {
+      if right.contains(entry.key) {
+        mine: ?V := entry.value
+        theirs: ?V := right.get(entry.key)
+        if mine != theirs { equal = false }
+      } else {
+        equal = false
+      }
+    }
+  })
+  equal
+}
+
 impl Default for PersistentMap K V where K: Hash + Eq + Clone, V: Clone {
   fn default() -> PersistentMap K V { PersistentMap.new() }
 }
@@ -615,6 +657,33 @@ impl Iterable T for PersistentSet T where T: Hash + Eq + Clone {
 }
 
 impl Enumerable A for PersistentSet where A: Hash + Eq + Clone {}
+
+## Sets are equal when they hold the same values, whatever their order.
+impl Eq for PersistentSet T where T: Hash + Eq + Clone {
+  fn eq(self: Self, other: Self) -> bool {
+    if self.len() != other.len() { return false }
+    equal := true
+    hamt_each(self.map.root, fn(entry: MapEntry T nil) -> void {
+      if equal && !other.contains(entry.key) { equal = false }
+    })
+    equal
+  }
+}
+
+## Value hashes are combined with XOR so the result does not depend on
+## iteration order.
+impl Hash for PersistentSet T where T: Hash + Eq + Clone {
+  fn hash(self: Self, hasher: Hasher) -> void {
+    combined: u64 := 0_u64
+    hamt_each(self.map.root, fn(entry: MapEntry T nil) -> void {
+      element := KernelHasher.new()
+      entry.key.hash(element)
+      combined = combined .^ element.finish()
+    })
+    hasher.write_i32(self.len())
+    hasher.write_u64(combined)
+  }
+}
 
 methods PersistentSetBuilder T where T: Hash + Eq + Clone {
   fn new() -> PersistentSetBuilder T {

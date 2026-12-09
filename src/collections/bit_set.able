@@ -1,5 +1,5 @@
 package bit_set
-import able.kernel.{Array}
+import able.kernel.{Array, KernelHasher, Eq, Hash, Hasher}
 import able.collections.array
 import able.core.interfaces.{Default, Extend, Clone}
 import able.core.iteration.{Iterable, Iterator}
@@ -166,5 +166,31 @@ impl Iterable i32 for BitSet {
         idx = idx + 1
       }
     }
+  }
+}
+
+## Sets are equal when they hold the same values, whatever their capacity.
+impl Eq for BitSet {
+  fn eq(self: Self, other: Self) -> bool {
+    if self.len() != other.len() { return false }
+    equal := true
+    visit_bits(self, fn(bit: i32) -> void {
+      if equal && !other.contains(bit) { equal = false }
+    })
+    equal
+  }
+}
+
+## Value hashes are combined with XOR, like the other sets.
+impl Hash for BitSet {
+  fn hash(self: Self, hasher: Hasher) -> void {
+    combined: u64 := 0_u64
+    visit_bits(self, fn(bit: i32) -> void {
+      element := KernelHasher.new()
+      bit.hash(element)
+      combined = combined .^ element.finish()
+    })
+    hasher.write_i32(self.len())
+    hasher.write_u64(combined)
   }
 }

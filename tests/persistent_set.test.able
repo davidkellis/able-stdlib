@@ -2,6 +2,8 @@ package persistent_set_specs
 
 import able.spec.*
 import able.collections.persistent_map.{PersistentSet, PersistentSetBuilder}
+import able.collections.hash_map.{HashMap}
+import able.collections.bit_set.{BitSet}
 
 describe("PersistentSet") { suite =>
   suite.it("inserts, removes, and preserves structural sharing") { _ctx =>
@@ -39,5 +41,19 @@ describe("PersistentSet") { suite =>
     set := builder.finish()
     expect(set.len()).to(eq(2))
     expect(set.contains("alpha")).to(be_truthy())
+  }
+
+  suite.it("is equal and hashable by its members, in any order") { _ctx =>
+    a := PersistentSet.from([1, 2, 3])
+    expect(PersistentSet.from([3, 1, 2]) == a).to(be_truthy())
+    expect(a != PersistentSet.from([1, 2, 4])).to(be_truthy())
+    expect(a == PersistentSet.from([1, 2])).to(be_false())
+    expect(a.remove(3).add(3) == a).to(be_truthy())
+    nested := PersistentSet.from([BitSet.from([1]), BitSet.from([2, 3])])
+    expect(nested == PersistentSet.from([BitSet.from([3, 2]), BitSet.from([1])])).to(be_truthy())
+    counts: HashMap (PersistentSet i32) i32 := HashMap.new()
+    counts.set(a, 7)
+    expect(counts.get(PersistentSet.from([2, 3, 1]))).to(eq(7))
+    expect(counts.contains(PersistentSet.from([1, 2]))).to(be_false())
   }
 }

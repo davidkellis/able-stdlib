@@ -2,6 +2,8 @@ package hash_set_specs
 
 import able.spec.*
 import able.collections.hash_set.{HashSet}
+import able.collections.hash_map.{HashMap}
+import able.collections.list.{List}
 
 describe("HashSet") { suite =>
   suite.it("adds, removes, and checks membership") { _ctx =>
@@ -83,5 +85,19 @@ describe("HashSet") { suite =>
     mapped := set.map(fn(value: i32) -> i32 { value + 1 })
     expect(mapped.contains(2)).to(be_truthy())
     expect(mapped.contains(3)).to(be_truthy())
+  }
+
+  suite.it("is equal and hashable by its members, in any order") { _ctx =>
+    a := HashSet.from([1, 2, 3])
+    expect(HashSet.from([3, 1, 2]) == a).to(be_truthy())
+    expect(a != HashSet.from([1, 2, 4])).to(be_truthy())
+    expect(a == HashSet.from([1, 2])).to(be_false())
+    nested := HashSet.from([List.from([1, 2]), List.from([3])])
+    expect(nested == HashSet.from([List.from([3]), List.from([1, 2])])).to(be_truthy())
+    expect(nested == HashSet.from([List.from([3]), List.from([2, 1])])).to(be_false())
+    counts: HashMap (HashSet i32) i32 := HashMap.new()
+    counts.set(a, 7)
+    expect(counts.get(HashSet.from([2, 3, 1]))).to(eq(7))
+    expect(counts.contains(HashSet.from([1, 2]))).to(be_false())
   }
 }

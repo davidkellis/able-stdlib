@@ -4,6 +4,7 @@ import able.spec.assertions.{AssertionError}
 import able.spec.*
 import able.collections.persistent_map.{PersistentMap, PersistentMapBuilder}
 import able.core.interfaces.{Hash, Hasher, Eq, Clone}
+import able.collections.hash_map.{HashMap}
 
 struct BadKey {
   label: String
@@ -84,5 +85,18 @@ describe("PersistentMap") { suite =>
     map := builder.finish()
     expect(map.len()).to(eq(2))
     expect(map.get("y")).to(eq(20))
+  }
+
+  suite.it("is equal and hashable by its entries, in any order") { _ctx =>
+    a: PersistentMap String i32 := PersistentMap.new().set("x", 1).set("y", 2)
+    b: PersistentMap String i32 := PersistentMap.new().set("y", 2).set("x", 1)
+    expect(a == b).to(be_truthy())
+    expect(a != b.set("y", 3)).to(be_truthy())
+    expect(a == b.remove("y")).to(be_false())
+    ## Nested: maps as keys of another map.
+    counts: HashMap (PersistentMap String i32) i32 := HashMap.new()
+    counts.set(a, 7)
+    expect(counts.get(b)).to(eq(7))
+    expect(counts.contains(b.set("z", 0))).to(be_false())
   }
 }

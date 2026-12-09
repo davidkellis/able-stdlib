@@ -4,6 +4,7 @@ import able.spec.*
 import able.collections.bit_set.{BitSet}
 import able.kernel.{Array}
 import able.collections.array
+import able.collections.hash_map.{HashMap}
 
 describe("BitSet") { suite =>
   suite.it("sets, checks, and resets bits") { _ctx =>
@@ -32,5 +33,19 @@ describe("BitSet") { suite =>
     expect(values.get(0)).to(eq(1))
     expect(values.get(1)).to(eq(3))
     expect(values.get(2)).to(eq(65))
+  }
+
+  suite.it("is equal and hashable by its members, whatever its capacity") { _ctx =>
+    a := BitSet.from([1, 2, 3])
+    expect(BitSet.from([3, 1, 2]) == a).to(be_truthy())
+    expect(a != BitSet.from([1, 2, 4])).to(be_truthy())
+    expect(a == BitSet.from([1, 2])).to(be_false())
+    grown := BitSet.from([1, 2, 3, 500])
+    grown.remove(500)
+    expect(grown == a).to(be_truthy())
+    counts: HashMap BitSet i32 := HashMap.new()
+    counts.set(a, 7)
+    expect(counts.get(grown)).to(eq(7))
+    expect(counts.contains(BitSet.from([1, 2]))).to(be_false())
   }
 }
