@@ -1,6 +1,6 @@
 package tree_set
 import able.collections.tree_map.*
-import able.kernel.{Array}
+import able.kernel.{Array, KernelHasher, Eq, Hash, Hasher}
 import able.collections.array
 import able.collections.set.{Set}
 import able.core.iteration.{Iterable, Iterator, Enumerable}
@@ -132,3 +132,28 @@ impl Iterable T for TreeSet T where T: Ord + Clone {
 }
 
 impl Enumerable A for TreeSet where A: Ord + Clone {}
+
+## Sets are equal when they hold the same values. Membership is decided by
+## the ordering, as contains does, so the values need not be Eq. The bounds
+## match the methods' so no further evidence specializes the set's code.
+impl Eq for TreeSet T where T: Ord + Clone {
+  fn eq(self: Self, other: Self) -> bool {
+    if self.len() != other.len() { return false }
+    for value in self { if !other.contains(value) { return false } }
+    true
+  }
+}
+
+## Value hashes are combined with XOR, as the hash-based sets do.
+impl Hash for TreeSet T where T: Ord + Clone + Hash {
+  fn hash(self: Self, hasher: Hasher) -> void {
+    combined: u64 := 0_u64
+    for value in self {
+      element := KernelHasher.new()
+      value.hash(element)
+      combined = combined .^ element.finish()
+    }
+    hasher.write_i32(self.len())
+    hasher.write_u64(combined)
+  }
+}

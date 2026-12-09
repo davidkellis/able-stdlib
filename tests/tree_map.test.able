@@ -5,6 +5,8 @@ import able.kernel.{Array}
 import able.collections.array
 import able.collections.tree_map.{TreeMap}
 import able.collections.map.{MapEntry}
+import able.collections.hash_map.{HashMap}
+import able.collections.tree_set.{TreeSet}
 
 describe("TreeMap") { suite =>
   suite.it("inserts, updates, and retrieves entries") { _ctx =>
@@ -43,5 +45,30 @@ describe("TreeMap") { suite =>
     expect(acc.get(0)).to(eq("a"))
     expect(acc.get(1)).to(eq("c"))
     expect(acc.get(2)).to(eq("e"))
+  }
+
+  suite.it("is equal and hashable by its entries, in any order") { _ctx =>
+    a: TreeMap String i32 := TreeMap.new()
+    a.set("x", 1)
+    a.set("y", 2)
+    b: TreeMap String i32 := TreeMap.new()
+    b.set("y", 2)
+    b.set("x", 1)
+    expect(a == b).to(be_truthy())
+    b.set("y", 3)
+    expect(a != b).to(be_truthy())
+    b.remove("y")
+    expect(a == b).to(be_false())
+    nested: TreeMap i32 (TreeSet i32) := TreeMap.new()
+    nested.set(1, TreeSet.from([1, 2]))
+    other: TreeMap i32 (TreeSet i32) := TreeMap.new()
+    other.set(1, TreeSet.from([2, 1]))
+    expect(nested == other).to(be_truthy())
+    counts: HashMap (TreeMap String i32) i32 := HashMap.new()
+    counts.set(a, 7)
+    b.set("y", 2)
+    expect(counts.get(b)).to(eq(7))
+    b.set("z", 0)
+    expect(counts.contains(b)).to(be_false())
   }
 }

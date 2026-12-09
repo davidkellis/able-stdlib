@@ -1,6 +1,6 @@
 package persistent_sorted_set
 
-import able.kernel.{Array}
+import able.kernel.{Array, KernelHasher, Eq, Hash, Hasher}
 import able.collections.array
 import able.core.iteration.{Iterable, Enumerable}
 import able.core.interfaces.{Ord, Clone, Less, Greater, Equal, Default, Extend}
@@ -365,3 +365,32 @@ impl Iterable T for PersistentSortedSet T where T: Ord + Clone {
 }
 
 impl Enumerable A for PersistentSortedSet where A: Ord + Clone {}
+
+## Sets are equal when they hold the same values. Membership is decided by
+## the ordering, as contains does, so the values need not be Eq. The bounds
+## match the methods' so no further evidence specializes the set's code.
+impl Eq for PersistentSortedSet T where T: Ord + Clone {
+  fn eq(self: Self, other: Self) -> bool {
+    if self.size != other.size { return false }
+    equal := true
+    traverse(self.root, fn(value: T) -> void {
+      if equal && !other.contains(value) { equal = false }
+    })
+    equal
+  }
+}
+
+## Value hashes are combined with XOR so the result does not depend on
+## iteration order.
+impl Hash for PersistentSortedSet T where T: Ord + Clone + Hash {
+  fn hash(self: Self, hasher: Hasher) -> void {
+    combined: u64 := 0_u64
+    traverse(self.root, fn(value: T) -> void {
+      element := KernelHasher.new()
+      value.hash(element)
+      combined = combined .^ element.finish()
+    })
+    hasher.write_i32(self.size)
+    hasher.write_u64(combined)
+  }
+}

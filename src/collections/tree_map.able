@@ -1,5 +1,5 @@
 package tree_map
-import able.kernel.{Array}
+import able.kernel.{Array, KernelHasher, PartialEq, Eq, Hash, Hasher}
 import able.collections.array
 import able.collections.map.{Map, MapEntry}
 import able.core.interfaces.{Ord, Clone, Default, Extend, Less, Equal}
@@ -85,6 +85,45 @@ impl Extend (MapEntry K V) for TreeMap K V where K: Ord + Clone, V: Clone {
 
 impl Clone for TreeMap K V where K: Ord + Clone, V: Clone {
   fn clone(self: Self) -> TreeMap K V { TreeMap { entries: self.entries.clone() } }
+}
+
+## Maps are equal when they hold the same keys with equal values. The bounds
+## repeat the methods' Clone so no further evidence specializes the map's code.
+impl PartialEq (TreeMap K V) for TreeMap K V where K: Ord + Clone, V: Clone + PartialEq V {
+  fn eq(self: Self, other: TreeMap K V) -> bool { tree_map_entries_equal(self, other) }
+}
+
+impl Eq for TreeMap K V where K: Ord + Clone, V: Clone + Eq {
+  fn eq(self: Self, other: Self) -> bool { tree_map_entries_equal(self, other) }
+}
+
+## Entry hashes are combined with XOR, as HashMap does.
+impl Hash for TreeMap K V where K: Ord + Clone + Hash, V: Clone + Hash {
+  fn hash(self: Self, hasher: Hasher) -> void {
+    combined: u64 := 0_u64
+    for entry in self.entries {
+      element := KernelHasher.new()
+      entry.key.hash(element)
+      entry.value.hash(element)
+      combined = combined .^ element.finish()
+    }
+    hasher.write_i32(self.entries.len())
+    hasher.write_u64(combined)
+  }
+}
+
+## The same number of entries and, for every key, an equal value.
+private fn tree_map_entries_equal<K, V>(left: TreeMap K V, right: TreeMap K V) -> bool where K: Ord + Clone, V: Clone + PartialEq V {
+  if left.entries.len() != right.entries.len() { return false }
+  for entry in left.entries {
+    tree_map_find(right, entry.key) match {
+      case nil => { return false },
+      case idx: i32 => {
+        if right.entries.read_slot(idx).value != entry.value { return false }
+      }
+    }
+  }
+  true
 }
 
 ## The index of `key` in the sorted entries, or where it would be inserted.

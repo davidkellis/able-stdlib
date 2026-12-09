@@ -4,6 +4,8 @@ import able.spec.*
 import able.collections.persistent_sorted_set.{PersistentSortedSet}
 import able.kernel.{Array}
 import able.collections.array
+import able.collections.hash_map.{HashMap}
+import able.collections.list.{List}
 
 describe("PersistentSortedSet") { suite =>
   suite.it("keeps values ordered and unique") { _ctx =>
@@ -44,5 +46,19 @@ describe("PersistentSortedSet") { suite =>
     expect(slice.len()).to(eq(4))
     expect(slice.get(0)).to(eq(3))
     expect(slice.get(3)).to(eq(6))
+  }
+
+  suite.it("is equal and hashable by its members") { _ctx =>
+    a := PersistentSortedSet.from([1, 2, 3])
+    expect(PersistentSortedSet.from([3, 1, 2]) == a).to(be_truthy())
+    expect(a != PersistentSortedSet.from([1, 2, 4])).to(be_truthy())
+    expect(a == PersistentSortedSet.from([1, 2])).to(be_false())
+    expect(a.remove(1).add(1) == a).to(be_truthy())
+    nested := List.from([PersistentSortedSet.from([1]), PersistentSortedSet.from([2, 3])])
+    expect(nested == List.from([PersistentSortedSet.from([1]), PersistentSortedSet.from([3, 2])])).to(be_truthy())
+    counts: HashMap (PersistentSortedSet i32) i32 := HashMap.new()
+    counts.set(a, 7)
+    expect(counts.get(PersistentSortedSet.from([2, 3, 1]))).to(eq(7))
+    expect(counts.contains(PersistentSortedSet.from([1, 2]))).to(be_false())
   }
 }
