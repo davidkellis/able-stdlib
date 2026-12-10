@@ -1,0 +1,48 @@
+import able.kernel.{Mutex::KernelMutex, Channel::KernelChannel}
+
+## Lets a fixed number of tasks wait for each other, like Rust's
+## `std::sync::Barrier`. Each `wait` blocks until `parties` tasks have
+## called it; then all proceed and the barrier resets for the next round.
+## Everything a task did before its `wait` happens-before every `wait` of the
+## same round returns.
+##
+## `wait` takes one short internal lock: O(1); the last arrival also wakes
+## the others, O(parties). A task cancelled while waiting still counts as
+## arrived for its round.
+struct Barrier {
+  lock: KernelMutex,
+  parties: i64,
+  arrived: i64,
+  gate: KernelChannel bool
+}
+
+methods Barrier {
+  ## Creates a barrier for `parties` tasks; values below 1 count as 1. O(1).
+  fn new(parties: i64) -> Barrier {
+    Barrier {
+      lock: KernelMutex.new(),
+      parties: if parties < 1 { 1 } else { parties },
+      arrived: 0,
+      gate: KernelChannel.new(0)
+    }
+  }
+
+  ## Blocks until `parties` tasks have arrived in this round. Returns true in
+  ## exactly one task per round (the last to arrive), which can do
+  ## once-per-round work.
+  fn wait(self: Self) -> bool {
+    self.lock.lock()
+    self.arrived = self.arrived + 1
+    gate := self.gate
+    if self.arrived >= self.parties {
+      self.arrived = 0
+      self.gate = KernelChannel.new(0)
+      self.lock.unlock()
+      gate.close()
+      return true
+    }
+    self.lock.unlock()
+    park(gate)
+    false
+  }
+}

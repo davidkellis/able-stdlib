@@ -1,0 +1,239 @@
+import able.core.interfaces.{Error}
+import able.collections.deque.{Deque}
+import able.kernel.{Mutex::KernelMutex, Channel::KernelChannel}
+
+## Raised by `read_unlock` or `write_unlock` when the matching lock is not
+## held.
+struct RwLockUnlocked {}
+
+impl Error for RwLockUnlocked {
+  fn message(self: Self) -> String { "unlock of unlocked RwLock" }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+## A reader-writer lock, like Go's `sync.RWMutex`: any number of readers or
+## one writer. A writer that starts waiting blocks new readers, so writers
+## are not starved; when a writer unlocks, every reader that queued behind
+## it is admitted before the next writer, so readers are not starved either.
+## Writers are served in FIFO order. An unlock happens-before every lock it
+## lets proceed.
+##
+## Locks are not owned by tasks and not reentrant: a task that read-locks
+## twice while a writer waits deadlocks, as in Go. Each operation takes one
+## short internal lock: O(1) amortized; a writer's unlock also wakes the
+## queued readers, O(readers).
+struct RwLock {
+  lock: KernelMutex,
+  readers: i64,
+  writer: bool,
+  waiting_readers: i64,
+  reader_gate: ?(KernelChannel bool),
+  reader_generation: i64,
+  waiting_writers: i64,
+  writers: Deque SyncWaiter
+}
+
+methods RwLock {
+  ## Creates an unlocked RwLock. O(1).
+  fn new() -> RwLock {
+    RwLock {
+      lock: KernelMutex.new(),
+      readers: 0,
+      writer: false,
+      waiting_readers: 0,
+      reader_gate: nil,
+      reader_generation: 0,
+      waiting_writers: 0,
+      writers: Deque.new()
+    }
+  }
+
+  ## Takes a shared read lock, blocking while a writer holds or waits for
+  ## the lock.
+  fn read_lock(self: Self) -> void {
+    self.lock.lock()
+    if !self.writer && self.waiting_writers == 0 {
+      self.readers = self.readers + 1
+      self.lock.unlock()
+      return
+    }
+    gate := self.reader_gate match {
+      case existing: KernelChannel bool => existing,
+      case nil => {
+        created: KernelChannel bool := KernelChannel.new(0)
+        self.reader_gate = created
+        created
+      }
+    }
+    generation := self.reader_generation
+    self.waiting_readers = self.waiting_readers + 1
+    self.lock.unlock()
+    admitted := false
+    do {
+      park(gate)
+      admitted = true
+    } ensure {
+      if !admitted { abandon_read_wait(self, generation) }
+    }
+  }
+
+  ## Takes a read lock if that needs no waiting; returns whether it did.
+  fn try_read_lock(self: Self) -> bool {
+    self.lock.lock()
+    took := !self.writer && self.waiting_writers == 0
+    if took { self.readers = self.readers + 1 }
+    self.lock.unlock()
+    took
+  }
+
+  ## Releases a read lock. Raises `RwLockUnlocked` if no reader holds it.
+  fn read_unlock(self: Self) -> void {
+    self.lock.lock()
+    if self.readers <= 0 {
+      self.lock.unlock()
+      raise RwLockUnlocked {}
+    }
+    self.readers = self.readers - 1
+    next := if self.readers == 0 { grant_next_writer(self) } else { nil }
+    self.lock.unlock()
+    next match {
+      case waiter: SyncWaiter => signal_waiter(waiter),
+      case nil => {}
+    }
+  }
+
+  ## Takes the exclusive write lock, blocking until no reader or writer
+  ## holds it.
+  fn write_lock(self: Self) -> void {
+    self.lock.lock()
+    if !self.writer && self.readers == 0 && self.waiting_writers == 0 {
+      self.writer = true
+      self.lock.unlock()
+      return
+    }
+    waiter := new_waiter()
+    self.writers.push_back(waiter)
+    self.waiting_writers = self.waiting_writers + 1
+    self.lock.unlock()
+    granted := false
+    do {
+      park(waiter.gate)
+      granted = true
+    } ensure {
+      if !granted { abandon_write_wait(self, waiter) }
+    }
+  }
+
+  ## Takes the write lock if that needs no waiting; returns whether it did.
+  fn try_write_lock(self: Self) -> bool {
+    self.lock.lock()
+    took := !self.writer && self.readers == 0 && self.waiting_writers == 0
+    if took { self.writer = true }
+    self.lock.unlock()
+    took
+  }
+
+  ## Releases the write lock, admitting queued readers first, else the next
+  ## writer. Raises `RwLockUnlocked` if no writer holds it.
+  fn write_unlock(self: Self) -> void {
+    self.lock.lock()
+    if !self.writer {
+      self.lock.unlock()
+      raise RwLockUnlocked {}
+    }
+    self.writer = false
+    if self.waiting_readers > 0 {
+      gate := admit_readers(self)
+      self.lock.unlock()
+      gate.close()
+      return
+    }
+    next := grant_next_writer(self)
+    self.lock.unlock()
+    next match {
+      case waiter: SyncWaiter => signal_waiter(waiter),
+      case nil => {}
+    }
+  }
+
+  ## Runs `work` holding a read lock and releases it when `work` returns or
+  ## raises.
+  fn with_read<T>(self: Self, work: fn() -> T) -> T {
+    self.read_lock()
+    do { work() } ensure { self.read_unlock() }
+  }
+
+  ## Runs `work` holding the write lock and releases it when `work` returns
+  ## or raises.
+  fn with_write<T>(self: Self, work: fn() -> T) -> T {
+    self.write_lock()
+    do { work() } ensure { self.write_unlock() }
+  }
+}
+
+## Counts every queued reader as holding the lock and returns the gate to
+## close once the internal lock is released. Caller holds the lock and has
+## checked that readers wait.
+private fn admit_readers(rw: RwLock) -> KernelChannel bool {
+  rw.readers = rw.readers + rw.waiting_readers
+  rw.waiting_readers = 0
+  rw.reader_generation = rw.reader_generation + 1
+  gate := rw.reader_gate match {
+    case existing: KernelChannel bool => existing,
+    case nil => KernelChannel.new(0)
+  }
+  rw.reader_gate = nil
+  gate
+}
+
+## Hands the lock to the first live queued writer. Caller holds the lock and
+## has checked that no reader or writer holds it.
+private fn grant_next_writer(rw: RwLock) -> ?SyncWaiter {
+  loop {
+    rw.writers.pop_front() match {
+      case nil => { break nil },
+      case waiter: SyncWaiter => {
+        if !waiter.abandoned {
+          waiter.granted = true
+          rw.waiting_writers = rw.waiting_writers - 1
+          rw.writer = true
+          break waiter
+        }
+      }
+    }
+  }
+}
+
+## A reader stopped waiting (it was cancelled). If its generation was already
+## admitted it counts as a holder, so release that read lock.
+private fn abandon_read_wait(rw: RwLock, generation: i64) -> void {
+  rw.lock.lock()
+  if rw.reader_generation != generation {
+    rw.lock.unlock()
+    rw.read_unlock()
+    return
+  }
+  rw.waiting_readers = rw.waiting_readers - 1
+  rw.lock.unlock()
+}
+
+## A writer stopped waiting (it was cancelled). Pass on a lock it was already
+## granted; otherwise drop its claim, and if no writer remains, admit the
+## readers it was holding back.
+private fn abandon_write_wait(rw: RwLock, waiter: SyncWaiter) -> void {
+  rw.lock.lock()
+  if waiter.granted {
+    rw.lock.unlock()
+    rw.write_unlock()
+    return
+  }
+  waiter.abandoned = true
+  rw.waiting_writers = rw.waiting_writers - 1
+  if rw.waiting_writers == 0 && !rw.writer && rw.waiting_readers > 0 {
+    gate := admit_readers(rw)
+    rw.lock.unlock()
+    gate.close()
+    return
+  }
+  rw.lock.unlock()
+}

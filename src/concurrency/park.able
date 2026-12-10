@@ -1,0 +1,49 @@
+## Internal parking for the blocking primitives in this package.
+##
+## WaitGroup, Semaphore, RwLock and Barrier keep their state behind a short
+## internal Mutex (or an atomic) and block a waiting task on a private
+## channel. Channel operations already cooperate with every scheduler, so a
+## parked task never stalls other tasks.
+
+import able.core.interfaces.{Error}
+import able.kernel.{Channel::KernelChannel}
+
+## The JVM parks any task, `main` included, on a virtual thread.
+extern java fn parks_in_place() -> bool { return true; }
+
+## The Go interpreters can block on a channel only inside a spawned task;
+## `main` is not one. Parking there goes through a helper task, whose
+## `value()` may block anywhere.
+private fn parks_in_place() -> bool { false }
+
+## Blocks until `gate` delivers a value or is closed.
+private fn park(gate: KernelChannel bool) -> void {
+  if parks_in_place() {
+    gate.receive()
+    return
+  }
+  waiter := spawn do { gate.receive() }
+  waiter.value() match {
+    case failure: Error => { raise failure },
+    case _ => {}
+  }
+}
+
+## A queued task waiting for a handoff. Fields are guarded by the owning
+## primitive's lock. `granted` means the owner already handed it what it
+## waited for; `abandoned` means its task stopped waiting (cancellation).
+private struct SyncWaiter {
+  gate: KernelChannel bool,
+  granted: bool,
+  abandoned: bool
+}
+
+private fn new_waiter() -> SyncWaiter {
+  SyncWaiter { gate: KernelChannel.new(1), granted: false, abandoned: false }
+}
+
+## Wakes a granted waiter. The gate has room for one value, so this never
+## blocks.
+private fn signal_waiter(waiter: SyncWaiter) -> void {
+  waiter.gate.send(true)
+}
