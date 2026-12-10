@@ -1,0 +1,230 @@
+package array
+import able.core.interfaces.{Ord, Ordering, Less}
+import able.kernel.{Array::KernelArray}
+
+## Sorting and binary search for Array. The sorts are stable merge sorts:
+## O(n log n) comparisons and moves in the worst case, O(n) on input that is
+## already sorted, and O(n) extra space for one scratch copy. Ranges of up
+## to 24 elements are sorted by insertion, which beats merging them.
+
+methods Array T {
+  ## Sorts the elements in place in ascending order, keeping equal elements
+  ## in their original order (stable). O(n log n) time, O(n) extra space.
+  fn sort(self: Self) -> void where T: Ord {
+    count := self.len()
+    if count < 2 { return }
+    scratch := self.clone_shallow()
+    sort_ord_range(self, scratch, 0, count)
+  }
+
+  ## Sorts the elements in place by `key`, ascending and stable: elements
+  ## with equal keys keep their order. `key` runs twice per comparison.
+  ## O(n log n) time, O(n) extra space.
+  fn sort_by<K>(self: Self, key: T -> K) -> void where K: Ord {
+    count := self.len()
+    if count < 2 { return }
+    scratch := self.clone_shallow()
+    sort_key_range(self, scratch, 0, count, key)
+  }
+
+  ## Sorts the elements in place by `compare`, stable: elements it reports
+  ## as Equal keep their order. O(n log n) time, O(n) extra space.
+  fn sort_with(self: Self, compare: (T, T) -> Ordering) -> void {
+    count := self.len()
+    if count < 2 { return }
+    scratch := self.clone_shallow()
+    sort_cmp_range(self, scratch, 0, count, compare)
+  }
+
+  ## True when every element is no greater than the next. O(n).
+  fn is_sorted(self: Self) -> bool where T: Ord {
+    count := self.len()
+    i := 1
+    while i < count {
+      if self.read_slot(i) < self.read_slot(i - 1) { return false }
+      i = i + 1
+    }
+    true
+  }
+
+  ## The index of the first element equal to `value` in an array sorted in
+  ## ascending order; nil when there is none. O(log n). On an unsorted array
+  ## the answer is unspecified.
+  fn binary_search(self: Self, value: T) -> ?i32 where T: Ord {
+    count := self.len()
+    lo := 0
+    hi := count
+    while lo < hi {
+      mid := lo + (hi - lo) // 2
+      if self.read_slot(mid) < value { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < count && !(value < self.read_slot(lo)) { lo } else { nil }
+  }
+
+  ## The index of the first element whose `key` equals `target` in an array
+  ## sorted by `key`; nil when there is none. O(log n) calls of `key`.
+  fn binary_search_by<K>(self: Self, target: K, key: T -> K) -> ?i32 where K: Ord {
+    count := self.len()
+    lo := 0
+    hi := count
+    while lo < hi {
+      mid := lo + (hi - lo) // 2
+      if key(self.read_slot(mid)) < target { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < count && !(target < key(self.read_slot(lo))) { lo } else { nil }
+  }
+
+  ## The number of leading elements for which `predicate` holds, given an
+  ## array where it holds for a prefix and fails for the rest: the index at
+  ## which to insert to keep that split (`xs.partition_point { x => x < v }`
+  ## is where `v` goes in a sorted array). O(log n).
+  fn partition_point(self: Self, predicate: T -> bool) -> i32 {
+    lo := 0
+    hi := self.len()
+    while lo < hi {
+      mid := lo + (hi - lo) // 2
+      if predicate(self.read_slot(mid)) { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+  }
+}
+
+## Sorts items[lo, hi) using scratch[lo, hi) as merge space.
+private fn sort_ord_range<T>(items: Array T, scratch: Array T, lo: i32, hi: i32) -> void where T: Ord {
+  if hi - lo <= 24 {
+    i := lo + 1
+    while i < hi {
+      value := items.read_slot(i)
+      j := i - 1
+      while j >= lo && value < items.read_slot(j) {
+        items.write_slot(j + 1, items.read_slot(j))
+        j = j - 1
+      }
+      items.write_slot(j + 1, value)
+      i = i + 1
+    }
+    return
+  }
+  mid := lo + (hi - lo) // 2
+  sort_ord_range(items, scratch, lo, mid)
+  sort_ord_range(items, scratch, mid, hi)
+  if !(items.read_slot(mid) < items.read_slot(mid - 1)) { return }
+  k := lo
+  while k < mid {
+    scratch.write_slot(k, items.read_slot(k))
+    k = k + 1
+  }
+  left := lo
+  right := mid
+  out := lo
+  while left < mid && right < hi {
+    candidate := items.read_slot(right)
+    held := scratch.read_slot(left)
+    if candidate < held {
+      items.write_slot(out, candidate)
+      right = right + 1
+    } else {
+      items.write_slot(out, held)
+      left = left + 1
+    }
+    out = out + 1
+  }
+  while left < mid {
+    items.write_slot(out, scratch.read_slot(left))
+    left = left + 1
+    out = out + 1
+  }
+}
+
+private fn sort_key_range<T, K>(items: Array T, scratch: Array T, lo: i32, hi: i32, key: T -> K) -> void where K: Ord {
+  if hi - lo <= 24 {
+    i := lo + 1
+    while i < hi {
+      value := items.read_slot(i)
+      value_key := key(value)
+      j := i - 1
+      while j >= lo && value_key < key(items.read_slot(j)) {
+        items.write_slot(j + 1, items.read_slot(j))
+        j = j - 1
+      }
+      items.write_slot(j + 1, value)
+      i = i + 1
+    }
+    return
+  }
+  mid := lo + (hi - lo) // 2
+  sort_key_range(items, scratch, lo, mid, key)
+  sort_key_range(items, scratch, mid, hi, key)
+  if !(key(items.read_slot(mid)) < key(items.read_slot(mid - 1))) { return }
+  k := lo
+  while k < mid {
+    scratch.write_slot(k, items.read_slot(k))
+    k = k + 1
+  }
+  left := lo
+  right := mid
+  out := lo
+  while left < mid && right < hi {
+    candidate := items.read_slot(right)
+    held := scratch.read_slot(left)
+    if key(candidate) < key(held) {
+      items.write_slot(out, candidate)
+      right = right + 1
+    } else {
+      items.write_slot(out, held)
+      left = left + 1
+    }
+    out = out + 1
+  }
+  while left < mid {
+    items.write_slot(out, scratch.read_slot(left))
+    left = left + 1
+    out = out + 1
+  }
+}
+
+private fn sort_cmp_range<T>(items: Array T, scratch: Array T, lo: i32, hi: i32, compare: (T, T) -> Ordering) -> void {
+  if hi - lo <= 24 {
+    i := lo + 1
+    while i < hi {
+      value := items.read_slot(i)
+      j := i - 1
+      while j >= lo && compare(value, items.read_slot(j)) == Less {
+        items.write_slot(j + 1, items.read_slot(j))
+        j = j - 1
+      }
+      items.write_slot(j + 1, value)
+      i = i + 1
+    }
+    return
+  }
+  mid := lo + (hi - lo) // 2
+  sort_cmp_range(items, scratch, lo, mid, compare)
+  sort_cmp_range(items, scratch, mid, hi, compare)
+  if compare(items.read_slot(mid), items.read_slot(mid - 1)) != Less { return }
+  k := lo
+  while k < mid {
+    scratch.write_slot(k, items.read_slot(k))
+    k = k + 1
+  }
+  left := lo
+  right := mid
+  out := lo
+  while left < mid && right < hi {
+    candidate := items.read_slot(right)
+    held := scratch.read_slot(left)
+    if compare(candidate, held) == Less {
+      items.write_slot(out, candidate)
+      right = right + 1
+    } else {
+      items.write_slot(out, held)
+      left = left + 1
+    }
+    out = out + 1
+  }
+  while left < mid {
+    items.write_slot(out, scratch.read_slot(left))
+    left = left + 1
+    out = out + 1
+  }
+}

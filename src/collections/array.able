@@ -1,6 +1,6 @@
 package array
-import able.core.interfaces.{Default, Extend, Clone, Index, IndexMut}
-import able.core.iteration.{Iterable, Iterator, IteratorEnd, Enumerable}
+import able.core.interfaces.{Default, Extend, Clone, Index, IndexMut, PartialEq}
+import able.core.iteration.{Iterable, Iterator, IteratorEnd, Enumerable, Pair}
 import able.core.errors.{IndexError}
 import able.kernel.{Array::KernelArray}
 
@@ -10,12 +10,16 @@ struct ArrayIterator T {
   length: i32,
 }
 
-## Re-export kernel Array under the stdlib namespace.
+## The growable mutable sequence (the kernel Array), in insertion order.
+## `get`, `set`, `first`, `last`, `len` and `pop` are O(1); `push` is
+## amortized O(1) (the storage doubles when full); inserting or removing
+## away from the end is O(n). Sorting and searching are in array_sort.able.
 type Array T = KernelArray T;
 Array := KernelArray
 
 ## Stdlib extensions layered on the kernel-backed Array.
 methods Array T {
+  ## Replaces the element at `idx`. O(1).
   fn set(self: Self, idx: i32, value: T) -> !void {
     arr := self
     count := arr.len()
@@ -39,7 +43,8 @@ methods Array T {
     result
   }
 
-  ## Appends every element of `values`, in order.
+  ## Appends every element of `values`, in order. O(m) amortized; an
+  ## Array argument is copied in one bulk pass.
   fn push_all(self: Self, values: Iterable T) -> void {
     values match {
       case items: Array T => append_array(self, items),
@@ -47,14 +52,14 @@ methods Array T {
     }
   }
 
-  ## A new array of `items`, in order.
+  ## A new array of `items`, in order. O(n).
   fn from(items: Iterable T) -> Array T {
     result: Array T := Array.new()
     for item in items { result.push(item) }
     result
   }
 
-  ## A new array of `f` applied to each element.
+  ## A new array of `f` applied to each element. O(n).
   fn map<U>(self: Self, f: T -> U) -> Array U {
     count := self.len()
     result: Array U := Array.with_capacity(count)
@@ -70,7 +75,7 @@ methods Array T {
     result
   }
 
-  ## A new array of the elements for which `predicate` is true.
+  ## A new array of the elements for which `predicate` is true. O(n).
   fn filter(self: Self, predicate: T -> bool) -> Array T {
     count := self.len()
     result: Array T := Array.new()
@@ -81,6 +86,157 @@ methods Array T {
       i = i + 1
     }
     result
+  }
+}
+
+## In-place editing and searching. Positions are zero-based; an index out
+## of range is an IndexError, never a silent no-op.
+methods Array T {
+  ## Reverses the order of the elements in place. O(n).
+  fn reverse(self: Self) -> void {
+    lo := 0
+    hi := self.len() - 1
+    while lo < hi {
+      held := self.read_slot(lo)
+      self.write_slot(lo, self.read_slot(hi))
+      self.write_slot(hi, held)
+      lo = lo + 1
+      hi = hi - 1
+    }
+  }
+
+  ## Inserts `value` before position `index` (0 <= index <= len), moving
+  ## the later elements up one. O(len - index), amortized O(1) at the end.
+  fn insert(self: Self, index: i32, value: T) -> !void {
+    count := self.len()
+    if index < 0 || index > count { return IndexError { index: index, length: count } }
+    if index == count {
+      self.push(value)
+      return void
+    }
+    self.push(self.read_slot(count - 1))
+    i := count - 1
+    while i > index {
+      self.write_slot(i, self.read_slot(i - 1))
+      i = i - 1
+    }
+    self.write_slot(index, value)
+    void
+  }
+
+  ## Removes and returns the element at `index`, moving the later elements
+  ## down one. O(len - index).
+  fn remove_at(self: Self, index: i32) -> !T {
+    count := self.len()
+    if index < 0 || index >= count { return IndexError { index: index, length: count } }
+    removed := self.read_slot(index)
+    i := index
+    while i < count - 1 {
+      self.write_slot(i, self.read_slot(i + 1))
+      i = i + 1
+    }
+    self.pop()
+    removed
+  }
+
+  ## Exchanges the elements at `a` and `b`. O(1).
+  fn swap(self: Self, a: i32, b: i32) -> !void {
+    count := self.len()
+    if a < 0 || a >= count { return IndexError { index: a, length: count } }
+    if b < 0 || b >= count { return IndexError { index: b, length: count } }
+    held := self.read_slot(a)
+    self.write_slot(a, self.read_slot(b))
+    self.write_slot(b, held)
+    void
+  }
+
+  ## True when some element equals `value`. O(n).
+  fn contains(self: Self, value: T) -> bool where T: PartialEq T {
+    self.index_of(value) != nil
+  }
+
+  ## The position of the first element equal to `value`; nil when there is
+  ## none. O(n).
+  fn index_of(self: Self, value: T) -> ?i32 where T: PartialEq T {
+    count := self.len()
+    i := 0
+    while i < count {
+      if self.read_slot(i) == value { return i }
+      i = i + 1
+    }
+    nil
+  }
+
+  ## The position of the last element equal to `value`; nil when there is
+  ## none. O(n).
+  fn last_index_of(self: Self, value: T) -> ?i32 where T: PartialEq T {
+    i := self.len() - 1
+    while i >= 0 {
+      if self.read_slot(i) == value { return i }
+      i = i - 1
+    }
+    nil
+  }
+
+  ## Keeps only the elements for which `predicate` is true, in order,
+  ## in place. O(n).
+  fn retain(self: Self, predicate: T -> bool) -> void {
+    count := self.len()
+    kept := 0
+    i := 0
+    while i < count {
+      value := self.read_slot(i)
+      if predicate(value) {
+        if kept != i { self.write_slot(kept, value) }
+        kept = kept + 1
+      }
+      i = i + 1
+    }
+    self.truncate(kept)
+  }
+
+  ## Removes each element that equals the one before it, so runs of equal
+  ## elements collapse to one; on a sorted array this removes every
+  ## duplicate. In place, O(n).
+  fn dedup(self: Self) -> void where T: PartialEq T {
+    count := self.len()
+    if count < 2 { return }
+    kept := 1
+    i := 1
+    while i < count {
+      value := self.read_slot(i)
+      if !(value == self.read_slot(kept - 1)) {
+        if kept != i { self.write_slot(kept, value) }
+        kept = kept + 1
+      }
+      i = i + 1
+    }
+    self.truncate(kept)
+  }
+
+  ## Drops the elements from position `length` on; does nothing when the
+  ## array is already that short. Capacity is kept. O(len - length).
+  fn truncate(self: Self, length: i32) -> void {
+    target := if length < 0 { 0 } else { length }
+    while self.len() > target { self.pop() }
+  }
+
+  ## The elements before `index` and those from `index` on, as two new
+  ## arrays (0 <= index <= len). O(n).
+  fn split_at(self: Self, index: i32) -> !Pair (Array T) (Array T) {
+    count := self.len()
+    if index < 0 || index > count { return IndexError { index: index, length: count } }
+    Pair { first: self.slice(0, index)!, second: self.slice(index, count)! }
+  }
+
+  ## Sets every element to `value`. O(n).
+  fn fill(self: Self, value: T) -> void {
+    count := self.len()
+    i := 0
+    while i < count {
+      self.write_slot(i, value)
+      i = i + 1
+    }
   }
 }
 
