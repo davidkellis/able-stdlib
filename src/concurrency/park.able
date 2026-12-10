@@ -32,6 +32,11 @@ private fn park(gate: KernelChannel bool) -> void {
 ## A queued task waiting for a handoff. Fields are guarded by the owning
 ## primitive's lock. `granted` means the owner already handed it what it
 ## waited for; `abandoned` means its task stopped waiting (cancellation).
+##
+## A cancelled task may be unable to take locks (the JVM interrupts it), so
+## the primitives clean up an abandoned wait in a fresh task. Until that task
+## runs, the abandoned waiter still holds its place; if a handoff reaches it
+## meanwhile, the cleanup passes it on.
 private struct SyncWaiter {
   gate: KernelChannel bool,
   granted: bool,

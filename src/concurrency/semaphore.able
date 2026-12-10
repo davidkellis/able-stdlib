@@ -41,7 +41,7 @@ methods Semaphore {
       park(waiter.gate)
       granted = true
     } ensure {
-      if !granted { abandon_semaphore_wait(self, waiter) }
+      if !granted { spawn do { abandon_semaphore_wait(self, waiter) } }
     }
   }
 
@@ -114,4 +114,5 @@ private fn abandon_semaphore_wait(semaphore: Semaphore, waiter: SyncWaiter) -> v
   waiter.abandoned = true
   semaphore.waiting = semaphore.waiting - 1
   semaphore.lock.unlock()
+  waiter.gate.close()
 }

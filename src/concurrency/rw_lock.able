@@ -73,7 +73,7 @@ methods RwLock {
       park(gate)
       admitted = true
     } ensure {
-      if !admitted { abandon_read_wait(self, generation) }
+      if !admitted { spawn do { abandon_read_wait(self, generation) } }
     }
   }
 
@@ -120,7 +120,7 @@ methods RwLock {
       park(waiter.gate)
       granted = true
     } ensure {
-      if !granted { abandon_write_wait(self, waiter) }
+      if !granted { spawn do { abandon_write_wait(self, waiter) } }
     }
   }
 
@@ -229,11 +229,11 @@ private fn abandon_write_wait(rw: RwLock, waiter: SyncWaiter) -> void {
   }
   waiter.abandoned = true
   rw.waiting_writers = rw.waiting_writers - 1
-  if rw.waiting_writers == 0 && !rw.writer && rw.waiting_readers > 0 {
-    gate := admit_readers(rw)
-    rw.lock.unlock()
-    gate.close()
-    return
-  }
+  readers := if rw.waiting_writers == 0 && !rw.writer && rw.waiting_readers > 0 { admit_readers(rw) } else { nil }
   rw.lock.unlock()
+  waiter.gate.close()
+  readers match {
+    case gate: KernelChannel bool => gate.close(),
+    case nil => {}
+  }
 }
