@@ -155,7 +155,7 @@ counts.update(word) { n => (n or { 0 }) + 1 }
 | `add` | O(1) expected, amortized; returns true if new | O(log32 n), new set | O(1) amortized (grows to the largest value) |
 | `remove` | O(1) expected | O(log32 n), new set | O(1) |
 | `len` | O(1) | O(1) | O(words + n) |
-| `union` | O(n + m) expected (copies the larger) | O(min(n, m) log32 max) (shares the larger) | O(words) |
+| `union` | O(n + m) expected (copies the receiver) | O(m log32 (n + m)) (shares the receiver) | O(words) |
 | `intersection` | O(min(n, m)) expected | O(min(n, m) log32 max) | O(words) |
 | `difference` | O(n) expected | O(m log32 n) if m <= n, else O(n log32 m) | O(words) |
 | `symmetric_difference` | O(n + m) expected | O((n + m) log32 (n + m)) | O(words) |

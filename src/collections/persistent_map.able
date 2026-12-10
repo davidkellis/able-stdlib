@@ -661,13 +661,12 @@ methods PersistentSet T where T: Hash + Eq + Clone {
     PersistentSet { map: self.map.remove(value) }
   }
 
-  ## Values in either set. O(min(n, m) log32 max(n, m)): adds the smaller
-  ## set to the larger, which is shared.
+  ## Values in either set; the result keeps this set's `Eq` and `Hash`
+  ## choice. O(m log32 (n + m)): adds `other`'s values to this set, which is
+  ## shared, so call it on the larger set when the choices agree.
   fn union(self: Self, other: PersistentSet T) -> PersistentSet T {
-    larger := if self.len() >= other.len() { self } else { other }
-    smaller := if self.len() >= other.len() { other } else { self }
-    result := larger
-    for value in smaller { result = result.add(value) }
+    result := self
+    for value in other { result = result.add(value) }
     result
   }
 

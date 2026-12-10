@@ -63,22 +63,18 @@ methods HashSet T where T: Hash + Eq {
   ## O(1).
   fn is_empty(self: Self) -> bool { self.map.len() == 0 }
 
-  ## Values in either set, as a new set. O(n + m) expected: copies the
-  ## larger set and adds the smaller one.
+  ## Values in either set, as a new set that keeps this set's `Eq` and
+  ## `Hash` choice. O(n + m) expected: copies this set and adds `other`.
   fn union(self: Self, other: HashSet T) -> HashSet T {
-    if self.len() >= other.len() {
-      result := self.clone()
-      visit_keys(other.map, fn(value: T) -> void { result.add(value) })
-      result
-    } else {
-      result := other.clone()
-      visit_keys(self.map, fn(value: T) -> void { result.add(value) })
-      result
-    }
+    result := self.clone()
+    visit_keys(other.map, fn(value: T) -> void { result.add(value) })
+    result
   }
 
-  ## Values in both sets, as a new set. O(min(n, m)) expected: probes the
-  ## larger set with each value of the smaller.
+  ## Values in both sets, as a new set that keeps this set's `Eq` and
+  ## `Hash` choice. O(min(n, m)) expected: probes the larger set with each
+  ## value of the smaller, so sets built `using` different choices are
+  ## compared by the larger set's.
   fn intersection(self: Self, other: HashSet T) -> HashSet T {
     smaller := if self.len() <= other.len() { self } else { other }
     larger := if self.len() <= other.len() { other } else { self }
