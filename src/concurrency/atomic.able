@@ -1,0 +1,206 @@
+## Atomic cells shared between tasks.
+##
+## `AtomicI64` and `AtomicBool` wrap the host's lock-free atomics
+## (`java.util.concurrent.atomic` on the JVM, Go's `sync/atomic` on the Go
+## runtimes). Every operation is sequentially consistent: a store or a
+## successful `compare_and_swap` happens-before every later load that observes
+## its value (§12.1.1), so an atomic flag may publish ordinary writes made
+## before it was set.
+##
+## `AtomicRef T` holds any Able value. It is lock-based on every backend
+## (Able values cannot cross the host boundary), so each operation costs one
+## uncontended `Mutex` lock and unlock; it never blocks for long because no
+## user code runs while the lock is held.
+##
+## Atomics are reference cells: copying the struct value shares the cell.
+
+
+import able.kernel.{Mutex::KernelMutex}
+
+prelude go {
+import "sync/atomic"
+}
+
+extern go fn atomic_i64_new(value: i64) -> IoHandle {
+  cell := &atomic.Int64{}
+  cell.Store(value)
+  return cell
+}
+extern java fn atomic_i64_new(value: i64) -> IoHandle { return new java.util.concurrent.atomic.AtomicLong(value); }
+
+extern go fn atomic_i64_load(cell: IoHandle) -> i64 { return cell.(*atomic.Int64).Load() }
+extern java fn atomic_i64_load(cell: IoHandle) -> i64 { return ((java.util.concurrent.atomic.AtomicLong) cell).get(); }
+
+extern go fn atomic_i64_store(cell: IoHandle, value: i64) -> void { cell.(*atomic.Int64).Store(value) }
+extern java fn atomic_i64_store(cell: IoHandle, value: i64) -> void { ((java.util.concurrent.atomic.AtomicLong) cell).set(value); }
+
+extern go fn atomic_i64_swap(cell: IoHandle, value: i64) -> i64 { return cell.(*atomic.Int64).Swap(value) }
+extern java fn atomic_i64_swap(cell: IoHandle, value: i64) -> i64 { return ((java.util.concurrent.atomic.AtomicLong) cell).getAndSet(value); }
+
+extern go fn atomic_i64_cas(cell: IoHandle, expected: i64, replacement: i64) -> bool {
+  return cell.(*atomic.Int64).CompareAndSwap(expected, replacement)
+}
+extern java fn atomic_i64_cas(cell: IoHandle, expected: i64, replacement: i64) -> bool {
+  return ((java.util.concurrent.atomic.AtomicLong) cell).compareAndSet(expected, replacement);
+}
+
+## Go's Add returns the new value; report the previous one like Java's getAndAdd.
+extern go fn atomic_i64_fetch_add(cell: IoHandle, delta: i64) -> i64 { return cell.(*atomic.Int64).Add(delta) - delta }
+extern java fn atomic_i64_fetch_add(cell: IoHandle, delta: i64) -> i64 { return ((java.util.concurrent.atomic.AtomicLong) cell).getAndAdd(delta); }
+
+extern go fn atomic_bool_new(value: bool) -> IoHandle {
+  cell := &atomic.Bool{}
+  cell.Store(value)
+  return cell
+}
+extern java fn atomic_bool_new(value: bool) -> IoHandle { return new java.util.concurrent.atomic.AtomicBoolean(value); }
+
+extern go fn atomic_bool_load(cell: IoHandle) -> bool { return cell.(*atomic.Bool).Load() }
+extern java fn atomic_bool_load(cell: IoHandle) -> bool { return ((java.util.concurrent.atomic.AtomicBoolean) cell).get(); }
+
+extern go fn atomic_bool_store(cell: IoHandle, value: bool) -> void { cell.(*atomic.Bool).Store(value) }
+extern java fn atomic_bool_store(cell: IoHandle, value: bool) -> void { ((java.util.concurrent.atomic.AtomicBoolean) cell).set(value); }
+
+extern go fn atomic_bool_swap(cell: IoHandle, value: bool) -> bool { return cell.(*atomic.Bool).Swap(value) }
+extern java fn atomic_bool_swap(cell: IoHandle, value: bool) -> bool { return ((java.util.concurrent.atomic.AtomicBoolean) cell).getAndSet(value); }
+
+extern go fn atomic_bool_cas(cell: IoHandle, expected: bool, replacement: bool) -> bool {
+  return cell.(*atomic.Bool).CompareAndSwap(expected, replacement)
+}
+extern java fn atomic_bool_cas(cell: IoHandle, expected: bool, replacement: bool) -> bool {
+  return ((java.util.concurrent.atomic.AtomicBoolean) cell).compareAndSet(expected, replacement);
+}
+
+## A 64-bit signed integer updated atomically. Arithmetic wraps on overflow,
+## as the host atomics do. Every operation is O(1) and lock-free.
+struct AtomicI64 {
+  cell: IoHandle
+}
+
+methods AtomicI64 {
+  ## Creates a cell holding `value`. O(1).
+  fn new(value: i64) -> AtomicI64 { AtomicI64 { cell: atomic_i64_new(value) } }
+
+  ## Returns the current value. O(1).
+  fn load(self: Self) -> i64 { atomic_i64_load(self.cell) }
+
+  ## Replaces the value. O(1).
+  fn store(self: Self, value: i64) -> void { atomic_i64_store(self.cell, value) }
+
+  ## Replaces the value and returns the previous one. O(1).
+  fn swap(self: Self, value: i64) -> i64 { atomic_i64_swap(self.cell, value) }
+
+  ## Stores `replacement` only if the cell holds `expected`; returns whether
+  ## it did. O(1).
+  fn compare_and_swap(self: Self, expected: i64, replacement: i64) -> bool {
+    atomic_i64_cas(self.cell, expected, replacement)
+  }
+
+  ## Adds `delta` and returns the previous value. O(1).
+  fn fetch_add(self: Self, delta: i64) -> i64 { atomic_i64_fetch_add(self.cell, delta) }
+
+  ## Subtracts `delta` and returns the previous value. O(1).
+  fn fetch_sub(self: Self, delta: i64) -> i64 { atomic_i64_fetch_add(self.cell, -delta) }
+
+  ## Adds one and returns the new value. O(1).
+  fn increment(self: Self) -> i64 { atomic_i64_fetch_add(self.cell, 1) + 1 }
+
+  ## Subtracts one and returns the new value. O(1).
+  fn decrement(self: Self) -> i64 { atomic_i64_fetch_add(self.cell, -1) - 1 }
+
+  ## Applies `update` until a compare-and-swap succeeds and returns the new
+  ## value. `update` may run more than once under contention, so it must be
+  ## free of side effects. O(1) per attempt.
+  fn update(self: Self, update: fn(i64) -> i64) -> i64 {
+    loop {
+      current := self.load()
+      next := update(current)
+      if self.compare_and_swap(current, next) { break next }
+    }
+  }
+}
+
+## A boolean flag updated atomically. Every operation is O(1) and lock-free.
+struct AtomicBool {
+  cell: IoHandle
+}
+
+methods AtomicBool {
+  ## Creates a flag holding `value`. O(1).
+  fn new(value: bool) -> AtomicBool { AtomicBool { cell: atomic_bool_new(value) } }
+
+  ## Returns the current value. O(1).
+  fn load(self: Self) -> bool { atomic_bool_load(self.cell) }
+
+  ## Replaces the value. O(1).
+  fn store(self: Self, value: bool) -> void { atomic_bool_store(self.cell, value) }
+
+  ## Replaces the value and returns the previous one. O(1).
+  fn swap(self: Self, value: bool) -> bool { atomic_bool_swap(self.cell, value) }
+
+  ## Stores `replacement` only if the flag holds `expected`; returns whether
+  ## it did. O(1).
+  fn compare_and_swap(self: Self, expected: bool, replacement: bool) -> bool {
+    atomic_bool_cas(self.cell, expected, replacement)
+  }
+}
+
+## A reference to any value, replaced atomically. `compare_and_swap` compares
+## by identity (`same`), as Java's `AtomicReference` and Go's
+## `atomic.Pointer` do, so for numbers, `bool`, `char` and `String` it
+## compares values. Each operation takes one short internal lock: O(1).
+struct AtomicRef T {
+  lock: KernelMutex,
+  value: T
+}
+
+methods AtomicRef T {
+  ## Creates a reference holding `value`. O(1).
+  fn new(value: T) -> AtomicRef T { AtomicRef { lock: KernelMutex.new(), value } }
+
+  ## Returns the current value. O(1).
+  fn load(self: Self) -> T {
+    self.lock.lock()
+    current := self.value
+    self.lock.unlock()
+    current
+  }
+
+  ## Replaces the value. O(1).
+  fn store(self: Self, value: T) -> void {
+    self.lock.lock()
+    self.value = value
+    self.lock.unlock()
+  }
+
+  ## Replaces the value and returns the previous one. O(1).
+  fn swap(self: Self, value: T) -> T {
+    self.lock.lock()
+    previous := self.value
+    self.value = value
+    self.lock.unlock()
+    previous
+  }
+
+  ## Stores `replacement` only if the current value is `expected` by
+  ## identity; returns whether it did. O(1).
+  fn compare_and_swap(self: Self, expected: T, replacement: T) -> bool {
+    self.lock.lock()
+    matched := same(self.value, expected)
+    if matched { self.value = replacement }
+    self.lock.unlock()
+    matched
+  }
+
+  ## Applies `update` to the current value and stores its result, holding
+  ## the internal lock while `update` runs, so `update` must not block or
+  ## touch this reference. Returns the new value. O(1) plus `update`.
+  fn update(self: Self, update: fn(T) -> T) -> T {
+    self.lock.lock()
+    do {
+      next := update(self.value)
+      self.value = next
+      next
+    } ensure { self.lock.unlock() }
+  }
+}
