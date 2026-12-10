@@ -5,8 +5,9 @@ import able.core.interfaces.{Clone, Default, Extend}
 import able.kernel.{PartialEq, Eq, Hash, Hasher}
 import able.core.iteration.{Iterable, Iterator, Enumerable}
 
-## A mutable double-ended queue on a growable ring buffer. Pushes and pops
-## at either end are amortized O(1).
+## A mutable double-ended queue on a growable ring buffer, front to back.
+## Pushes at either end are amortized O(1) (the buffer doubles when full);
+## pops, `first` and `last` are O(1).
 struct Deque T {
   data: Array T,
   head: i32,
@@ -23,17 +24,19 @@ fn wrap_index(value: i32, capacity: i32) -> i32 {
 }
 
 methods Deque T {
+  ## An empty deque with room for 8 elements. O(1).
   fn new() -> Deque T {
     Deque.with_capacity(8)
   }
 
-  ## A deque of `items`, front to back.
+  ## A deque of `items`, front to back. O(n).
   fn from(items: Iterable T) -> Deque T {
     result: Deque T := Deque.new()
     for item in items { result.push_back(item) }
     result
   }
 
+  ## An empty deque with room for `capacity` elements. O(capacity).
   fn with_capacity(capacity: i32) -> Deque T {
     cap := if capacity < 1 { 1 } else { capacity }
     Deque {
@@ -44,10 +47,14 @@ methods Deque T {
     }
   }
 
+  ## O(1).
   fn len(self: Self) -> i32 { self.count }
+  ## O(1).
   fn is_empty(self: Self) -> bool { self.count == 0 }
+  ## O(1).
   fn capacity(self: Self) -> i32 { self.data.capacity() }
 
+  ## Amortized O(1).
   fn push_back(self: Self, value: T) -> void {
     if self.count == self.capacity() {
       self.grow()
@@ -58,6 +65,7 @@ methods Deque T {
     self.count = self.count + 1
   }
 
+  ## Amortized O(1).
   fn push_front(self: Self, value: T) -> void {
     if self.count == self.capacity() {
       self.grow()
@@ -68,6 +76,7 @@ methods Deque T {
     self.count = self.count + 1
   }
 
+  ## O(1).
   fn pop_back(self: Self) -> ?T {
     if self.is_empty() { return nil }
     cap := self.capacity()
@@ -78,6 +87,7 @@ methods Deque T {
     value
   }
 
+  ## O(1).
   fn pop_front(self: Self) -> ?T {
     if self.is_empty() { return nil }
     value := self.data.read_slot(self.head)
@@ -87,14 +97,14 @@ methods Deque T {
     value
   }
 
-  ## The front element.
+  ## The front element. O(1).
   fn first(self: Self) -> ?T {
     if self.is_empty() { return nil }
     value := self.data.read_slot(self.head)
     value
   }
 
-  ## The back element.
+  ## The back element. O(1).
   fn last(self: Self) -> ?T {
     if self.is_empty() { return nil }
     cap := self.capacity()
@@ -103,6 +113,7 @@ methods Deque T {
     value
   }
 
+  ## Removes every element. O(capacity).
   fn clear(self: Self) -> void {
     self.head = 0
     self.tail = 0

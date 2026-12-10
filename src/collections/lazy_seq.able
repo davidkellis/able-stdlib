@@ -5,7 +5,10 @@ import able.core.interfaces.{Default, Extend}
 import able.core.iteration.{Iterator, IteratorEnd, Iterable, Enumerable}
 
 ## A sequence that pulls from its source on demand and caches what it has
-## pulled, so it can be traversed more than once.
+## pulled, so it can be traversed more than once. Mutable (the cache fills
+## as it is read). `get(i)` pulls up to element i once and then costs O(1);
+## `len` and `to_array` pull everything. `tail` copies the cached part:
+## O(cached).
 struct LazySeq T {
   source: ?(Iterator T),
   cache: Array T,
@@ -17,7 +20,7 @@ fn lazy_seq_from_array<T>(values: Array T) -> LazySeq T {
 }
 
 methods LazySeq T {
-  ## A sequence over `items`, pulled on demand.
+  ## A sequence over `items`, pulled on demand. O(1).
   fn from(items: Iterable T) -> LazySeq T {
     LazySeq T {
       source: items.iterator(),
@@ -26,6 +29,7 @@ methods LazySeq T {
     }
   }
 
+  ## Pulls every remaining element. O(n) the first time, O(1) after.
   fn len(self: Self) -> i32 {
     self.ensure_all()
     self.cache.len()
@@ -35,6 +39,7 @@ methods LazySeq T {
     self.get(0) == nil
   }
 
+  ## O(1) once cached; pulls up to `index` otherwise.
   fn get(self: Self, index: i32) -> ?T {
     if index < 0 { return nil }
     self.ensure_index(index)
@@ -45,6 +50,8 @@ methods LazySeq T {
     self.get(0)
   }
 
+  ## The sequence without its first element. Copies the cached elements:
+  ## O(cached).
   fn tail(self: Self) -> LazySeq T {
     self.ensure_index(0) match {
       case nil => self,

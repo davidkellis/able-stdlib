@@ -10,8 +10,11 @@ struct ListNode T {
   next: ?ListNode T
 }
 
-## Persistent singly linked list with structural sharing. `prepend`, `first`
-## and `tail` are O(1); `push`, `last` and `get` are O(n).
+## A persistent singly linked list with structural sharing, in insertion
+## order. `prepend`, `first` and `tail` are O(1); `push`, `last`, `get` and
+## `concat` are O(n). Building through `Extend` (the eager `map`, `filter`,
+## `collect`) appends, so it costs O(n^2): prefer `List.from(xs.lazy()...)`,
+## which is O(n).
 struct List T {
   head: ?ListNode T,
   count: i32
@@ -24,24 +27,29 @@ struct ListIterator T {
 fn list_empty_node<T>() -> ?ListNode T { nil }
 
 methods List T {
+  ## The empty list. O(1).
   fn new() -> List T { List { head: list_empty_node(), count: 0 } }
 
-  ## A list of `items`, in order.
+  ## A list of `items`, in order. O(n).
   fn from(items: Iterable T) -> List T {
     reversed: List T := List.new()
     for item in items { reversed = reversed.prepend(item) }
     reversed.reverse()
   }
 
+  ## O(1).
   fn len(self: Self) -> i32 { self.count }
 
+  ## O(1).
   fn is_empty(self: Self) -> bool { self.count == 0 }
 
+  ## A new list with `value` in front; this list is shared. O(1).
   fn prepend(self: Self, value: T) -> List T {
     node := ListNode { value: value, next: self.head }
     List { head: node, count: self.count + 1 }
   }
 
+  ## The list without its first element (empty stays empty). O(1).
   fn tail(self: Self) -> List T {
     self.head match {
       case nil => self,
@@ -53,6 +61,7 @@ methods List T {
     }
   }
 
+  ## O(1).
   fn first(self: Self) -> ?T {
     self.head match {
       case nil => nil,
@@ -60,6 +69,7 @@ methods List T {
     }
   }
 
+  ## O(n).
   fn last(self: Self) -> ?T {
     current := self.head
     result: ?T := nil
@@ -93,6 +103,7 @@ methods List T {
     nil
   }
 
+  ## This list followed by `other`, which is shared. O(n) in this list.
   fn concat(self: Self, other: List T) -> List T {
     if self.is_empty() { return other }
     current := self.head
@@ -125,6 +136,7 @@ methods List T {
     self.concat(List.new().prepend(value))
   }
 
+  ## The elements in reverse order, as a new list. O(n).
   fn reverse(self: Self) -> List T {
     current := self.head
     result := List.new()

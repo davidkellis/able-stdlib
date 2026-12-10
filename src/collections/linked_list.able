@@ -15,8 +15,9 @@ struct LinkedListIterator T {
   current: ?ListNode T
 }
 
-## A mutable doubly linked list. Pushes and pops at either end are O(1);
-## node handles allow O(1) insertion and removal in the middle.
+## A mutable doubly linked list, in insertion order. Pushes and pops at
+## either end are O(1); node handles allow O(1) insertion and removal in the
+## middle. There is no indexed access: use an Array or Deque for that.
 struct LinkedList T {
   head: ?ListNode T,
   tail: ?ListNode T,
@@ -35,11 +36,12 @@ methods LinkedList T {
     result
   }
 
+  ## O(1).
   fn len(self: Self) -> i32 { self.length }
 
   fn is_empty(self: Self) -> bool { self.length == 0 }
 
-  ## The first element.
+  ## The first element. O(1).
   fn first(self: Self) -> ?T {
     self.head match {
       case nil => nil,
@@ -47,7 +49,7 @@ methods LinkedList T {
     }
   }
 
-  ## The last element.
+  ## The last element. O(1).
   fn last(self: Self) -> ?T {
     self.tail match {
       case nil => nil,
@@ -61,6 +63,7 @@ methods LinkedList T {
   ## The last node.
   fn last_node(self: Self) -> ?ListNode T { self.tail }
 
+  ## O(1). Returns the new node.
   fn push_front(self: Self, value: T) -> ListNode T {
     new_node := ListNode { value: value, prev: nil, next: self.head }
     self.head match {
@@ -72,6 +75,7 @@ methods LinkedList T {
     new_node
   }
 
+  ## O(1). Returns the new node.
   fn push_back(self: Self, value: T) -> ListNode T {
     new_node := ListNode { value: value, prev: self.tail, next: nil }
     self.tail match {
@@ -83,6 +87,7 @@ methods LinkedList T {
     new_node
   }
 
+  ## O(1).
   fn pop_front(self: Self) -> ?T {
     self.head match {
       case nil => nil,
@@ -98,6 +103,7 @@ methods LinkedList T {
     }
   }
 
+  ## O(1).
   fn pop_back(self: Self) -> ?T {
     self.tail match {
       case nil => nil,
@@ -113,6 +119,7 @@ methods LinkedList T {
     }
   }
 
+  ## Inserts `value` after `node`. O(1).
   fn insert_after(self: Self, node: ListNode T, value: T) -> ListNode T {
     new_node := ListNode { value: value, prev: node, next: node.next }
     node.next match {
@@ -124,6 +131,7 @@ methods LinkedList T {
     new_node
   }
 
+  ## Unlinks `node`, which must belong to this list. O(1).
   fn remove_node(self: Self, node: ListNode T) -> T {
     node.prev match {
       case nil => self.head = node.next,
