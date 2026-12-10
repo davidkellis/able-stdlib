@@ -1,0 +1,203 @@
+package time_specs
+
+import able.spec.*
+import able.time.{
+  Duration,
+  Instant,
+  SystemTime,
+  DateTime,
+  TimeError,
+  sleep,
+  parse_iso8601,
+  parse_system_time,
+  is_leap_year,
+  days_in_month
+}
+
+fn iso(result: TimeError | DateTime) -> String {
+  result match {
+    case error: TimeError => `error: ${error.message}`,
+    case value: DateTime => value.to_iso8601()
+  }
+}
+
+fn failed(result: TimeError | DateTime) -> bool {
+  result match {
+    case _: TimeError => true,
+    case _: DateTime => false
+  }
+}
+
+describe("able.time Duration") { suite =>
+  suite.it("converts between units") { _ctx =>
+    expect(Duration.from_secs(2).as_nanos()).to(eq(2_000_000_000_i64))
+    expect(Duration.from_millis(1500).as_secs()).to(eq(1_i64))
+    expect(Duration.from_micros(2500).as_millis()).to(eq(2_i64))
+    expect(Duration.from_nanos(1999).as_micros()).to(eq(1_i64))
+    expect(Duration.from_mins(3).as_secs()).to(eq(180_i64))
+    expect(Duration.from_hours(2).as_secs()).to(eq(7200_i64))
+    expect(Duration.from_millis(-1500).as_secs()).to(eq(-1_i64))
+    expect(Duration.from_millis(-1500).subsec_nanos()).to(eq(-500_000_000_i64))
+    expect(Duration.from_millis(1250).as_secs_f64()).to(eq(1.25))
+    expect(Duration.from_millis(1250).as_millis_f64()).to(eq(1250.0))
+    expect(Duration.from_secs_f64(0.000000001).as_nanos()).to(eq(1_i64))
+    expect(Duration.from_secs_f64(-2.5).as_millis()).to(eq(-2500_i64))
+    expect(fn() { Duration.from_secs_f64(1e300) }).to(raise_error())
+    expect(fn() { Duration.from_secs(9_223_372_037_i64) }).to(raise_error())
+  }
+
+  suite.it("does arithmetic and comparisons") { _ctx =>
+    a := Duration.from_millis(1500)
+    b := Duration.from_millis(500)
+    expect(a + b).to(eq(Duration.from_secs(2)))
+    expect(a - b).to(eq(Duration.from_secs(1)))
+    expect(b - a).to(eq(Duration.from_secs(-1)))
+    expect(-a).to(eq(Duration.from_millis(-1500)))
+    expect(a * 3_i64).to(eq(Duration.from_millis(4500)))
+    expect(a.mul(2)).to(eq(Duration.from_secs(3)))
+    expect(a / 4_i64).to(eq(Duration.from_millis(375)))
+    expect(Duration.from_nanos(-7).div(2)).to(eq(Duration.from_nanos(-3)))
+    expect(fn() { a / 0_i64 }).to(raise_error())
+    expect(a > b).to(be_truthy())
+    expect(b <= b).to(be_truthy())
+    expect(Duration.zero().is_zero()).to(be_truthy())
+    expect((b - a).is_negative()).to(be_truthy())
+    expect((b - a).abs()).to(eq(Duration.from_secs(1)))
+    max := Duration.from_nanos(9_223_372_036_854_775_807_i64)
+    expect(max.checked_add(Duration.from_nanos(1)) == nil).to(be_truthy())
+    expect(max.checked_sub(Duration.from_nanos(1))).to(eq(Duration.from_nanos(9_223_372_036_854_775_806_i64)))
+    expect(fn() { max + Duration.from_nanos(1) }).to(raise_error())
+  }
+
+  suite.it("formats like Go durations") { _ctx =>
+    expect(`${Duration.zero()}`).to(eq("0s"))
+    expect(`${Duration.from_nanos(999)}`).to(eq("999ns"))
+    expect(`${Duration.from_nanos(1500)}`).to(eq("1.5µs"))
+    expect(`${Duration.from_micros(2500)}`).to(eq("2.5ms"))
+    expect(`${Duration.from_millis(1500)}`).to(eq("1.5s"))
+    expect(`${Duration.from_mins(2)}`).to(eq("2m0s"))
+    expect(`${Duration.from_secs(3723) + Duration.from_millis(500)}`).to(eq("1h2m3.5s"))
+    expect(`${Duration.from_secs(-90)}`).to(eq("-1m30s"))
+    expect(`${Duration.from_nanos(1_000_000_001_i64)}`).to(eq("1.000000001s"))
+    min := Duration.from_nanos(-9_223_372_036_854_775_807_i64) - Duration.from_nanos(1)
+    expect(`${min}`).to(eq("-2562047h47m16.854775808s"))
+  }
+}
+
+describe("able.time clocks") { suite =>
+  suite.it("measures elapsed time across a sleep") { _ctx =>
+    start := Instant.now()
+    wall := SystemTime.now()
+    sleep(Duration.from_millis(20))
+    elapsed := start.elapsed()
+    expect(elapsed >= Duration.from_millis(20)).to(be_truthy())
+    expect(elapsed < Duration.from_secs(10)).to(be_truthy())
+    later := Instant.now()
+    expect(later.duration_since(start) >= elapsed).to(be_truthy())
+    expect(start + elapsed <= later).to(be_truthy())
+    expect(later - elapsed >= start).to(be_truthy())
+    expect(wall.elapsed() >= Duration.from_millis(1)).to(be_truthy())
+    expect(wall.unix_secs() > 1_700_000_000_i64).to(be_truthy())
+  }
+
+  suite.it("returns at once for non-positive sleeps") { _ctx =>
+    start := Instant.now()
+    sleep(Duration.zero())
+    sleep(Duration.from_secs(-5))
+    expect(start.elapsed() < Duration.from_secs(1)).to(be_truthy())
+  }
+
+  suite.it("converts unix timestamps") { _ctx =>
+    t := SystemTime.from_unix_millis(-1500)
+    expect(t.unix_secs()).to(eq(-2_i64))
+    expect(t.unix_millis()).to(eq(-1500_i64))
+    expect(t.unix_nanos()).to(eq(-1_500_000_000_i64))
+    expect(SystemTime.from_unix_secs(5).duration_since(SystemTime.unix_epoch())).to(eq(Duration.from_secs(5)))
+    expect(SystemTime.from_unix_secs(1) - Duration.from_millis(1)).to(eq(SystemTime.from_unix_millis(999)))
+    expect(`${SystemTime.from_unix_millis(-1)}`).to(eq("1969-12-31T23:59:59.999Z"))
+  }
+}
+
+describe("able.time DateTime") { suite =>
+  suite.it("breaks down and rebuilds timestamps") { _ctx =>
+    t := SystemTime.from_unix_secs(1_765_355_400_i64).to_datetime()
+    expect(t).to(eq(DateTime { year: 2025, month: 12, day: 10, hour: 8, minute: 30, second: 0, nanosecond: 0 }))
+    expect(t.weekday()).to(eq(3))
+    expect(t.day_of_year()).to(eq(344))
+    expect(t.unix_secs()).to(eq(1_765_355_400_i64))
+    expect(t.to_system_time()).to(eq(SystemTime.from_unix_secs(1_765_355_400_i64)))
+    old := DateTime.from_unix_secs(-1_234_567_890_i64)
+    expect(old.to_iso8601()).to(eq("1930-11-18T00:28:30Z"))
+    expect(old.unix_secs()).to(eq(-1_234_567_890_i64))
+    expect(DateTime.from_unix_secs(-2_203_891_200_i64).to_iso8601()).to(eq("1900-03-01T00:00:00Z"))
+    expect(DateTime.from_unix_secs(-2_203_891_200_i64).weekday()).to(eq(4))
+    expect(DateTime.from_unix_secs(4_102_444_800_i64).weekday()).to(eq(5))
+    expect(DateTime.from_unix_secs(-62_135_596_800_i64).to_iso8601()).to(eq("0001-01-01T00:00:00Z"))
+    expect(DateTime.from_unix_secs(253_402_300_800_i64).to_iso8601()).to(eq("+10000-01-01T00:00:00Z"))
+    expect(DateTime.from_unix_secs(-62_167_219_201_i64).to_iso8601()).to(eq("-0001-12-31T23:59:59Z"))
+  }
+
+  suite.it("validates fields") { _ctx =>
+    expect(iso(DateTime.new(2024, 2, 29, 23, 59, 59, 999_999_999))).to(eq("2024-02-29T23:59:59.999999999Z"))
+    expect(failed(DateTime.date(2023, 2, 29))).to(be_truthy())
+    expect(failed(DateTime.date(2024, 0, 1))).to(be_truthy())
+    expect(failed(DateTime.date(2024, 4, 31))).to(be_truthy())
+    expect(failed(DateTime.new(2024, 1, 1, 24, 0, 0, 0))).to(be_truthy())
+    expect(failed(DateTime.new(2024, 1, 1, 0, 60, 0, 0))).to(be_truthy())
+    expect(failed(DateTime.new(2024, 1, 1, 0, 0, 60, 0))).to(be_truthy())
+    expect(failed(DateTime.new(2024, 1, 1, 0, 0, 0, 1_000_000_000))).to(be_truthy())
+    expect(is_leap_year(2000)).to(be_truthy())
+    expect(is_leap_year(1900)).to(be_false())
+    expect(days_in_month(2024, 2)).to(eq(29))
+    expect(days_in_month(2024, 12)).to(eq(31))
+    expect(days_in_month(2024, 13)).to(eq(0))
+    expect(DateTime.date(2024, 12, 31) match { case d: DateTime => d.day_of_year(), case _: TimeError => 0 }).to(eq(366))
+  }
+
+  suite.it("orders chronologically") { _ctx =>
+    a := DateTime.from_unix_secs(100)
+    b := DateTime.from_unix_secs(200)
+    expect(a < b).to(be_truthy())
+    expect(a == DateTime.from_unix_secs(100)).to(be_truthy())
+  }
+
+  suite.it("formats ISO 8601 with trimmed fractions") { _ctx =>
+    expect(`${SystemTime.from_unix_nanos(951_782_400_250_000_000_i64)}`).to(eq("2000-02-29T00:00:00.25Z"))
+    expect(`${SystemTime.from_unix_nanos(1_000_000_001_i64)}`).to(eq("1970-01-01T00:00:01.000000001Z"))
+    expect(`${DateTime.from_unix_secs(0)}`).to(eq("1970-01-01T00:00:00Z"))
+  }
+
+  suite.it("parses ISO 8601 text") { _ctx =>
+    expect(iso(parse_iso8601("2026-12-10T08:30:00Z"))).to(eq("2026-12-10T08:30:00Z"))
+    expect(iso(parse_iso8601("2026-12-10t08:30:00.123456789+02:00"))).to(eq("2026-12-10T06:30:00.123456789Z"))
+    expect(iso(parse_iso8601("2026-12-10 08:30:00.5z"))).to(eq("2026-12-10T08:30:00.5Z"))
+    expect(iso(parse_iso8601("1969-12-31T23:59:59.5-00:30"))).to(eq("1970-01-01T00:29:59.5Z"))
+    expect(iso(parse_iso8601("2000-02-29"))).to(eq("2000-02-29T00:00:00Z"))
+    expect(iso(parse_iso8601("+10000-01-01T00:00:00Z"))).to(eq("+10000-01-01T00:00:00Z"))
+    expect(iso(parse_iso8601("-0001-12-31T23:59:59Z"))).to(eq("-0001-12-31T23:59:59Z"))
+    expect(iso(parse_iso8601("2026-01-01T00:00:00+14:00"))).to(eq("2025-12-31T10:00:00Z"))
+    expect(iso(parse_iso8601("2001-02-29"))).to(eq("error: cannot parse \"2001-02-29\" as ISO 8601: day 29 is out of range for 2001-02"))
+    expect(iso(parse_iso8601("2026-12-10T08:30:00"))).to(eq("error: cannot parse \"2026-12-10T08:30:00\" as ISO 8601: expected 'Z' or an offset like +02:00 after the time"))
+    expect(failed(parse_iso8601(""))).to(be_truthy())
+    expect(failed(parse_iso8601("26-12-10"))).to(be_truthy())
+    expect(failed(parse_iso8601("2026-12-10T8:30:00Z"))).to(be_truthy())
+    expect(failed(parse_iso8601("2026-12-10T08:30:00.Z"))).to(be_truthy())
+    expect(failed(parse_iso8601("2026-12-10T08:30:00.1234567890Z"))).to(be_truthy())
+    expect(failed(parse_iso8601("2026-12-10T08:30:00+2:00"))).to(be_truthy())
+    expect(failed(parse_iso8601("2026-12-10T08:30:00Z "))).to(be_truthy())
+    expect(failed(parse_iso8601("2026-12-10T24:00:00Z"))).to(be_truthy())
+    parse_system_time("1970-01-01T00:00:01.5Z") match {
+      case t: SystemTime => expect(t.unix_millis()).to(eq(1500_i64)),
+      case error: TimeError => { raise error }
+    }
+  }
+
+  suite.it("round-trips through text") { _ctx =>
+    secs: i64 := -100_000_000_000_i64
+    while secs < 100_000_000_000_i64 {
+      value := DateTime.from_unix_secs(secs)
+      expect(parse_iso8601(value.to_iso8601()) == value).to(be_truthy())
+      secs = secs + 7_777_777_777_i64
+    }
+  }
+}
