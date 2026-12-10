@@ -2,7 +2,7 @@ package math
 
 ## Host bodies for the float functions in math.able. Go runtimes call Go's
 ## `math` package; the JVM calls java.lang.StrictMath (fdlibm), which gives
-## the same bits on every JVM and CPU. The two hosts agree exactly on sqrt,
+## the same bits on every JVM and CPU. The two hosts agree exactly on
 ## floor, ceil, round, trunc, abs, min, max, copysign, fma, expm1 and ln_1p.
 ## The transcendental functions can differ in the last bits; see the module
 ## comment in math.able.
@@ -99,14 +99,8 @@ extern java fn host_log10(value: f64) -> f64 { return StrictMath.log10(value); }
 extern go fn host_pow(base: f64, exponent: f64) -> f64 { return gomath.Pow(base, exponent) }
 extern java fn host_pow(base: f64, exponent: f64) -> f64 { return StrictMath.pow(base, exponent); }
 
-extern go fn host_sqrt(value: f64) -> f64 { return gomath.Sqrt(value) }
-extern java fn host_sqrt(value: f64) -> f64 { return Math.sqrt(value); }
-
 extern go fn host_cbrt(value: f64) -> f64 { return gomath.Cbrt(value) }
 extern java fn host_cbrt(value: f64) -> f64 { return StrictMath.cbrt(value); }
-
-extern go fn host_hypot(a: f64, b: f64) -> f64 { return gomath.Hypot(a, b) }
-extern java fn host_hypot(a: f64, b: f64) -> f64 { return StrictMath.hypot(a, b); }
 
 extern go fn host_floor(value: f64) -> f64 { return gomath.Floor(value) }
 extern java fn host_floor(value: f64) -> f64 { return Math.floor(value); }

@@ -10,8 +10,8 @@ package math
 ## The functions call the host math library (Go's `math` package on the Go
 ## runtimes, `java.lang.StrictMath` on the JVM). Results are bit-identical
 ## across backends for the exactly rounded operations (sqrt, floor, ceil,
-## round, trunc, fract, abs, min, max, copysign, signum, fma, powi) and for
-## exp_m1 and ln_1p. The other functions usually agree, and otherwise differ
+## round, trunc, fract, abs, min, max, copysign, signum, fma, powi, hypot)
+## and for exp_m1 and ln_1p. The other functions usually agree, and otherwise differ
 ## by 1-3 units in the last place, except where Go's library is less
 ## accurate: sin/cos/tan near multiples of π/2 (up to ~1000 ulps of a tiny
 ## result), acos near ±1, pow (up to ~60 ulps), log2 of non-powers of two,
@@ -26,6 +26,7 @@ package math
 
 import able.core.errors.{OverflowError}
 import able.core.interfaces.{Error}
+import able.kernel.{__able_f64_sqrt}
 
 ## Raised by integer helpers and `clamp` when an argument is outside the
 ## function's domain (for example `isqrt(-1)` or `clamp(x, 2.0, 1.0)`).
@@ -140,11 +141,34 @@ fn powi(base: f64, exponent: i32) -> f64 {
 
 ## Square root; correctly rounded. NaN for negative `value`, and
 ## `sqrt(-0.0)` is `-0.0`.
-fn sqrt(value: f64) -> f64 { host_sqrt(value) }
+fn sqrt(value: f64) -> f64 { __able_f64_sqrt(value) }
 ## Cube root; defined for negative `value`.
 fn cbrt(value: f64) -> f64 { host_cbrt(value) }
-## sqrt(a² + b²) without undue overflow or underflow.
-fn hypot(a: f64, b: f64) -> f64 { host_hypot(a, b) }
+## sqrt(a² + b²) without undue overflow or underflow; infinite if either
+## argument is. Within about one unit in the last place, and the same bits
+## on every backend (for arguments between 1e-150 and 1e150 it is exactly
+## `sqrt(a * a + b * b)`).
+fn hypot(a: f64, b: f64) -> f64 {
+  x := if a < 0.0 { -a } else { a }
+  y := if b < 0.0 { -b } else { b }
+  if x == INFINITY || y == INFINITY { return INFINITY }
+  larger := if x > y { x } else { y }
+  if larger > 1e150 {
+    ## Scale by 2^-600 and back; multiplying by a power of two is exact.
+    scale := 2.409919865102884e-181
+    sx := x * scale
+    sy := y * scale
+    return __able_f64_sqrt(sx * sx + sy * sy) / scale
+  }
+  if larger < 1e-150 {
+    if larger == 0.0 { return 0.0 }
+    scale := 4.149515568880993e180
+    sx := x * scale
+    sy := y * scale
+    return __able_f64_sqrt(sx * sx + sy * sy) / scale
+  }
+  __able_f64_sqrt(x * x + y * y)
+}
 
 ## Largest integer value not greater than `value`.
 fn floor(value: f64) -> f64 { host_floor(value) }
@@ -267,7 +291,7 @@ fn isqrt(value: i64) -> i64 {
     raise MathDomainError { message: "isqrt undefined for negative inputs", value: nil }
   }
   if value < 2 { return value }
-  root := host_sqrt(value as f64) as i64
+  root := __able_f64_sqrt(value as f64) as i64
   while root > value // root { root = root - 1 }
   while root + 1 <= value // (root + 1) { root = root + 1 }
   root
