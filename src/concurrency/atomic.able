@@ -1,8 +1,8 @@
 ## Atomic cells shared between tasks.
 ##
-## `AtomicI64` and `AtomicBool` wrap the host's lock-free atomics
-## (`java.util.concurrent.atomic` on the JVM, Go's `sync/atomic` on the Go
-## runtimes). Every operation is sequentially consistent: a store or a
+## `AtomicI64` and `AtomicBool` wrap the host's lock-free atomics (a
+## cache-line-padded `VarHandle` cell and `java.util.concurrent.atomic` on the
+## JVM, Go's `sync/atomic` on the Go runtimes). Every operation is sequentially consistent: a store or a
 ## successful `compare_and_swap` happens-before every later load that observes
 ## its value (§12.1.1), so an atomic flag may publish ordinary writes made
 ## before it was set.
@@ -21,32 +21,57 @@ prelude go {
 import "sync/atomic"
 }
 
+prelude java {
+// The cell's value sits alone on its cache lines: without the padding, the
+// Able struct and handle that lead to the cell are allocated next to it, so
+// every task that reads them to reach a contended cell misses the cache.
+class AbleAtomicPadBefore { long p01, p02, p03, p04, p05, p06, p07, p08; }
+class AbleAtomicCellValue extends AbleAtomicPadBefore { volatile long value; }
+final class AbleAtomicLong extends AbleAtomicCellValue {
+  long q01, q02, q03, q04, q05, q06, q07, q08;
+  private static final java.lang.invoke.VarHandle VALUE;
+  static {
+    try {
+      VALUE = java.lang.invoke.MethodHandles.lookup().findVarHandle(AbleAtomicCellValue.class, "value", long.class);
+    } catch (ReflectiveOperationException failure) {
+      throw new ExceptionInInitializerError(failure);
+    }
+  }
+  AbleAtomicLong(long initial) { value = initial; }
+  long get() { return value; }
+  void set(long next) { value = next; }
+  long getAndSet(long next) { return (long) VALUE.getAndSet(this, next); }
+  boolean compareAndSet(long expected, long next) { return VALUE.compareAndSet(this, expected, next); }
+  long getAndAdd(long delta) { return (long) VALUE.getAndAdd(this, delta); }
+}
+}
+
 extern go fn atomic_i64_new(value: i64) -> IoHandle {
   cell := &atomic.Int64{}
   cell.Store(value)
   return cell
 }
-extern java fn atomic_i64_new(value: i64) -> IoHandle { return new java.util.concurrent.atomic.AtomicLong(value); }
+extern java fn atomic_i64_new(value: i64) -> IoHandle { return new AbleAtomicLong(value); }
 
 extern go fn atomic_i64_load(cell: IoHandle) -> i64 { return cell.(*atomic.Int64).Load() }
-extern java fn atomic_i64_load(cell: IoHandle) -> i64 { return ((java.util.concurrent.atomic.AtomicLong) cell).get(); }
+extern java fn atomic_i64_load(cell: IoHandle) -> i64 { return ((AbleAtomicLong) cell).get(); }
 
 extern go fn atomic_i64_store(cell: IoHandle, value: i64) -> void { cell.(*atomic.Int64).Store(value) }
-extern java fn atomic_i64_store(cell: IoHandle, value: i64) -> void { ((java.util.concurrent.atomic.AtomicLong) cell).set(value); }
+extern java fn atomic_i64_store(cell: IoHandle, value: i64) -> void { ((AbleAtomicLong) cell).set(value); }
 
 extern go fn atomic_i64_swap(cell: IoHandle, value: i64) -> i64 { return cell.(*atomic.Int64).Swap(value) }
-extern java fn atomic_i64_swap(cell: IoHandle, value: i64) -> i64 { return ((java.util.concurrent.atomic.AtomicLong) cell).getAndSet(value); }
+extern java fn atomic_i64_swap(cell: IoHandle, value: i64) -> i64 { return ((AbleAtomicLong) cell).getAndSet(value); }
 
 extern go fn atomic_i64_cas(cell: IoHandle, expected: i64, replacement: i64) -> bool {
   return cell.(*atomic.Int64).CompareAndSwap(expected, replacement)
 }
 extern java fn atomic_i64_cas(cell: IoHandle, expected: i64, replacement: i64) -> bool {
-  return ((java.util.concurrent.atomic.AtomicLong) cell).compareAndSet(expected, replacement);
+  return ((AbleAtomicLong) cell).compareAndSet(expected, replacement);
 }
 
 ## Go's Add returns the new value; report the previous one like Java's getAndAdd.
 extern go fn atomic_i64_fetch_add(cell: IoHandle, delta: i64) -> i64 { return cell.(*atomic.Int64).Add(delta) - delta }
-extern java fn atomic_i64_fetch_add(cell: IoHandle, delta: i64) -> i64 { return ((java.util.concurrent.atomic.AtomicLong) cell).getAndAdd(delta); }
+extern java fn atomic_i64_fetch_add(cell: IoHandle, delta: i64) -> i64 { return ((AbleAtomicLong) cell).getAndAdd(delta); }
 
 extern go fn atomic_bool_new(value: bool) -> IoHandle {
   cell := &atomic.Bool{}
