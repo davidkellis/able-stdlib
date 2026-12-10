@@ -1,0 +1,341 @@
+package http
+
+## HTTP/1.1: messages (`Request`, `Response`, `Headers`), a client backed
+## by the host (`Client`; JVM java.net.http.HttpClient, Go net/http, so
+## HTTPS works) and a small server written in Able over `able.net`
+## (`Server`, `Router`; see http_server.able for its limits).
+
+import able.kernel.{Array, __able_String_from_builtin}
+import able.collections.array
+import able.core.interfaces.{Error}
+import able.core.iteration.{Iterable, Iterator}
+import able.text.string.{String}
+import able.net.{SocketAddr}
+import able.net.url.{Url, UrlError}
+
+struct InvalidUrl {}
+struct ConnectionFailed {}
+struct TimedOut {}
+struct MalformedMessage {}
+struct TooLarge {}
+struct Other {}
+
+## Why an HTTP exchange failed: a URL the client cannot use, no connection,
+## a timeout, a message that breaks HTTP/1.1 syntax, a message over the
+## server's size limits, or anything else the host reports.
+union HttpErrorKind = InvalidUrl | ConnectionFailed | TimedOut | MalformedMessage | TooLarge | Other
+
+## The error of every `able.net.http` operation.
+struct HttpError {
+  kind: HttpErrorKind,
+  message: String
+}
+
+impl Error for HttpError {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+private fn http_error_kind(name: String) -> HttpErrorKind {
+  name match {
+    case "InvalidUrl" => InvalidUrl {},
+    case "ConnectionFailed" => ConnectionFailed {},
+    case "TimedOut" => TimedOut {},
+    case "MalformedMessage" => MalformedMessage {},
+    case "TooLarge" => TooLarge {},
+    case _ => Other {}
+  }
+}
+
+## One header field, with the name as written.
+struct Header {
+  name: String,
+  value: String
+}
+
+## The header fields of a message, in order. Mutable. Names compare
+## case-insensitively; a name may repeat (`add`). Lookups are O(n) in the
+## number of fields, which is small in practice.
+struct Headers {
+  entries: Array Header,
+  keys: Array String
+}
+
+methods Headers {
+  ## No fields. O(1).
+  fn new() -> Headers { Headers { entries: Array.new(), keys: Array.new() } }
+
+  ## The number of fields (repeats count). O(1).
+  fn len(self: Self) -> i32 { self.entries.len() }
+
+  ## True when there are no fields. O(1).
+  fn is_empty(self: Self) -> bool { self.entries.is_empty() }
+
+  ## The value of the first field named `name`. O(n).
+  fn get(self: Self, name: String) -> ?String {
+    key := ascii_lowercase(name)
+    index := 0
+    count := self.keys.len()
+    while index < count {
+      if self.keys.read_slot(index) == key { return self.entries.read_slot(index).value }
+      index = index + 1
+    }
+    nil
+  }
+
+  ## Every value of fields named `name`, in order. O(n).
+  fn get_all(self: Self, name: String) -> Array String {
+    key := ascii_lowercase(name)
+    out: Array String := Array.new()
+    index := 0
+    while index < self.keys.len() {
+      if self.keys.read_slot(index) == key { out.push(self.entries.read_slot(index).value) }
+      index = index + 1
+    }
+    out
+  }
+
+  ## True when a field named `name` exists. O(n).
+  fn contains(self: Self, name: String) -> bool {
+    self.get(name) match {
+      case nil => false,
+      case _: String => true
+    }
+  }
+
+  ## Appends a field, keeping existing ones with the same name. O(1)
+  ## amortized.
+  fn add(self: Self, name: String, value: String) -> void {
+    self.entries.push(Header { name, value })
+    self.keys.push(ascii_lowercase(name))
+  }
+
+  ## Replaces every field named `name` with one field. O(n).
+  fn set(self: Self, name: String, value: String) -> void {
+    self.remove(name)
+    self.add(name, value)
+  }
+
+  ## Removes every field named `name`. O(n).
+  fn remove(self: Self, name: String) -> void {
+    key := ascii_lowercase(name)
+    entries: Array Header := Array.with_capacity(self.entries.len())
+    keys: Array String := Array.with_capacity(self.keys.len())
+    index := 0
+    while index < self.keys.len() {
+      if self.keys.read_slot(index) != key {
+        entries.push(self.entries.read_slot(index))
+        keys.push(self.keys.read_slot(index))
+      }
+      index = index + 1
+    }
+    self.entries = entries
+    self.keys = keys
+  }
+}
+
+impl Iterable Header for Headers {
+  fn iterator(self: Self) -> (Iterator Header) { self.entries.iterator() }
+}
+
+## An HTTP request. For the client, `target` is an absolute http/https
+## URL; a server hands handlers the request target as sent ("/a?b=1")
+## and sets `remote_addr`. Mutable: `header` adds a field and returns the
+## request, for chaining.
+struct Request {
+  method: String,
+  target: String,
+  headers: Headers,
+  body: Array u8,
+  remote_addr: ?SocketAddr
+}
+
+methods Request {
+  ## A request with no headers and an empty body.
+  fn new(method: String, target: String) -> Request {
+    Request { method, target, headers: Headers.new(), body: Array.new(), remote_addr: nil }
+  }
+
+  ## A GET request for `url`.
+  fn get(url: String) -> Request { Request.new("GET", url) }
+
+  ## A POST request for `url` with `body`, labelled `content_type`.
+  fn post(url: String, body: Array u8, content_type: String) -> Request {
+    request := Request.new("POST", url)
+    request.body = body
+    request.headers.set("Content-Type", content_type)
+    request
+  }
+
+  ## Adds a header field and returns this request.
+  fn header(self: Self, name: String, value: String) -> Request {
+    self.headers.add(name, value)
+    self
+  }
+
+  ## The target's path ("/a/b"), still percent-encoded; "/" when empty.
+  fn path(self: Self) -> String {
+    bytes := __able_String_from_builtin(self.target)
+    start := 0
+    if bytes_start_with(bytes, "http://") || bytes_start_with(bytes, "https://") {
+      Url.parse(self.target) match {
+        case url: Url => { return if url.path == "" { "/" } else { url.path } },
+        case _: UrlError => { return "/" }
+      }
+    }
+    end := bytes.len()
+    index := 0
+    while index < end {
+      byte := bytes.read_slot(index)
+      if byte == 63_u8 || byte == 35_u8 { break }
+      index = index + 1
+    }
+    if index == 0 { "/" } else { bytes_text(bytes, start, index) }
+  }
+
+  ## The target's query string, without "?".
+  fn query(self: Self) -> ?String {
+    Url.parse(self.target) match {
+      case url: Url => url.query,
+      case _: UrlError => nil
+    }
+  }
+
+  ## The first value of query parameter `name`, decoded.
+  fn query_param(self: Self, name: String) -> ?String {
+    Url.parse(self.target) match {
+      case url: Url => url.query_param(name),
+      case _: UrlError => nil
+    }
+  }
+
+  ## The body as UTF-8 text.
+  fn body_text(self: Self) -> HttpError | String { utf8_text(self.body) }
+}
+
+## An HTTP response. Mutable: `header` adds a field and returns the
+## response, for chaining.
+struct Response {
+  status: i32,
+  headers: Headers,
+  body: Array u8
+}
+
+methods Response {
+  ## A response with `status`, no headers and an empty body.
+  fn new(status: i32) -> Response { Response { status, headers: Headers.new(), body: Array.new() } }
+
+  ## A `text/plain; charset=utf-8` response.
+  fn text(status: i32, body: String) -> Response {
+    response := Response { status, headers: Headers.new(), body: __able_String_from_builtin(body) }
+    response.headers.add("Content-Type", "text/plain; charset=utf-8")
+    response
+  }
+
+  ## A response carrying `body`, labelled `content_type`.
+  fn bytes(status: i32, body: Array u8, content_type: String) -> Response {
+    response := Response { status, headers: Headers.new(), body }
+    response.headers.add("Content-Type", content_type)
+    response
+  }
+
+  ## 404 Not Found with a short text body.
+  fn not_found() -> Response { Response.text(404, "not found") }
+
+  ## Adds a header field and returns this response.
+  fn header(self: Self, name: String, value: String) -> Response {
+    self.headers.add(name, value)
+    self
+  }
+
+  ## True for 2xx statuses.
+  fn is_success(self: Self) -> bool { self.status >= 200 && self.status < 300 }
+
+  ## The body as UTF-8 text.
+  fn body_text(self: Self) -> HttpError | String { utf8_text(self.body) }
+}
+
+## The standard reason phrase for `status` ("Not Found"), or "" when
+## unknown.
+fn reason_phrase(status: i32) -> String {
+  status match {
+    case 100 => "Continue",
+    case 101 => "Switching Protocols",
+    case 200 => "OK",
+    case 201 => "Created",
+    case 202 => "Accepted",
+    case 204 => "No Content",
+    case 206 => "Partial Content",
+    case 301 => "Moved Permanently",
+    case 302 => "Found",
+    case 303 => "See Other",
+    case 304 => "Not Modified",
+    case 307 => "Temporary Redirect",
+    case 308 => "Permanent Redirect",
+    case 400 => "Bad Request",
+    case 401 => "Unauthorized",
+    case 403 => "Forbidden",
+    case 404 => "Not Found",
+    case 405 => "Method Not Allowed",
+    case 408 => "Request Timeout",
+    case 409 => "Conflict",
+    case 411 => "Length Required",
+    case 413 => "Content Too Large",
+    case 414 => "URI Too Long",
+    case 415 => "Unsupported Media Type",
+    case 429 => "Too Many Requests",
+    case 431 => "Request Header Fields Too Large",
+    case 500 => "Internal Server Error",
+    case 501 => "Not Implemented",
+    case 502 => "Bad Gateway",
+    case 503 => "Service Unavailable",
+    case 504 => "Gateway Timeout",
+    case 505 => "HTTP Version Not Supported",
+    case _ => ""
+  }
+}
+
+private fn utf8_text(bytes: Array u8) -> HttpError | String {
+  String.from_bytes(bytes) match {
+    case text: String => text,
+    case _ => HttpError { kind: MalformedMessage {}, message: "body is not valid UTF-8" }
+  }
+}
+
+private fn ascii_lowercase(text: String) -> String {
+  bytes := __able_String_from_builtin(text)
+  count := bytes.len()
+  index := 0
+  while index < count {
+    byte := bytes.read_slot(index)
+    if byte >= 65_u8 && byte <= 90_u8 { break }
+    index = index + 1
+  }
+  if index == count { return text }
+  out: Array u8 := Array.with_capacity(count)
+  for byte in bytes {
+    out.push(if byte >= 65_u8 && byte <= 90_u8 { byte + 32_u8 } else { byte })
+  }
+  String.from_bytes_unchecked(out)
+}
+
+private fn bytes_text(bytes: Array u8, start: i32, end: i32) -> String {
+  out: Array u8 := Array.with_capacity(end - start)
+  index := start
+  while index < end {
+    out.push(bytes.read_slot(index))
+    index = index + 1
+  }
+  String.from_bytes_unchecked(out)
+}
+
+private fn bytes_start_with(bytes: Array u8, prefix: String) -> bool {
+  wanted := __able_String_from_builtin(prefix)
+  if wanted.len() > bytes.len() { return false }
+  index := 0
+  while index < wanted.len() {
+    if bytes.read_slot(index) != wanted.read_slot(index) { return false }
+    index = index + 1
+  }
+  true
+}

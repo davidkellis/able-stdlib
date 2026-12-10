@@ -1,0 +1,85 @@
+package http
+
+import able.kernel.{Array, __able_String_from_builtin}
+import able.collections.array
+import able.text.string.{String}
+
+## One routing rule: requests whose method equals `method` ("*" matches
+## any) and whose path equals `path` (or, for a path ending in "/*",
+## starts with the part before "*").
+struct Route {
+  method: String,
+  path: String,
+  handler: Request -> Response
+}
+
+## Dispatches requests to handlers by method and path. Mutable: the
+## registration methods add a route and return the router, for chaining.
+## Routes are tried in registration order, so register specific paths
+## before prefixes. A path with no route gives 404; a path whose routes
+## all name other methods gives 405 with an Allow header. Dispatch is O(r)
+## in the number of routes.
+##
+## ```able
+## router := Router.new()
+##   .get("/hello") { req => Response.text(200, "hi") }
+##   .post("/items/*") { req => create(req) }
+## server := Server.bind(SocketAddr.localhost(8080)) { req => router.handle(req) }!!
+## ```
+struct Router {
+  routes: Array Route
+}
+
+methods Router {
+  ## A router with no routes.
+  fn new() -> Router { Router { routes: Array.new() } }
+
+  ## Routes `method` requests for `path` to `handler`.
+  fn route(self: Self, method: String, path: String, handler: Request -> Response) -> Router {
+    self.routes.push(Route { method, path, handler })
+    self
+  }
+
+  ## Routes GET (and HEAD) requests for `path`.
+  fn get(self: Self, path: String, handler: Request -> Response) -> Router { self.route("GET", path, handler) }
+
+  ## Routes POST requests for `path`.
+  fn post(self: Self, path: String, handler: Request -> Response) -> Router { self.route("POST", path, handler) }
+
+  ## Routes PUT requests for `path`.
+  fn put(self: Self, path: String, handler: Request -> Response) -> Router { self.route("PUT", path, handler) }
+
+  ## Routes DELETE requests for `path`.
+  fn delete(self: Self, path: String, handler: Request -> Response) -> Router { self.route("DELETE", path, handler) }
+
+  ## The response of the first matching route, 405 or 404.
+  fn handle(self: Self, request: Request) -> Response {
+    path := request.path()
+    allowed: Array String := Array.new()
+    for route in self.routes {
+      if path_matches(route.path, path) {
+        if route.method == "*" || route.method == request.method || (route.method == "GET" && request.method == "HEAD") {
+          return (route.handler)(request)
+        }
+        allowed.push(route.method)
+      }
+    }
+    if allowed.is_empty() { return Response.not_found() }
+    Response.text(405, "method not allowed").header("Allow", String.join(allowed, ", "))
+  }
+}
+
+private fn path_matches(pattern: String, path: String) -> bool {
+  if pattern == path { return true }
+  wanted := __able_String_from_builtin(pattern)
+  count := wanted.len()
+  if count == 0 || wanted.read_slot(count - 1) != 42_u8 { return false }
+  actual := __able_String_from_builtin(path)
+  if actual.len() < count - 1 { return false }
+  index := 0
+  while index < count - 1 {
+    if wanted.read_slot(index) != actual.read_slot(index) { return false }
+    index = index + 1
+  }
+  true
+}

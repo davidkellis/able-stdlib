@@ -1,0 +1,124 @@
+package http
+
+## Go host bridge for the HTTP client (net/http, HTTP/1.1 only).
+
+prelude go {
+import (
+  "bytes"
+  "context"
+  "crypto/tls"
+  "errors"
+  "io"
+  "net"
+  "net/http"
+  "net/url"
+  "os"
+  "sort"
+  "strings"
+  "time"
+)
+
+type ableHttpResponse struct {
+  status  int32
+  headers []string
+  body    []byte
+}
+
+func ableHttpErrorKind(err error) string {
+  var urlErr *url.Error
+  var opErr *net.OpError
+  var dnsErr *net.DNSError
+  switch {
+  case errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded):
+    return "TimedOut"
+  case errors.As(err, &urlErr) && urlErr.Timeout():
+    return "TimedOut"
+  case errors.As(err, &dnsErr):
+    return "ConnectionFailed"
+  case errors.As(err, &opErr) && opErr.Op == "dial":
+    return "ConnectionFailed"
+  case strings.Contains(err.Error(), "unsupported protocol scheme"):
+    return "InvalidUrl"
+  default:
+    return "Other"
+  }
+}
+
+func ableHttpError(kind string, message string) map[string]any {
+  return map[string]any{"kind": kind, "message": message}
+}
+}
+
+extern go fn http_host_client(connect_timeout_nanos: i64, follow_redirects: bool) -> IoHandle {
+  dialer := &net.Dialer{Timeout: time.Duration(connect_timeout_nanos), KeepAlive: 30 * time.Second}
+  transport := &http.Transport{
+    Proxy:               http.ProxyFromEnvironment,
+    DialContext:         dialer.DialContext,
+    MaxIdleConns:        256,
+    MaxIdleConnsPerHost: 64,
+    IdleConnTimeout:     90 * time.Second,
+    ForceAttemptHTTP2:   false,
+    TLSNextProto:        map[string]func(string, *tls.Conn) http.RoundTripper{},
+  }
+  client := &http.Client{Transport: transport}
+  if !follow_redirects {
+    client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+  }
+  return client
+}
+
+extern go fn http_host_send(client: IoHandle, method: String, url: String, headers: Array String, body: Array u8, timeout_nanos: i64) -> HttpError | IoHandle {
+  //able:blocking
+  c, ok := client.(*http.Client)
+  if !ok {
+    return ableHttpError("Other", "not an HTTP client")
+  }
+  ctx := context.Background()
+  if timeout_nanos > 0 {
+    var cancel context.CancelFunc
+    ctx, cancel = context.WithTimeout(ctx, time.Duration(timeout_nanos))
+    defer cancel()
+  }
+  var reader io.Reader
+  if len(body) > 0 {
+    reader = bytes.NewReader(body)
+  }
+  req, err := http.NewRequestWithContext(ctx, method, url, reader)
+  if err != nil {
+    return ableHttpError("InvalidUrl", err.Error())
+  }
+  for i := 0; i+1 < len(headers); i += 2 {
+    switch strings.ToLower(headers[i]) {
+    case "host":
+      req.Host = headers[i+1]
+    case "content-length", "connection", "expect", "upgrade":
+    default:
+      req.Header.Add(headers[i], headers[i+1])
+    }
+  }
+  resp, err := c.Do(req)
+  if err != nil {
+    return ableHttpError(ableHttpErrorKind(err), err.Error())
+  }
+  defer resp.Body.Close()
+  data, err := io.ReadAll(resp.Body)
+  if err != nil {
+    return ableHttpError(ableHttpErrorKind(err), err.Error())
+  }
+  names := make([]string, 0, len(resp.Header))
+  for name := range resp.Header {
+    names = append(names, name)
+  }
+  sort.Strings(names)
+  fields := make([]string, 0, 2*len(names))
+  for _, name := range names {
+    for _, value := range resp.Header[name] {
+      fields = append(fields, name, value)
+    }
+  }
+  return &ableHttpResponse{status: int32(resp.StatusCode), headers: fields, body: data}
+}
+
+extern go fn http_host_status(response: IoHandle) -> i32 { return response.(*ableHttpResponse).status }
+extern go fn http_host_headers(response: IoHandle) -> Array String { return response.(*ableHttpResponse).headers }
+extern go fn http_host_body(response: IoHandle) -> Array u8 { return response.(*ableHttpResponse).body }

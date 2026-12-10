@@ -1,0 +1,219 @@
+package net_http_specs
+
+import able.spec.*
+import able.kernel.{Array, __able_String_from_builtin}
+import able.collections.array
+import able.text.string.{String}
+import able.time.{Duration}
+import able.net.{SocketAddr, TcpStream, TcpListener, ShutdownWrite}
+import able.net.http.{
+  Server,
+  ServerOptions,
+  Router,
+  Request,
+  Response,
+  Headers,
+  Client,
+  ClientOptions,
+  HttpError,
+  InvalidUrl,
+  ConnectionFailed,
+  TimedOut,
+  reason_phrase
+}
+
+fn error_kind(result: HttpError | Response) -> String {
+  result match {
+    case error: HttpError => error.kind match {
+      case _: InvalidUrl => "invalid url",
+      case _: ConnectionFailed => "connection failed",
+      case _: TimedOut => "timed out",
+      case _ => `other: ${error.message}`
+    },
+    case response: Response => `status ${response.status}`
+  }
+}
+
+fn test_router() -> Router {
+  router := Router.new()
+  router.get("/hello", { req => Response.text(200, `hello ${req.query_param("name") or { "world" }}`) })
+  router.post("/echo", { req => Response.bytes(201, req.body, "application/octet-stream").header("X-Method", req.method) })
+  router.get("/headers", { req => Response.text(200, req.headers.get("x-probe") or { "none" }) })
+  router.get("/files/*", { req => Response.text(200, `file ${req.path()}`) })
+  router.route("*", "/any", { req => Response.text(200, req.method) })
+  router.get("/empty", { _req => Response.new(204) })
+  router.get("/boom", { _req => { raise HttpError { kind: TimedOut {}, message: "boom" } } })
+  router
+}
+
+## Sends raw request bytes and returns everything the server sends back.
+fn raw_exchange(addr: SocketAddr, text: String) -> String {
+  stream := TcpStream.connect(addr)!!
+  stream.write_string(text)!!
+  stream.shutdown(ShutdownWrite {})!!
+  reply := stream.read_to_string()!!
+  stream.close()!!
+  reply
+}
+
+describe("able.net.http messages") { suite =>
+  suite.it("keeps headers in order with case-insensitive names") { _ctx =>
+    headers := Headers.new()
+    headers.add("Content-Type", "text/plain")
+    headers.add("Set-Cookie", "a=1")
+    headers.add("set-cookie", "b=2")
+    expect(headers.len()).to(eq(3))
+    expect(headers.get("CONTENT-TYPE")).to(eq("text/plain"))
+    expect(headers.get_all("Set-Cookie").len()).to(eq(2))
+    expect(headers.contains("x-missing")).to(eq(false))
+    headers.set("SET-COOKIE", "c=3")
+    expect(headers.get_all("set-cookie").len()).to(eq(1))
+    expect(headers.get("set-cookie")).to(eq("c=3"))
+    headers.remove("content-type")
+    expect(headers.get("content-type")).to(eq(nil))
+    expect(headers.len()).to(eq(1))
+    names: Array String := Array.new()
+    for field in headers { names.push(field.name) }
+    expect(names.read_slot(0)).to(eq("SET-COOKIE"))
+  }
+
+  suite.it("builds requests and responses") { _ctx =>
+    request := Request.post("http://h/x?y=1", [104_u8, 105_u8], "text/plain").header("X-A", "1")
+    expect(request.method).to(eq("POST"))
+    expect(request.headers.get("content-type")).to(eq("text/plain"))
+    expect(request.body_text()!!).to(eq("hi"))
+    expect(request.path()).to(eq("/x"))
+    expect(request.query()).to(eq("y=1"))
+    expect(Request.new("GET", "/a/b?c=d").path()).to(eq("/a/b"))
+    expect(Request.new("GET", "/a/b?c=d").query_param("c")).to(eq("d"))
+    response := Response.text(404, "nope")
+    expect(response.is_success()).to(eq(false))
+    expect(response.body_text()!!).to(eq("nope"))
+    expect(Response.new(204).is_success()).to(eq(true))
+    expect(reason_phrase(404)).to(eq("Not Found"))
+    expect(reason_phrase(299)).to(eq(""))
+    invalid := Response.bytes(200, [255_u8], "x").body_text() match { case _: HttpError => true, case _ => false }
+    expect(invalid).to(eq(true))
+  }
+
+  suite.it("routes by method and path") { _ctx =>
+    router := test_router()
+    expect(router.handle(Request.get("/hello")).body_text()!!).to(eq("hello world"))
+    expect(router.handle(Request.get("/hello?name=x")).body_text()!!).to(eq("hello x"))
+    expect(router.handle(Request.new("HEAD", "/hello")).status).to(eq(200))
+    expect(router.handle(Request.get("/files/a/b.txt")).body_text()!!).to(eq("file /files/a/b.txt"))
+    expect(router.handle(Request.new("PATCH", "/any")).body_text()!!).to(eq("PATCH"))
+    expect(router.handle(Request.get("/nowhere")).status).to(eq(404))
+    not_allowed := router.handle(Request.new("PUT", "/echo"))
+    expect(not_allowed.status).to(eq(405))
+    expect(not_allowed.headers.get("Allow")).to(eq("POST"))
+  }
+}
+
+describe("able.net.http server and client") { suite =>
+  suite.it("round-trips requests through the host client") { _ctx =>
+    router := test_router()
+    server := Server.bind(SocketAddr.localhost(0), { req => router.handle(req) })!!
+    serving := spawn { server.serve() }
+    base := `http://127.0.0.1:${server.local_addr().port}`
+    client := Client.new()
+    hello := client.get(`${base}/hello?name=able`)!!
+    expect(hello.status).to(eq(200))
+    expect(hello.body_text()!!).to(eq("hello able"))
+    expect(hello.headers.get("content-type")).to(eq("text/plain; charset=utf-8"))
+    expect(hello.headers.get("content-length")).to(eq("10"))
+    body: Array u8 := Array.new()
+    for index in 0...70000 { body.push((index % 256) as u8) }
+    echoed := client.post(`${base}/echo`, body, "application/octet-stream")!!
+    expect(echoed.status).to(eq(201))
+    expect(echoed.body == body).to(eq(true))
+    expect(echoed.headers.get("x-method")).to(eq("POST"))
+    probe := client.send(Request.get(`${base}/headers`).header("X-Probe", "42"))!!
+    expect(probe.body_text()!!).to(eq("42"))
+    expect(client.get(`${base}/missing`)!!.status).to(eq(404))
+    expect(client.get(`${base}/empty`)!!.status).to(eq(204))
+    failed := client.get(`${base}/boom`)!!
+    expect(failed.status).to(eq(500))
+    expect(client.get(`${base}/hello`)!!.body_text()!!).to(eq("hello world"))
+    server.close()!!
+    expect(serving.value()!! == void).to(eq(true))
+  }
+
+  suite.it("serves concurrent keep-alive clients") { _ctx =>
+    server := Server.bind(SocketAddr.localhost(0), { req => Response.text(200, req.path()) })!!
+    serving := spawn { server.serve() }
+    base := `http://127.0.0.1:${server.local_addr().port}`
+    client := Client.new()
+    workers: Array (Future i32) := Array.new()
+    for worker in 0...4 {
+      workers.push(spawn {
+        matched := 0
+        for round in 0...5 {
+          path := `/w${worker}/r${round}`
+          response := client.get(`${base}${path}`)!!
+          if response.body_text()!! == path { matched = matched + 1 }
+        }
+        matched
+      })
+    }
+    total := 0
+    for worker in workers { total = total + worker.value()!! }
+    expect(total).to(eq(20))
+    server.close()!!
+    serving.value()
+  }
+
+  suite.it("parses raw HTTP/1.1 framing") { _ctx =>
+    router := test_router()
+    server := Server.bind(SocketAddr.localhost(0), { req => router.handle(req) })!!
+    serving := spawn { server.serve() }
+    addr := server.local_addr()
+    chunked := raw_exchange(addr, "POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n3;ext=1\r\nabc\r\n2\r\nde\r\n0\r\nTrailer: t\r\n\r\n")
+    expect(chunked.starts_with("HTTP/1.1 201 Created\r\n")).to(eq(true))
+    expect(chunked.ends_with("\r\n\r\nabcde")).to(eq(true))
+    expect(chunked.contains("Connection: close\r\n")).to(eq(true))
+    pipelined := raw_exchange(addr, "GET /hello?name=a HTTP/1.1\r\nHost: x\r\n\r\nGET /hello?name=b HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    expect(pipelined.contains("hello a")).to(eq(true))
+    expect(pipelined.ends_with("hello b")).to(eq(true))
+    head := raw_exchange(addr, "HEAD /hello HTTP/1.0\r\n\r\n")
+    expect(head.starts_with("HTTP/1.1 200 OK\r\n")).to(eq(true))
+    expect(head.contains("Content-Length: 11\r\n")).to(eq(true))
+    expect(head.ends_with("\r\n\r\n")).to(eq(true))
+    expect(raw_exchange(addr, "BROKEN\r\n\r\n").starts_with("HTTP/1.1 400 Bad Request\r\n")).to(eq(true))
+    expect(raw_exchange(addr, "GET / HTTP/2.0\r\n\r\n").starts_with("HTTP/1.1 505 ")).to(eq(true))
+    expect(raw_exchange(addr, "GET / HTTP/1.1\r\nbad header\r\n\r\n").starts_with("HTTP/1.1 400 ")).to(eq(true))
+    expect(raw_exchange(addr, "GET /empty HTTP/1.1\r\nConnection: close\r\n\r\n").contains("Content-Length")).to(eq(false))
+    server.close()!!
+    serving.value()
+  }
+
+  suite.it("enforces size limits") { _ctx =>
+    options := ServerOptions { max_head_bytes: 256, max_body_bytes: 8, idle_timeout: Duration.from_secs(5) }
+    server := Server.bind_with(SocketAddr.localhost(0), { req => Response.text(200, "ok") }, options)!!
+    serving := spawn { server.serve() }
+    addr := server.local_addr()
+    big_body := raw_exchange(addr, "POST / HTTP/1.1\r\nContent-Length: 9\r\n\r\n123456789")
+    expect(big_body.starts_with("HTTP/1.1 413 ")).to(eq(true))
+    long_header := "GET / HTTP/1.1\r\nX-Long: " 
+    filler: Array u8 := Array.new()
+    for _ in 0...300 { filler.push(97_u8) }
+    big_head := raw_exchange(addr, `${long_header}${String.from_bytes_unchecked(filler)}\r\n\r\n`)
+    expect(big_head.starts_with("HTTP/1.1 431 ")).to(eq(true))
+    expect(raw_exchange(addr, "POST / HTTP/1.1\r\nContent-Length: 8\r\nConnection: close\r\n\r\n12345678").ends_with("ok")).to(eq(true))
+    server.close()!!
+    serving.value()
+  }
+
+  suite.it("reports client failures") { _ctx =>
+    client := Client.with_options(ClientOptions { timeout: Duration.from_millis(300), connect_timeout: Duration.from_secs(2), follow_redirects: false })
+    listener := TcpListener.bind(SocketAddr.localhost(0))!!
+    port := listener.local_addr().port
+    expect(error_kind(client.get("ftp://h/x"))).to(eq("invalid url"))
+    expect(error_kind(client.get("not a url"))).to(eq("invalid url"))
+    expect(error_kind(client.get("/relative"))).to(eq("invalid url"))
+    ## The listener accepts nothing and never answers.
+    expect(error_kind(client.get(`http://127.0.0.1:${port}/slow`))).to(eq("timed out"))
+    listener.close()!!
+    expect(error_kind(client.get(`http://127.0.0.1:${port}/gone`))).to(eq("connection failed"))
+  }
+}
