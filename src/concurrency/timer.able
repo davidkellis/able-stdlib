@@ -65,10 +65,18 @@ fn value_timeout<T>(future: Future T, timeout: Duration) -> !T {
 ## `nil` once the channel is closed and drained, or `ChannelTimeout`. Must
 ## run inside a spawned task (an `await` context).
 fn receive_timeout<T>(channel: KernelChannel T, timeout: Duration) -> ?T | ChannelTimeout {
-  await [
-    channel.await_receive(fn(value: ?T) -> ?T | ChannelTimeout { value }),
-    Await.sleep(timeout, fn() -> ?T | ChannelTimeout { ChannelTimeout {} })
+  ## The arms return bool rather than `?T | ChannelTimeout`: the Go
+  ## typechecker drops `T` from a lambda annotated with a union holding a
+  ## type parameter when one program is checked twice.
+  received: ?T := nil
+  arrived := await [
+    channel.await_receive(fn(value: ?T) -> bool {
+      received = value
+      true
+    }),
+    Await.sleep(timeout, fn() -> bool { false })
   ]
+  if arrived { received } else { ChannelTimeout {} }
 }
 
 ## Delivers the current Instant on `ticks` every `period`, like Go's
