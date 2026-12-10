@@ -1,0 +1,316 @@
+package format
+
+## Number formatting.
+##
+## - `n.to_string_radix(radix)`: an integer in base 2..=36, lowercase digits,
+##   with a leading '-' for negative values.
+## - `x.format_fixed(digits)`, `x.format_exponent(digits)` and
+##   `x.to_string_precision(digits)` for f32 and f64: correctly rounded
+##   (round-half-even on the exact binary value) decimal output.
+## - `value.format(spec)`: a printf-style directive for one integer or float,
+##   e.g. `255.format("0x%04X")` or `3.14159.format("%8.2f")`; see
+##   format_spec.able for the directive grammar.
+##
+## All operations are O(d) in the number of digits produced. Non-finite floats
+## render as `NaN`, `inf` and `-inf`, as `print` does. Interpolation
+## (`${x}`) and `print` keep their own shortest-form display; nothing here
+## changes them.
+
+import able.kernel.{Array, __able_String_from_builtin, __able_String_to_builtin, __able_f64_bits}
+import able.collections.array
+import able.core.interfaces.{Error}
+import able.core.errors.{RangeError}
+
+## Raised by `format` for a malformed directive or one that does not apply to
+## the value (for example `%x` on a float).
+struct FormatError {
+  message: String
+}
+
+impl Error for FormatError {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+## Largest precision accepted by the float formatting operations.
+FORMAT_MAX_DIGITS := 1000
+
+methods i8 {
+  ## Base-`radix` digits (2..=36, lowercase); raises RangeError for other radixes.
+  fn to_string_radix(self: Self, radix: u32) -> String { radix_string_i64(self as i64, radix) }
+  ## printf-style formatting of this value; see format_spec.able.
+  fn format(self: Self, spec: String) -> String { format_integer(self < 0, magnitude_i64(self as i64), spec) }
+}
+
+methods i16 {
+  ## Base-`radix` digits (2..=36, lowercase); raises RangeError for other radixes.
+  fn to_string_radix(self: Self, radix: u32) -> String { radix_string_i64(self as i64, radix) }
+  ## printf-style formatting of this value; see format_spec.able.
+  fn format(self: Self, spec: String) -> String { format_integer(self < 0, magnitude_i64(self as i64), spec) }
+}
+
+methods i32 {
+  ## Base-`radix` digits (2..=36, lowercase); raises RangeError for other radixes.
+  fn to_string_radix(self: Self, radix: u32) -> String { radix_string_i64(self as i64, radix) }
+  ## printf-style formatting of this value; see format_spec.able.
+  fn format(self: Self, spec: String) -> String { format_integer(self < 0, magnitude_i64(self as i64), spec) }
+}
+
+methods i64 {
+  ## Base-`radix` digits (2..=36, lowercase); raises RangeError for other radixes.
+  fn to_string_radix(self: Self, radix: u32) -> String { radix_string_i64(self, radix) }
+  ## printf-style formatting of this value; see format_spec.able.
+  fn format(self: Self, spec: String) -> String { format_integer(self < 0_i64, magnitude_i64(self), spec) }
+}
+
+methods u8 {
+  ## Base-`radix` digits (2..=36, lowercase); raises RangeError for other radixes.
+  fn to_string_radix(self: Self, radix: u32) -> String { radix_string(false, digits_u64(self as u64, radix_check(radix), false)) }
+  ## printf-style formatting of this value; see format_spec.able.
+  fn format(self: Self, spec: String) -> String { format_integer(false, self as u64, spec) }
+}
+
+methods u16 {
+  ## Base-`radix` digits (2..=36, lowercase); raises RangeError for other radixes.
+  fn to_string_radix(self: Self, radix: u32) -> String { radix_string(false, digits_u64(self as u64, radix_check(radix), false)) }
+  ## printf-style formatting of this value; see format_spec.able.
+  fn format(self: Self, spec: String) -> String { format_integer(false, self as u64, spec) }
+}
+
+methods u32 {
+  ## Base-`radix` digits (2..=36, lowercase); raises RangeError for other radixes.
+  fn to_string_radix(self: Self, radix: u32) -> String { radix_string(false, digits_u64(self as u64, radix_check(radix), false)) }
+  ## printf-style formatting of this value; see format_spec.able.
+  fn format(self: Self, spec: String) -> String { format_integer(false, self as u64, spec) }
+}
+
+methods u64 {
+  ## Base-`radix` digits (2..=36, lowercase); raises RangeError for other radixes.
+  fn to_string_radix(self: Self, radix: u32) -> String { radix_string(false, digits_u64(self, radix_check(radix), false)) }
+  ## printf-style formatting of this value; see format_spec.able.
+  fn format(self: Self, spec: String) -> String { format_integer(false, self, spec) }
+}
+
+methods i128 {
+  ## Base-`radix` digits (2..=36, lowercase); raises RangeError for other radixes.
+  fn to_string_radix(self: Self, radix: u32) -> String {
+    radix_string(self < 0_i128, digits_u128(magnitude_i128(self), radix_check(radix), false))
+  }
+  ## printf-style formatting of this value; see format_spec.able.
+  fn format(self: Self, spec: String) -> String {
+    directive := parse_format_spec(spec)
+    digits := digits_u128(magnitude_i128(self), integer_radix(directive), directive.verb == 88_u8)
+    render_integer(directive, self < 0_i128, digits)
+  }
+}
+
+methods u128 {
+  ## Base-`radix` digits (2..=36, lowercase); raises RangeError for other radixes.
+  fn to_string_radix(self: Self, radix: u32) -> String { radix_string(false, digits_u128(self, radix_check(radix), false)) }
+  ## printf-style formatting of this value; see format_spec.able.
+  fn format(self: Self, spec: String) -> String {
+    directive := parse_format_spec(spec)
+    render_integer(directive, false, digits_u128(self, integer_radix(directive), directive.verb == 88_u8))
+  }
+}
+
+methods f64 {
+  ## Fixed notation with exactly `digits` fractional digits: 2.5.format_fixed(2)
+  ## is "2.50", 0.125.format_fixed(2) is "0.12" (ties go to even).
+  fn format_fixed(self: Self, digits: u32) -> String { float_fixed_string(self, digits_check(digits)) }
+
+  ## Scientific notation with `digits` fractional mantissa digits and an
+  ## exponent of at least two digits: 1234.5.format_exponent(2) is "1.23e+03".
+  fn format_exponent(self: Self, digits: u32) -> String { float_exponent_string(self, digits_check(digits), false) }
+
+  ## `digits` significant digits (0 counts as 1), trailing zeros removed, in
+  ## fixed notation unless the decimal exponent is below -4 or at least
+  ## `digits` (C's `%g`): 1234.5.to_string_precision(3) is "1.23e+03",
+  ## 0.000123456.to_string_precision(3) is "0.000123".
+  fn to_string_precision(self: Self, digits: u32) -> String { float_general_string(self, digits_check(digits), false, false) }
+
+  ## printf-style formatting of this value; see format_spec.able.
+  fn format(self: Self, spec: String) -> String { format_float(self, spec) }
+}
+
+methods f32 {
+  ## As f64.format_fixed, on the exact value of this f32.
+  fn format_fixed(self: Self, digits: u32) -> String { float_fixed_string(self as f64, digits_check(digits)) }
+  ## As f64.format_exponent, on the exact value of this f32.
+  fn format_exponent(self: Self, digits: u32) -> String { float_exponent_string(self as f64, digits_check(digits), false) }
+  ## As f64.to_string_precision, on the exact value of this f32.
+  fn to_string_precision(self: Self, digits: u32) -> String { float_general_string(self as f64, digits_check(digits), false, false) }
+  ## printf-style formatting of this value; see format_spec.able.
+  fn format(self: Self, spec: String) -> String { format_float(self as f64, spec) }
+}
+
+private fn radix_check(radix: u32) -> u32 {
+  if radix < 2_u32 || radix > 36_u32 { raise RangeError { message: `radix must be in 2..=36, got ${radix}` } }
+  radix
+}
+
+private fn digits_check(digits: u32) -> i32 {
+  if digits > (FORMAT_MAX_DIGITS as u32) { raise RangeError { message: `at most ${FORMAT_MAX_DIGITS} digits are supported` } }
+  digits as i32
+}
+
+private fn magnitude_i64(value: i64) -> u64 {
+  if value >= 0_i64 { value as u64 } else { ((0_i64 - (value + 1_i64)) as u64) + 1_u64 }
+}
+
+private fn magnitude_i128(value: i128) -> u128 {
+  if value >= 0_i128 { value as u128 } else { ((0_i128 - (value + 1_i128)) as u128) + 1_u128 }
+}
+
+private fn radix_string_i64(value: i64, radix: u32) -> String {
+  radix_string(value < 0_i64, digits_u64(magnitude_i64(value), radix_check(radix), false))
+}
+
+private fn radix_string(negative: bool, digits: Array u8) -> String {
+  if !negative { return __able_String_to_builtin(digits) }
+  out: Array u8 := Array.with_capacity(digits.len() + 1)
+  out.push(45_u8)
+  out.push_all(digits)
+  __able_String_to_builtin(out)
+}
+
+private fn digit_byte(value: i32, upper: bool) -> u8 {
+  if value < 10 { (value + 48) as u8 } elsif upper { (value + 55) as u8 } else { (value + 87) as u8 }
+}
+
+## ASCII digits of `value` in `radix`, most significant first.
+private fn digits_u64(value: u64, radix: u32, upper: bool) -> Array u8 {
+  base := radix as u64
+  out: Array u8 := Array.with_capacity(if base >= 10_u64 { 20 } else { 64 })
+  rest := value
+  loop {
+    out.push(digit_byte((rest % base) as i32, upper))
+    rest = rest // base
+    if rest == 0_u64 { break }
+  }
+  reverse_bytes(out)
+  out
+}
+
+private fn digits_u128(value: u128, radix: u32, upper: bool) -> Array u8 {
+  if value <= 18446744073709551615_u128 { return digits_u64(value as u64, radix, upper) }
+  base := radix as u128
+  out: Array u8 := Array.with_capacity(128)
+  rest := value
+  loop {
+    out.push(digit_byte((rest % base) as i32, upper))
+    rest = rest // base
+    if rest == 0_u128 { break }
+  }
+  reverse_bytes(out)
+  out
+}
+
+private fn reverse_bytes(bytes: Array u8) -> void {
+  lo := 0
+  hi := bytes.len() - 1
+  while lo < hi {
+    tmp := bytes.read_slot(lo)
+    bytes.write_slot(lo, bytes.read_slot(hi))
+    bytes.write_slot(hi, tmp)
+    lo = lo + 1
+    hi = hi - 1
+  }
+}
+
+private fn float_is_nan(value: f64) -> bool { value != value }
+
+private fn float_is_infinite(value: f64) -> bool { value == 1.0 / 0.0 || value == -1.0 / 0.0 }
+
+## True for negative values and -0.0.
+private fn float_sign_bit(value: f64) -> bool { (__able_f64_bits(value) .>> 63) == 1_u64 }
+
+private fn non_finite_text(value: f64) -> String {
+  if float_is_nan(value) { "NaN" } elsif value > 0.0 { "inf" } else { "-inf" }
+}
+
+private fn float_magnitude(value: f64) -> f64 { if float_sign_bit(value) { 0.0 - value } else { value } }
+
+private fn with_sign(negative: bool, text: String) -> String { if negative { `-${text}` } else { text } }
+
+private fn float_fixed_string(value: f64, digits: i32) -> String {
+  if float_is_nan(value) || float_is_infinite(value) { return non_finite_text(value) }
+  with_sign(float_sign_bit(value), float_fixed_digits(float_magnitude(value), digits))
+}
+
+private fn float_exponent_string(value: f64, digits: i32, upper: bool) -> String {
+  if float_is_nan(value) || float_is_infinite(value) { return non_finite_text(value) }
+  text := float_exponent_digits(float_magnitude(value), digits)
+  with_sign(float_sign_bit(value), if upper { upper_exponent(text) } else { text })
+}
+
+## `%g`: `digits` significant digits; `keep_zeros` is the `#` flag.
+private fn float_general_string(value: f64, digits: i32, upper: bool, keep_zeros: bool) -> String {
+  if float_is_nan(value) || float_is_infinite(value) { return non_finite_text(value) }
+  precision := if digits == 0 { 1 } else { digits }
+  magnitude := float_magnitude(value)
+  scientific := __able_String_from_builtin(float_exponent_digits(magnitude, precision - 1))
+  mark := 0
+  while scientific.read_slot(mark) != 101_u8 { mark = mark + 1 }
+  exponent := exponent_after(scientific, mark + 1)
+  out: Array u8 := Array.with_capacity(scientific.len() + precision + 6)
+  if float_sign_bit(value) { out.push(45_u8) }
+  if exponent < -4 || exponent >= precision {
+    push_mantissa(out, scientific, mark, keep_zeros)
+    idx := mark
+    while idx < scientific.len() {
+      byte := scientific.read_slot(idx)
+      out.push(if upper && byte == 101_u8 { 69_u8 } else { byte })
+      idx = idx + 1
+    }
+  } else {
+    fixed := __able_String_from_builtin(float_fixed_digits(magnitude, precision - 1 - exponent))
+    push_mantissa(out, fixed, fixed.len(), keep_zeros)
+  }
+  __able_String_to_builtin(out)
+}
+
+## Decimal exponent written after the `e` of a "d.ddde+XX" string.
+private fn exponent_after(bytes: Array u8, start: i32) -> i32 {
+  negative := bytes.read_slot(start) == 45_u8
+  value := 0
+  idx := start + 1
+  while idx < bytes.len() {
+    value = value * 10 + ((bytes.read_slot(idx) - 48_u8) as i32)
+    idx = idx + 1
+  }
+  if negative { 0 - value } else { value }
+}
+
+## Appends bytes[0, end), dropping trailing fractional zeros (and a bare
+## point) unless `keep_zeros`.
+private fn push_mantissa(out: Array u8, bytes: Array u8, end: i32, keep_zeros: bool) -> void {
+  stop := end
+  if !keep_zeros {
+    has_point := false
+    idx := 0
+    while idx < end {
+      if bytes.read_slot(idx) == 46_u8 { has_point = true }
+      idx = idx + 1
+    }
+    if has_point {
+      while bytes.read_slot(stop - 1) == 48_u8 { stop = stop - 1 }
+      if bytes.read_slot(stop - 1) == 46_u8 { stop = stop - 1 }
+    }
+  }
+  idx := 0
+  while idx < stop {
+    out.push(bytes.read_slot(idx))
+    idx = idx + 1
+  }
+}
+
+private fn upper_exponent(text: String) -> String {
+  bytes := __able_String_from_builtin(text)
+  idx := 0
+  while idx < bytes.len() {
+    if bytes.read_slot(idx) == 101_u8 { bytes.write_slot(idx, 69_u8) }
+    idx = idx + 1
+  }
+  __able_String_to_builtin(bytes)
+}

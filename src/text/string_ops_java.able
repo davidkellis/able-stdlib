@@ -1,0 +1,155 @@
+package string
+
+## JVM bodies for the String helpers in string_ops.able and string_split.able.
+## They work on java.lang.String (UTF-16) directly and report char indices
+## as code point counts, so results match the byte-based Go bodies.
+
+import able.kernel.{Array}
+
+prelude java {
+final class AbleTextOps {
+  // Unicode White_Space (PropList.txt); Character.isWhitespace differs.
+  static boolean isWhiteSpace(int c) {
+    if (c <= 32) return c == 32 || (c >= 9 && c <= 13);
+    if (c < 133) return false;
+    return c == 133 || c == 160 || c == 5760 || (c >= 8192 && c <= 8202)
+        || c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288;
+  }
+
+  static int skipSpaceForward(String s, int i, int end) {
+    while (i < end) {
+      int c = s.codePointAt(i);
+      if (!isWhiteSpace(c)) break;
+      i += Character.charCount(c);
+    }
+    return i;
+  }
+
+  static int skipSpaceBackward(String s, int start, int end) {
+    while (end > start) {
+      int c = s.codePointBefore(end);
+      if (!isWhiteSpace(c)) break;
+      end -= Character.charCount(c);
+    }
+    return end;
+  }
+
+  static String mapCase(String s, boolean upper) {
+    int n = s.length();
+    int i = 0;
+    // Skip the prefix that is already in the target case.
+    while (i < n) {
+      char c = s.charAt(i);
+      if (c >= 0x80 || (upper ? (c >= 'a' && c <= 'z') : (c >= 'A' && c <= 'Z'))) break;
+      i++;
+    }
+    if (i == n) return s;
+    StringBuilder out = new StringBuilder(n);
+    out.append(s, 0, i);
+    while (i < n) {
+      char c = s.charAt(i);
+      if (c < 0x80) {
+        if (upper && c >= 'a' && c <= 'z') c -= 32;
+        else if (!upper && c >= 'A' && c <= 'Z') c += 32;
+        out.append(c);
+        i++;
+      } else {
+        int cp = s.codePointAt(i);
+        out.appendCodePoint(upper ? Character.toUpperCase(cp) : Character.toLowerCase(cp));
+        i += Character.charCount(cp);
+      }
+    }
+    return out.toString();
+  }
+}
+}
+
+extern java fn string_trim(value: String, leading: bool, trailing: bool) -> String {
+  int n = value.length();
+  int start = leading ? AbleTextOps.skipSpaceForward(value, 0, n) : 0;
+  int end = trailing ? AbleTextOps.skipSpaceBackward(value, start, n) : n;
+  return (start == 0 && end == n) ? value : value.substring(start, end);
+}
+
+extern java fn string_is_blank(value: String) -> bool {
+  return AbleTextOps.skipSpaceForward(value, 0, value.length()) == value.length();
+}
+
+extern java fn string_strip(value: String, affix: String, prefix: bool) -> ?String {
+  if (prefix) return value.startsWith(affix) ? value.substring(affix.length()) : null;
+  return value.endsWith(affix) ? value.substring(0, value.length() - affix.length()) : null;
+}
+
+extern java fn string_find(value: String, needle: String, last: bool) -> i64 {
+  int at = last ? value.lastIndexOf(needle) : value.indexOf(needle);
+  return at < 0 ? -1L : (long) value.codePointCount(0, at);
+}
+
+extern java fn string_replace_first(value: String, old: String, replacement: String) -> String {
+  if (old.isEmpty()) return value;
+  int at = value.indexOf(old);
+  if (at < 0) return value;
+  return new StringBuilder(value.length() - old.length() + replacement.length())
+      .append(value, 0, at).append(replacement).append(value, at + old.length(), value.length()).toString();
+}
+
+extern java fn string_map_case(value: String, upper: bool) -> String {
+  return AbleTextOps.mapCase(value, upper);
+}
+
+extern java fn string_repeat(value: String, count: i64) -> String {
+  return value.repeat((int) count);
+}
+
+extern java fn string_pad(value: String, width: i64, fill: char, at_start: bool) -> String {
+  long missing = width - value.codePointCount(0, value.length());
+  if (missing <= 0) return value;
+  StringBuilder out = new StringBuilder(value.length() + (int) missing * Character.charCount(fill));
+  if (!at_start) out.append(value);
+  for (long i = 0; i < missing; i++) out.appendCodePoint(fill);
+  if (at_start) out.append(value);
+  return out.toString();
+}
+
+extern java fn string_split_limit(value: String, delimiter: String, max_parts: i32) -> Array String {
+  java.util.ArrayList<String> parts = new java.util.ArrayList<>();
+  int width = delimiter.length();
+  int start = 0;
+  while (parts.size() < max_parts - 1) {
+    int hit = value.indexOf(delimiter, start);
+    if (hit < 0) break;
+    parts.add(value.substring(start, hit));
+    start = hit + width;
+  }
+  parts.add(value.substring(start));
+  return parts.toArray(new String[0]);
+}
+
+extern java fn string_split_whitespace(value: String) -> Array String {
+  java.util.ArrayList<String> parts = new java.util.ArrayList<>();
+  int n = value.length();
+  int i = AbleTextOps.skipSpaceForward(value, 0, n);
+  while (i < n) {
+    int start = i;
+    while (i < n) {
+      int c = value.codePointAt(i);
+      if (AbleTextOps.isWhiteSpace(c)) break;
+      i += Character.charCount(c);
+    }
+    parts.add(value.substring(start, i));
+    i = AbleTextOps.skipSpaceForward(value, i, n);
+  }
+  return parts.toArray(new String[0]);
+}
+
+extern java fn string_lines(value: String) -> Array String {
+  java.util.ArrayList<String> parts = new java.util.ArrayList<>();
+  int n = value.length();
+  int start = 0;
+  for (int hit; start < n && (hit = value.indexOf('\n', start)) >= 0; start = hit + 1) {
+    int end = (hit > start && value.charAt(hit - 1) == '\r') ? hit - 1 : hit;
+    parts.add(value.substring(start, end));
+  }
+  if (start < n) parts.add(value.substring(start));
+  return parts.toArray(new String[0]);
+}

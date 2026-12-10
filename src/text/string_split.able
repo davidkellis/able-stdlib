@@ -1,0 +1,119 @@
+package string
+
+## Splitting variants for `String`. Each returns a new `Array String` and runs
+## in O(n) (O(n * m) worst case for a delimiter of m bytes); see `split` in
+## string.able for the plain delimiter split.
+
+import able.kernel.{Array, __able_String_from_builtin, __able_String_to_builtin, __able_char_from_codepoint}
+import able.collections.array
+
+methods String {
+  ## Splits on `delimiter` into at most `limit` parts; the last part holds the
+  ## unsplit rest. A limit of 0 gives an empty array. An empty delimiter splits
+  ## into grapheme clusters, as `split` does.
+  fn split_limit(self: Self, delimiter: String, limit: u64) -> Array String {
+    if limit == 0_u64 { return Array.new() }
+    max_parts := if limit > 2147483647_u64 { 2147483647 } else { limit as i32 }
+    if delimiter.is_empty() { return string_split_graphemes_limit(self, max_parts) }
+    string_split_limit(self, delimiter, max_parts)
+  }
+
+  ## Splits at every char for which `predicate` is true, dropping those chars.
+  ## Adjacent separators give empty parts; "" gives [""].
+  fn split_by(self: Self, predicate: char -> bool) -> Array String {
+    bytes := __able_String_from_builtin(self)
+    total := bytes.len()
+    parts: Array String := Array.new()
+    start := 0
+    idx := 0
+    while idx < total {
+      width := utf8_width(bytes.read_slot(idx))
+      if predicate(__able_char_from_codepoint(utf8_code_at(bytes, idx))) {
+        parts.push(string_from_range(bytes, start, idx))
+        start = idx + width
+      }
+      idx = idx + width
+    }
+    parts.push(string_from_range(bytes, start, total))
+    parts
+  }
+
+  ## The non-empty runs of non-whitespace chars; "" and all-whitespace
+  ## strings give an empty array.
+  fn split_whitespace(self: Self) -> Array String { string_split_whitespace(self) }
+
+  ## Lines separated by "\n" or "\r\n", without their terminators. A final
+  ## line terminator does not start another line: "a\nb\n" gives ["a", "b"],
+  ## and "" gives []. A lone "\r" is kept.
+  fn lines(self: Self) -> Array String { string_lines(self) }
+}
+
+private fn string_split_graphemes_limit(value: String, max_parts: i32) -> Array String {
+  bytes := __able_String_from_builtin(value)
+  total := bytes.len()
+  parts: Array String := Array.new()
+  offset := 0
+  while offset < total {
+    if parts.len() == max_parts - 1 {
+      parts.push(string_from_range(bytes, offset, total))
+      return parts
+    }
+    end := next_grapheme_boundary(bytes, offset, total)
+    parts.push(string_from_range(bytes, offset, end))
+    offset = end
+  }
+  parts
+}
+
+private fn string_split_limit(value: String, delimiter: String, max_parts: i32) -> Array String {
+  hay := __able_String_from_builtin(value)
+  needle := __able_String_from_builtin(delimiter)
+  parts: Array String := Array.new()
+  start := 0
+  while parts.len() < max_parts - 1 {
+    found := bytes_find(hay, needle, start, false)
+    if found < 0 { break }
+    parts.push(string_from_range(hay, start, found))
+    start = found + needle.len()
+  }
+  parts.push(string_from_range(hay, start, hay.len()))
+  parts
+}
+
+private fn string_split_whitespace(value: String) -> Array String {
+  bytes := __able_String_from_builtin(value)
+  total := bytes.len()
+  parts: Array String := Array.new()
+  start := -1
+  idx := 0
+  while idx < total {
+    space := code_is_whitespace(utf8_code_at(bytes, idx))
+    if space && start >= 0 {
+      parts.push(string_from_range(bytes, start, idx))
+      start = -1
+    } elsif !space && start < 0 {
+      start = idx
+    }
+    idx = idx + utf8_width(bytes.read_slot(idx))
+  }
+  if start >= 0 { parts.push(string_from_range(bytes, start, total)) }
+  parts
+}
+
+private fn string_lines(value: String) -> Array String {
+  bytes := __able_String_from_builtin(value)
+  total := bytes.len()
+  parts: Array String := Array.new()
+  start := 0
+  idx := 0
+  while idx < total {
+    if bytes.read_slot(idx) == 10_u8 {
+      end := if idx > start && bytes.read_slot(idx - 1) == 13_u8 { idx - 1 } else { idx }
+      parts.push(string_from_range(bytes, start, end))
+      start = idx + 1
+    }
+    idx = idx + 1
+  }
+  if start < total { parts.push(string_from_range(bytes, start, total)) }
+  parts
+}

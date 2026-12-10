@@ -1,0 +1,223 @@
+package format
+
+## printf-style directives for `format(spec)` on integers and floats.
+##
+## A spec is literal text around exactly one directive; `%%` is a literal '%':
+##
+##     directive := '%' flag* width? ('.' precision)? verb
+##     flag      := '-'  left-align within width
+##                | '+'  always print a sign
+##                | ' '  print a space where a '+' would go
+##                | '0'  pad with zeros after the sign and prefix (ignored
+##                       with '-', with an integer precision, and for NaN/inf)
+##                | '#'  integers: 0x / 0X / 0o / 0b prefix;
+##                       %g / %G: keep trailing zeros
+##     verb      := d | x | X | o | b    integers (decimal, hex, octal, binary)
+##                | f | F | e | E | g | G   floats (fixed, scientific, general;
+##                                        upper case prints INF, NAN, E)
+##
+## Width is the minimum length in chars. For integers the precision is the
+## minimum number of digits; for floats it is the number of fractional digits
+## (f, e) or significant digits (g), default 6. A malformed spec, a second
+## directive or a verb that does not fit the value raises FormatError.
+## Examples: `255.format("0x%04X")` is "0x00FF", `-3.14159.format("%+8.2f")`
+## is "   -3.14", `42.format("[%-5d]")` is "[42   ]".
+
+import able.kernel.{Array, __able_String_from_builtin, __able_String_to_builtin}
+import able.collections.array
+
+private struct FormatSpec {
+  prefix: Array u8,
+  suffix: Array u8,
+  left: bool,
+  plus: bool,
+  space: bool,
+  zero: bool,
+  alt: bool,
+  width: i32,
+  precision: i32,
+  verb: u8
+}
+
+private fn format_error(message: String) -> FormatError {
+  raise FormatError { message }
+}
+
+private fn parse_format_spec(spec: String) -> FormatSpec {
+  bytes := __able_String_from_builtin(spec)
+  total := bytes.len()
+  prefix: Array u8 := Array.new()
+  suffix: Array u8 := Array.new()
+  found := false
+  left := false
+  plus := false
+  space := false
+  zero := false
+  alt := false
+  width := 0
+  precision := -1
+  verb := 0_u8
+  idx := 0
+  while idx < total {
+    byte := bytes.read_slot(idx)
+    idx = idx + 1
+    if byte != 37_u8 {
+      if found { suffix.push(byte) } else { prefix.push(byte) }
+      continue
+    }
+    if idx < total && bytes.read_slot(idx) == 37_u8 {
+      if found { suffix.push(byte) } else { prefix.push(byte) }
+      idx = idx + 1
+      continue
+    }
+    if found { format_error(`format spec has more than one directive: "${spec}"`) }
+    found = true
+    flags_done := false
+    while idx < total && !flags_done {
+      flag := bytes.read_slot(idx)
+      if flag == 45_u8 { left = true }
+      elsif flag == 43_u8 { plus = true }
+      elsif flag == 32_u8 { space = true }
+      elsif flag == 48_u8 { zero = true }
+      elsif flag == 35_u8 { alt = true }
+      else { flags_done = true }
+      if !flags_done { idx = idx + 1 }
+    }
+    width_end := scan_digits(bytes, idx)
+    width = digits_value(bytes, idx, width_end, spec)
+    idx = width_end
+    if idx < total && bytes.read_slot(idx) == 46_u8 {
+      precision_end := scan_digits(bytes, idx + 1)
+      precision = digits_value(bytes, idx + 1, precision_end, spec)
+      idx = precision_end
+    }
+    if idx >= total { format_error(`format directive has no verb: "${spec}"`) }
+    verb = bytes.read_slot(idx)
+    idx = idx + 1
+  }
+  if !found { format_error(`format spec has no directive: "${spec}"`) }
+  FormatSpec { prefix, suffix, left, plus, space, zero, alt, width, precision, verb }
+}
+
+private fn scan_digits(bytes: Array u8, start: i32) -> i32 {
+  idx := start
+  while idx < bytes.len() && bytes.read_slot(idx) >= 48_u8 && bytes.read_slot(idx) <= 57_u8 { idx = idx + 1 }
+  idx
+}
+
+private fn digits_value(bytes: Array u8, start: i32, end: i32, spec: String) -> i32 {
+  value := 0
+  idx := start
+  while idx < end {
+    value = value * 10 + ((bytes.read_slot(idx) - 48_u8) as i32)
+    if value > FORMAT_MAX_DIGITS { format_error(`format width or precision above ${FORMAT_MAX_DIGITS}: "${spec}"`) }
+    idx = idx + 1
+  }
+  value
+}
+
+private fn verb_text(verb: u8) -> String {
+  out: Array u8 := Array.with_capacity(1)
+  out.push(verb)
+  __able_String_to_builtin(out)
+}
+
+private fn integer_radix(spec: FormatSpec) -> u32 {
+  verb := spec.verb
+  if verb == 100_u8 { 10_u32 }
+  elsif verb == 120_u8 || verb == 88_u8 { 16_u32 }
+  elsif verb == 111_u8 { 8_u32 }
+  elsif verb == 98_u8 { 2_u32 }
+  else { raise FormatError { message: `format verb '${verb_text(verb)}' does not apply to an integer` } }
+}
+
+private fn format_integer(negative: bool, magnitude: u64, spec: String) -> String {
+  directive := parse_format_spec(spec)
+  render_integer(directive, negative, digits_u64(magnitude, integer_radix(directive), directive.verb == 88_u8))
+}
+
+private fn render_integer(spec: FormatSpec, negative: bool, digits: Array u8) -> String {
+  integer_radix(spec)
+  body: Array u8 := Array.with_capacity(digits.len() + 4)
+  if spec.alt {
+    if spec.verb == 120_u8 { body.push(48_u8); body.push(120_u8) }
+    elsif spec.verb == 88_u8 { body.push(48_u8); body.push(88_u8) }
+    elsif spec.verb == 111_u8 { body.push(48_u8); body.push(111_u8) }
+    elsif spec.verb == 98_u8 { body.push(48_u8); body.push(98_u8) }
+  }
+  prefix_len := body.len()
+  missing := spec.precision - digits.len()
+  while missing > 0 {
+    body.push(48_u8)
+    missing = missing - 1
+  }
+  body.push_all(digits)
+  render_padded(spec, sign_byte(spec, negative), body, prefix_len, spec.precision < 0)
+}
+
+private fn format_float(value: f64, spec: String) -> String {
+  directive := parse_format_spec(spec)
+  verb := directive.verb
+  upper := verb == 69_u8 || verb == 71_u8 || verb == 70_u8
+  precision := if directive.precision < 0 { 6 } else { directive.precision }
+  negative := float_sign_bit(value)
+  if float_is_nan(value) || float_is_infinite(value) {
+    check_float_verb(verb)
+    text := if float_is_nan(value) { "NaN" } else { "inf" }
+    shown := __able_String_from_builtin(if upper { if float_is_nan(value) { "NAN" } else { "INF" } } else { text })
+    sign := if float_is_nan(value) { 0_u8 } else { sign_byte(directive, negative) }
+    return render_padded(directive, sign, shown, 0, false)
+  }
+  magnitude := float_magnitude(value)
+  text := if verb == 102_u8 || verb == 70_u8 {
+    float_fixed_digits(magnitude, precision)
+  } elsif verb == 101_u8 || verb == 69_u8 {
+    float_exponent_string(magnitude, precision, upper)
+  } elsif verb == 103_u8 || verb == 71_u8 {
+    float_general_string(magnitude, precision, upper, directive.alt)
+  } else {
+    check_float_verb(verb)
+    ""
+  }
+  render_padded(directive, sign_byte(directive, negative), __able_String_from_builtin(text), 0, true)
+}
+
+private fn check_float_verb(verb: u8) -> void {
+  if verb != 102_u8 && verb != 70_u8 && verb != 101_u8 && verb != 69_u8 && verb != 103_u8 && verb != 71_u8 {
+    format_error(`format verb '${verb_text(verb)}' does not apply to a float`)
+  }
+}
+
+## '-', '+', ' ' or 0 for no sign.
+private fn sign_byte(spec: FormatSpec, negative: bool) -> u8 {
+  if negative { 45_u8 } elsif spec.plus { 43_u8 } elsif spec.space { 32_u8 } else { 0_u8 }
+}
+
+## prefix + [sign] + body padded to width + suffix. Zero padding goes after
+## the sign and the first `zero_at` body bytes (the radix prefix).
+private fn render_padded(spec: FormatSpec, sign: u8, body: Array u8, zero_at: i32, zero_ok: bool) -> String {
+  length := body.len() + (if sign == 0_u8 { 0 } else { 1 })
+  missing := spec.width - length
+  out: Array u8 := Array.with_capacity(spec.prefix.len() + spec.suffix.len() + length + (if missing > 0 { missing } else { 0 }))
+  out.push_all(spec.prefix)
+  zero_fill := spec.zero && !spec.left && zero_ok
+  if !spec.left && !zero_fill { push_repeated(out, 32_u8, missing) }
+  if sign != 0_u8 { out.push(sign) }
+  idx := 0
+  while idx < body.len() {
+    if idx == zero_at && zero_fill { push_repeated(out, 48_u8, missing) }
+    out.push(body.read_slot(idx))
+    idx = idx + 1
+  }
+  if spec.left { push_repeated(out, 32_u8, missing) }
+  out.push_all(spec.suffix)
+  __able_String_to_builtin(out)
+}
+
+private fn push_repeated(out: Array u8, byte: u8, count: i32) -> void {
+  idx := 0
+  while idx < count {
+    out.push(byte)
+    idx = idx + 1
+  }
+}

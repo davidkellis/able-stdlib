@@ -1,0 +1,145 @@
+package string_ops_specs
+
+import able.spec.*
+import able.text.string.*
+import able.collections.array
+
+fn joined(parts: Array String) -> String {
+  out := "["
+  idx := 0
+  for part in parts {
+    if idx > 0 { out = `${out}|` }
+    out = `${out}${part}`
+    idx = idx + 1
+  }
+  `${out}]`
+}
+
+describe("String trimming") { suite =>
+  suite.it("removes Unicode whitespace from either end") { _ctx =>
+    text := " \u{00A0}\t héllo wörld \u{3000}\r\n"
+    expect(text.trim()).to(eq_string("héllo wörld"))
+    expect(text.trim_start()).to(eq_string("héllo wörld \u{3000}\r\n"))
+    expect(text.trim_end()).to(eq_string(" \u{00A0}\t héllo wörld"))
+  }
+
+  suite.it("handles empty, blank and untouched strings") { _ctx =>
+    expect("".trim()).to(eq_string(""))
+    expect(" \n\t ".trim()).to(eq_string(""))
+    expect("x".trim()).to(eq_string("x"))
+    expect("\u{2028}a b\u{205F}".trim()).to(eq_string("a b"))
+    expect("\u{200B}x".trim()).to(eq_string("\u{200B}x"))
+    expect("".is_blank()).to(eq(true))
+    expect(" \u{1680}\n".is_blank()).to(eq(true))
+    expect(" a ".is_blank()).to(eq(false))
+  }
+
+  suite.it("strips a prefix or suffix") { _ctx =>
+    expect("report.csv".strip_suffix(".csv")).to(eq("report"))
+    expect("report.csv".strip_suffix(".txt")).to(be_nil())
+    expect("éa".strip_prefix("é")).to(eq("a"))
+    expect("ab".strip_prefix("abc")).to(be_nil())
+    expect("ab".strip_prefix("")).to(eq("ab"))
+  }
+}
+
+describe("String searching") { suite =>
+  suite.it("reports char indices") { _ctx =>
+    expect("hello".index_of("l")).to(eq(2_u64))
+    expect("hello".last_index_of("l")).to(eq(3_u64))
+    expect("héllo wörld".index_of("wö")).to(eq(6_u64))
+    expect("😀a😀a".last_index_of("a")).to(eq(3_u64))
+    expect("hello".index_of("xyz")).to(be_nil())
+    expect("hi".index_of("high")).to(be_nil())
+    expect("abc".index_of("")).to(eq(0_u64))
+    expect("héllo".last_index_of("")).to(eq(5_u64))
+    expect("".index_of("")).to(eq(0_u64))
+  }
+
+  suite.it("replaces the first occurrence only") { _ctx =>
+    expect("a-b-c".replace_first("-", "+")).to(eq_string("a+b-c"))
+    expect("abc".replace_first("x", "y")).to(eq_string("abc"))
+    expect("abc".replace_first("", "y")).to(eq_string("abc"))
+    expect("ééé".replace_first("é", "e")).to(eq_string("eéé"))
+  }
+}
+
+describe("String case mapping") { suite =>
+  suite.it("maps ASCII and Unicode one char at a time") { _ctx =>
+    expect("Hello, World 123".to_upper()).to(eq_string("HELLO, WORLD 123"))
+    expect("Hello, World 123".to_lower()).to(eq_string("hello, world 123"))
+    expect("ÀÉÎ ΣΑΣ Привет".to_lower()).to(eq_string("àéî σασ привет"))
+    expect("straße ǆ".to_upper()).to(eq_string("STRAßE Ǆ"))
+    expect("𐐨𐐩".to_upper()).to(eq_string("𐐀𐐁"))
+    expect("".to_upper()).to(eq_string(""))
+    expect("ǅ".to_lower()).to(eq_string("ǆ"))
+  }
+}
+
+describe("String building helpers") { suite =>
+  suite.it("repeats") { _ctx =>
+    expect("ab".repeat(3)).to(eq_string("ababab"))
+    expect("ab".repeat(0)).to(eq_string(""))
+    expect("".repeat(5)).to(eq_string(""))
+    expect("é".repeat(2)).to(eq_string("éé"))
+  }
+
+  suite.it("pads to a width in chars") { _ctx =>
+    expect("7".pad_start(3, '0')).to(eq_string("007"))
+    expect("é".pad_end(3)).to(eq_string("é  "))
+    expect("abc".pad_start(2)).to(eq_string("abc"))
+    expect("ab".pad_end(4, '·')).to(eq_string("ab··"))
+    expect("".pad_start(2, '😀')).to(eq_string("😀😀"))
+  }
+
+  suite.it("reverses grapheme clusters") { _ctx =>
+    expect("abc".reverse()).to(eq_string("cba"))
+    expect("e\u{301}x".reverse()).to(eq_string("xe\u{301}"))
+    expect("🇫🇷🇩🇪".reverse()).to(eq_string("🇩🇪🇫🇷"))
+    expect("".reverse()).to(eq_string(""))
+  }
+
+  suite.it("builds with StringBuilder") { _ctx =>
+    builder := StringBuilder.new()
+    builder.push_char('a')
+    builder.push_char('é')
+    builder.push_char('中')
+    builder.push_char('😀')
+    builder.push_string("!")
+    expect(builder.len_bytes()).to(eq(11_u64))
+    expect(builder.finish()!!).to(eq_string("aé中😀!"))
+  }
+}
+
+describe("String splitting") { suite =>
+  suite.it("splits with a limit") { _ctx =>
+    expect(joined("a,b,c,d".split_limit(",", 2))).to(eq_string("[a|b,c,d]"))
+    expect(joined("a,b".split_limit(",", 5))).to(eq_string("[a|b]"))
+    expect(joined("a,b".split_limit(",", 1))).to(eq_string("[a,b]"))
+    expect("a,b".split_limit(",", 0).len()).to(eq(0))
+    expect(joined("".split_limit(",", 3))).to(eq_string("[]"))
+    expect(joined("abc".split_limit("", 2))).to(eq_string("[a|bc]"))
+    expect(joined("a::b::".split_limit("::", 9))).to(eq_string("[a|b|]"))
+  }
+
+  suite.it("splits by a char predicate") { _ctx =>
+    expect(joined("a1b22c".split_by({ c => c.is_digit() }))).to(eq_string("[a|b||c]"))
+    expect(joined("".split_by({ c => c == ',' }))).to(eq_string("[]"))
+    expect("".split_by({ c => c == ',' }).len()).to(eq(1))
+    expect(joined("é;ü".split_by({ c => c == ';' }))).to(eq_string("[é|ü]"))
+  }
+
+  suite.it("splits on whitespace runs") { _ctx =>
+    expect(joined("  hello \t world\n ".split_whitespace())).to(eq_string("[hello|world]"))
+    expect("   ".split_whitespace().len()).to(eq(0))
+    expect(joined("a\u{3000}b".split_whitespace())).to(eq_string("[a|b]"))
+  }
+
+  suite.it("splits lines on LF and CRLF") { _ctx =>
+    expect(joined("one\r\ntwo\n\nthree\n".lines())).to(eq_string("[one|two||three]"))
+    expect(joined("a\rb".lines())).to(eq_string("[a\rb]"))
+    expect(joined("x\n\n".lines())).to(eq_string("[x|]"))
+    expect("".lines().len()).to(eq(0))
+    expect("\n".lines().len()).to(eq(1))
+  }
+}

@@ -1,0 +1,139 @@
+package parse
+
+## Float parsing.
+##
+## Accepted text, with nothing around it (no whitespace or underscores):
+##
+##     [+-] digits [. [digits]] [exponent]
+##     [+-] . digits [exponent]
+##     [+-] inf | infinity | nan          (ASCII, any letter case)
+##     exponent := (e | E) [+-] digits
+##
+## The result is the nearest f64 (or f32, rounded once, directly from the
+## decimal text) with ties to even. A finite value too large for the type
+## returns a NumberParseError ("value out of range"); one too small to
+## represent becomes 0 or a subnormal. O(n) in the text length.
+
+import able.text.string
+
+prelude go {
+import "strconv"
+}
+
+## Parses a decimal float into the nearest f64.
+fn parse_f64(text: String) -> NumberParseError | f64 {
+  parse_float_text(text, "f64", false)
+}
+
+## Parses a decimal float into the nearest f32.
+fn parse_f32(text: String) -> NumberParseError | f32 {
+  parse_float_text(text, "f32", true)! as f32
+}
+
+private fn parse_float_text(text: String, kind: String, single: bool) -> NumberParseError | f64 {
+  if fast: f64 = host_parse_float_fast(text, single) { return fast }
+  shape := float_text_shape(text)
+  if shape == 0 { return NumberParseError { message: `invalid ${kind} literal: "${text}"` } }
+  if shape == 2 {
+    lowered := text.to_lower()
+    if lowered.ends_with("nan") { return 0.0 / 0.0 }
+    return if lowered.starts_with("-") { -1.0 / 0.0 } else { 1.0 / 0.0 }
+  }
+  value := host_parse_float(text, single)
+  if value == 1.0 / 0.0 || value == -1.0 / 0.0 {
+    return NumberParseError { message: `value out of range for ${kind}: "${text}"` }
+  }
+  value
+}
+
+## 1 for decimal syntax, 2 for inf/infinity/nan, 0 for anything else.
+private fn float_text_shape(text: String) -> i32 {
+  int_digits := 0
+  frac_digits := 0
+  exp_digits := 0
+  state := 0 ## 0 sign, 1 integer, 2 fraction, 3 exponent sign, 4 exponent
+  letters := 0
+  for byte in text.bytes() {
+    if letters > 0 || (state <= 1 && int_digits == 0 && is_ascii_letter(byte)) {
+      letters = letters + 1
+      if !is_ascii_letter(byte) { return 0 }
+      continue
+    }
+    if state == 0 {
+      state = 1
+      if byte == 43_u8 || byte == 45_u8 { continue }
+    }
+    if byte >= 48_u8 && byte <= 57_u8 {
+      if state == 1 { int_digits = int_digits + 1 }
+      elsif state == 2 { frac_digits = frac_digits + 1 }
+      else { state = 4; exp_digits = exp_digits + 1 }
+    } elsif byte == 46_u8 && state == 1 {
+      state = 2
+    } elsif (byte == 101_u8 || byte == 69_u8) && (state == 1 || state == 2) && int_digits + frac_digits > 0 {
+      state = 3
+    } elsif (byte == 43_u8 || byte == 45_u8) && state == 3 {
+      state = 4
+    } else {
+      return 0
+    }
+  }
+  if letters > 0 {
+    word := text.to_lower()
+    word = word.strip_prefix("+") or { word.strip_prefix("-") or { word } }
+    return if word == "inf" || word == "infinity" || word == "nan" { 2 } else { 0 }
+  }
+  if int_digits + frac_digits == 0 { return 0 }
+  if state >= 3 && exp_digits == 0 { return 0 }
+  1
+}
+
+private fn is_ascii_letter(byte: u8) -> bool {
+  (byte >= 65_u8 && byte <= 90_u8) || (byte >= 97_u8 && byte <= 122_u8)
+}
+
+## Nearest f64 (or f32 when `single`) to validated decimal text; ±inf when
+## the value overflows.
+extern go fn host_parse_float(text: String, single: bool) -> f64 {
+  size := 64
+  if single {
+    size = 32
+  }
+  value, _ := strconv.ParseFloat(text, size)
+  return value
+}
+
+extern java fn host_parse_float(text: String, single: bool) -> f64 {
+  return single ? (double) Float.parseFloat(text) : Double.parseDouble(text);
+}
+
+## Fast path: the finite value of plain decimal text, or nil for anything
+## else (inf/nan words, malformed text, overflow), which the Able code then
+## handles. Only the JVM supplies a body.
+private fn host_parse_float_fast(text: String, single: bool) -> ?f64 { nil }
+
+extern java fn host_parse_float_fast(text: String, single: bool) -> ?f64 {
+  int n = text.length();
+  int i = 0;
+  if (n > 0 && (text.charAt(0) == '+' || text.charAt(0) == '-')) i = 1;
+  int mantissa = 0;
+  int start = i;
+  while (i < n && text.charAt(i) >= '0' && text.charAt(i) <= '9') i++;
+  mantissa += i - start;
+  if (i < n && text.charAt(i) == '.') {
+    i++;
+    start = i;
+    while (i < n && text.charAt(i) >= '0' && text.charAt(i) <= '9') i++;
+    mantissa += i - start;
+  }
+  if (mantissa == 0) return null;
+  if (i < n && (text.charAt(i) == 'e' || text.charAt(i) == 'E')) {
+    i++;
+    if (i < n && (text.charAt(i) == '+' || text.charAt(i) == '-')) i++;
+    start = i;
+    while (i < n && text.charAt(i) >= '0' && text.charAt(i) <= '9') i++;
+    if (i == start) return null;
+  }
+  if (i != n) return null;
+  double value = single ? (double) Float.parseFloat(text) : Double.parseDouble(text);
+  return Double.isInfinite(value) ? null : value;
+}

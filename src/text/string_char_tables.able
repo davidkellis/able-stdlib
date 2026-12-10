@@ -1,0 +1,151 @@
+package string
+
+## Lookups over the generated Unicode 16 run tables in string_char_data.able.
+##
+## Each table is decoded once, on first use, into a flat `Array i32` and then
+## searched by binary search: O(log r) per lookup for a table of r runs (at
+## most 740). ASCII never reaches these tables. On the JVM the public char
+## methods use java.lang.Character instead (same Unicode 16 data).
+
+import able.kernel.{Array, __able_String_from_builtin}
+import able.collections.array
+
+ALPHABETIC_RUNS: ?Array i32 := nil
+UPPERCASE_RUNS: ?Array i32 := nil
+LOWERCASE_RUNS: ?Array i32 := nil
+DECIMAL_DIGIT_RUNS: ?Array i32 := nil
+TO_UPPER_RUNS: ?Array i32 := nil
+TO_LOWER_RUNS: ?Array i32 := nil
+
+## Decodes comma-separated hex fields (a leading `-` negates a field).
+private fn decode_char_table(text: String) -> Array i32 {
+  bytes := __able_String_from_builtin(text)
+  out: Array i32 := Array.with_capacity(bytes.len() // 3)
+  value := 0
+  negative := false
+  idx := 0
+  count := bytes.len()
+  while idx <= count {
+    byte := if idx < count { bytes.read_slot(idx) } else { 44_u8 }
+    if byte == 44_u8 {
+      out.push(if negative { 0 - value } else { value })
+      value = 0
+      negative = false
+    } elsif byte == 45_u8 {
+      negative = true
+    } else {
+      digit := if byte <= 57_u8 { (byte - 48_u8) as i32 } else { (byte - 87_u8) as i32 }
+      value = value * 16 + digit
+    }
+    idx = idx + 1
+  }
+  out
+}
+
+## Index of the run (of `width` fields) whose range holds `code`, or -1.
+private fn find_char_run(table: Array i32, width: i32, code: i32) -> i32 {
+  lo := 0
+  hi := table.len() // width - 1
+  while lo <= hi {
+    mid := (lo + hi) // 2
+    base := mid * width
+    if code < table.read_slot(base) {
+      hi = mid - 1
+    } elsif code > table.read_slot(base + 1) {
+      lo = mid + 1
+    } else {
+      if (code - table.read_slot(base)) % table.read_slot(base + 2) == 0 { return base }
+      return -1
+    }
+  }
+  -1
+}
+
+private fn char_in_table(table: Array i32, code: i32) -> bool {
+  find_char_run(table, 3, code) >= 0
+}
+
+private fn char_map_table(table: Array i32, code: i32) -> i32 {
+  base := find_char_run(table, 4, code)
+  if base < 0 { code } else { code + table.read_slot(base + 3) }
+}
+
+private fn alphabetic_runs() -> Array i32 {
+  if table: Array i32 = ALPHABETIC_RUNS { return table }
+  table := decode_char_table(alphabetic_table_text())
+  ALPHABETIC_RUNS = table
+  table
+}
+
+private fn uppercase_runs() -> Array i32 {
+  if table: Array i32 = UPPERCASE_RUNS { return table }
+  table := decode_char_table(uppercase_table_text())
+  UPPERCASE_RUNS = table
+  table
+}
+
+private fn lowercase_runs() -> Array i32 {
+  if table: Array i32 = LOWERCASE_RUNS { return table }
+  table := decode_char_table(lowercase_table_text())
+  LOWERCASE_RUNS = table
+  table
+}
+
+private fn decimal_digit_runs() -> Array i32 {
+  if table: Array i32 = DECIMAL_DIGIT_RUNS { return table }
+  table := decode_char_table(decimal_digit_table_text())
+  DECIMAL_DIGIT_RUNS = table
+  table
+}
+
+private fn to_upper_runs() -> Array i32 {
+  if table: Array i32 = TO_UPPER_RUNS { return table }
+  table := decode_char_table(to_upper_table_text())
+  TO_UPPER_RUNS = table
+  table
+}
+
+private fn to_lower_runs() -> Array i32 {
+  if table: Array i32 = TO_LOWER_RUNS { return table }
+  table := decode_char_table(to_lower_table_text())
+  TO_LOWER_RUNS = table
+  table
+}
+
+## Unicode White_Space (PropList.txt), checked against the data by the generator.
+private fn code_is_whitespace(code: i32) -> bool {
+  if code <= 32 { return code == 32 || (code >= 9 && code <= 13) }
+  if code < 133 { return false }
+  code == 133 || code == 160 || code == 5760 || (code >= 8192 && code <= 8202) ||
+    code == 8232 || code == 8233 || code == 8239 || code == 8287 || code == 12288
+}
+
+private fn code_is_alphabetic(code: i32) -> bool {
+  if code < 128 { return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) }
+  char_in_table(alphabetic_runs(), code)
+}
+
+private fn code_is_upper(code: i32) -> bool {
+  if code < 128 { return code >= 65 && code <= 90 }
+  char_in_table(uppercase_runs(), code)
+}
+
+private fn code_is_lower(code: i32) -> bool {
+  if code < 128 { return code >= 97 && code <= 122 }
+  char_in_table(lowercase_runs(), code)
+}
+
+private fn code_is_decimal_digit(code: i32) -> bool {
+  if code < 128 { return code >= 48 && code <= 57 }
+  char_in_table(decimal_digit_runs(), code)
+}
+
+private fn code_to_upper(code: i32) -> i32 {
+  if code < 128 { return if code >= 97 && code <= 122 { code - 32 } else { code } }
+  char_map_table(to_upper_runs(), code)
+}
+
+private fn code_to_lower(code: i32) -> i32 {
+  if code < 128 { return if code >= 65 && code <= 90 { code + 32 } else { code } }
+  char_map_table(to_lower_runs(), code)
+}

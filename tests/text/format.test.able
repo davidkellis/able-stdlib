@@ -1,0 +1,105 @@
+package format_specs
+
+import able.spec.*
+import able.core.interfaces.{Error}
+import able.text.format.*
+
+fn format_failure(run: () -> String) -> String {
+  do { run() } rescue {
+    case err: FormatError => `FormatError: ${err.message()}`,
+    case err: Error => `other: ${err.message()}`
+  }
+}
+
+describe("integer radix output") { suite =>
+  suite.it("prints every width in any radix") { _ctx =>
+    expect(255.to_string_radix(16)).to(eq_string("ff"))
+    expect(0.to_string_radix(2)).to(eq_string("0"))
+    expect((-255_i64).to_string_radix(2)).to(eq_string("-11111111"))
+    expect((-128_i8).to_string_radix(16)).to(eq_string("-80"))
+    expect(65535_u16.to_string_radix(8)).to(eq_string("177777"))
+    expect((-9223372036854775807_i64 - 1_i64).to_string_radix(16)).to(eq_string("-8000000000000000"))
+    expect(18446744073709551615_u64.to_string_radix(36)).to(eq_string("3w5e11264sgsf"))
+    expect(340282366920938463463374607431768211455_u128.to_string_radix(16)).to(eq_string("ffffffffffffffffffffffffffffffff"))
+    expect((-170141183460469231731687303715884105727_i128 - 1_i128).to_string_radix(10)).to(eq_string("-170141183460469231731687303715884105728"))
+  }
+}
+
+describe("float formatting") { suite =>
+  suite.it("formats fixed digits with ties to even") { _ctx =>
+    expect(3.14159.format_fixed(2)).to(eq_string("3.14"))
+    expect(2.5.format_fixed(0)).to(eq_string("2"))
+    expect(3.5.format_fixed(0)).to(eq_string("4"))
+    expect(0.125.format_fixed(2)).to(eq_string("0.12"))
+    expect(0.375.format_fixed(2)).to(eq_string("0.38"))
+    expect(1.005.format_fixed(2)).to(eq_string("1.00"))
+    expect((-0.0).format_fixed(1)).to(eq_string("-0.0"))
+    expect((-0.001).format_fixed(2)).to(eq_string("-0.00"))
+    expect(1e21.format_fixed(0)).to(eq_string("1000000000000000000000"))
+    expect(3.14_f32.format_fixed(10)).to(eq_string("3.1400001049"))
+  }
+
+  suite.it("formats exponents") { _ctx =>
+    expect(1234.5.format_exponent(2)).to(eq_string("1.23e+03"))
+    expect(9.995.format_exponent(2)).to(eq_string("9.99e+00"))
+    expect(9.9951.format_exponent(2)).to(eq_string("1.00e+01"))
+    expect(0.0.format_exponent(2)).to(eq_string("0.00e+00"))
+    expect(1e300.format_exponent(3)).to(eq_string("1.000e+300"))
+    expect(5e-324.format_exponent(2)).to(eq_string("4.94e-324"))
+    expect((-0.375).format_exponent(0)).to(eq_string("-4e-01"))
+  }
+
+  suite.it("formats significant digits") { _ctx =>
+    expect(1234.5.to_string_precision(3)).to(eq_string("1.23e+03"))
+    expect(1234.5.to_string_precision(6)).to(eq_string("1234.5"))
+    expect(0.000123456.to_string_precision(3)).to(eq_string("0.000123"))
+    expect(0.0000123456.to_string_precision(3)).to(eq_string("1.23e-05"))
+    expect(100.0.to_string_precision(0)).to(eq_string("1e+02"))
+    expect(0.0.to_string_precision(3)).to(eq_string("0"))
+  }
+
+  suite.it("renders non-finite values like print") { _ctx =>
+    expect((0.0 / 0.0).format_fixed(2)).to(eq_string("NaN"))
+    expect((1.0 / 0.0).format_exponent(2)).to(eq_string("inf"))
+    expect((-1.0 / 0.0).to_string_precision(2)).to(eq_string("-inf"))
+  }
+}
+
+describe("printf-style format") { suite =>
+  suite.it("formats integers") { _ctx =>
+    expect(255.format("0x%04X")).to(eq_string("0x00FF"))
+    expect(255.format("%#x")).to(eq_string("0xff"))
+    expect(5.format("%#b")).to(eq_string("0b101"))
+    expect(8.format("%o")).to(eq_string("10"))
+    expect(42.format("[%-5d]")).to(eq_string("[42   ]"))
+    expect(42.format("[%+05d]")).to(eq_string("[+0042]"))
+    expect(42.format("[% d]")).to(eq_string("[ 42]"))
+    expect((-42).format("[%08.4d]")).to(eq_string("[   -0042]"))
+    expect(7_u8.format("%3d%%")).to(eq_string("  7%"))
+    expect((-1_i128).format("%d")).to(eq_string("-1"))
+    expect(255_u128.format("%#06x")).to(eq_string("0x00ff"))
+  }
+
+  suite.it("formats floats") { _ctx =>
+    expect(3.14159.format("%8.2f")).to(eq_string("    3.14"))
+    expect((-3.14159).format("%+08.2f")).to(eq_string("-0003.14"))
+    expect(3.0.format("%+.1f")).to(eq_string("+3.0"))
+    expect(1234.5.format("%e")).to(eq_string("1.234500e+03"))
+    expect(1234.5.format("%.3E")).to(eq_string("1.234E+03"))
+    expect(0.0001234.format("%g")).to(eq_string("0.0001234"))
+    expect(123456789.0.format("%g")).to(eq_string("1.23457e+08"))
+    expect(1e-10.format("%G")).to(eq_string("1E-10"))
+    expect(100.0.format("%#g")).to(eq_string("100.000"))
+    expect((1.0 / 0.0).format("%08.2f|")).to(eq_string("     inf|"))
+    expect((-1.0 / 0.0).format("%F")).to(eq_string("-INF"))
+    expect(2.5_f32.format("%.1f")).to(eq_string("2.5"))
+  }
+
+  suite.it("rejects malformed directives") { _ctx =>
+    expect(format_failure({ => 255.format("%f") })).to(eq_string("FormatError: format verb 'f' does not apply to an integer"))
+    expect(format_failure({ => 2.5.format("%d") })).to(eq_string("FormatError: format verb 'd' does not apply to a float"))
+    expect(format_failure({ => 1.format("no directive") })).to(eq_string("FormatError: format spec has no directive: \"no directive\""))
+    expect(format_failure({ => 1.format("%d %d") })).to(eq_string("FormatError: format spec has more than one directive: \"%d %d\""))
+    expect(format_failure({ => 1.format("%5") })).to(eq_string("FormatError: format directive has no verb: \"%5\""))
+  }
+}

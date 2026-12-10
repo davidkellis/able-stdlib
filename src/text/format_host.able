@@ -1,0 +1,56 @@
+package format
+
+## Host digit generation for finite, non-negative floats. Both hosts round
+## the exact binary value half-to-even, so their output is identical:
+## Go's strconv.FormatFloat and Java's BigDecimal with HALF_EVEN.
+
+prelude go {
+import "strconv"
+}
+
+prelude java {
+final class AbleFloatFormat {
+  static String exponent(double value, int digits) {
+    StringBuilder out = new StringBuilder(digits + 8);
+    int exponent = 0;
+    if (value == 0.0) {
+      out.append('0');
+      if (digits > 0) out.append('.').append("0".repeat(digits));
+    } else {
+      java.math.BigDecimal rounded = new java.math.BigDecimal(value)
+          .round(new java.math.MathContext(digits + 1, java.math.RoundingMode.HALF_EVEN));
+      String unscaled = rounded.unscaledValue().toString();
+      exponent = unscaled.length() - 1 - rounded.scale();
+      out.append(unscaled.charAt(0));
+      if (digits > 0) {
+        out.append('.');
+        int available = Math.min(unscaled.length() - 1, digits);
+        out.append(unscaled, 1, 1 + available);
+        for (int i = available; i < digits; i++) out.append('0');
+      }
+    }
+    out.append(exponent < 0 ? "e-" : "e+");
+    int magnitude = Math.abs(exponent);
+    if (magnitude < 10) out.append('0');
+    return out.append(magnitude).toString();
+  }
+}
+}
+
+## Fixed notation with exactly `digits` fractional digits.
+extern go fn float_fixed_digits(value: f64, digits: i32) -> String {
+  return strconv.FormatFloat(value, 'f', int(digits), 64)
+}
+
+extern java fn float_fixed_digits(value: f64, digits: i32) -> String {
+  return new java.math.BigDecimal(value).setScale(digits, java.math.RoundingMode.HALF_EVEN).toPlainString();
+}
+
+## "d.ddde+XX" with `digits` fractional mantissa digits.
+extern go fn float_exponent_digits(value: f64, digits: i32) -> String {
+  return strconv.FormatFloat(value, 'e', int(digits), 64)
+}
+
+extern java fn float_exponent_digits(value: f64, digits: i32) -> String {
+  return AbleFloatFormat.exponent(value, digits);
+}
