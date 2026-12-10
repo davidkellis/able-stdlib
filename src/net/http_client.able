@@ -1,0 +1,170 @@
+package http
+
+import able.kernel.{Array, __able_String_from_builtin}
+import able.collections.array
+import able.core.interfaces.{Error}
+import able.text.string.{String}
+import able.time.{Duration}
+import able.net.url.{Url, UrlError}
+
+## Settings for `Client`. `ClientOptions.default()`: 30 s per request,
+## 10 s to connect, redirects followed.
+struct ClientOptions {
+  timeout: ?Duration,
+  connect_timeout: ?Duration,
+  follow_redirects: bool
+}
+
+impl Default for ClientOptions {
+  fn default() -> ClientOptions {
+    ClientOptions { timeout: Duration.from_secs(30), connect_timeout: Duration.from_secs(10), follow_redirects: true }
+  }
+}
+
+## An HTTP/1.1 client using the host's implementation (JVM
+## java.net.http.HttpClient, Go net/http): http and https URLs, pooled
+## keep-alive connections, redirects. Create one and reuse it; it is safe
+## to share between tasks. Requests block only the calling task.
+struct Client {
+  handle: IoHandle,
+  options: ClientOptions
+}
+
+methods Client {
+  ## A client with the default options.
+  fn new() -> Client { Client.with_options(ClientOptions.default()) }
+
+  ## A client with `options`.
+  fn with_options(options: ClientOptions) -> Client {
+    Client { handle: http_host_client(duration_nanos(options.connect_timeout), options.follow_redirects), options }
+  }
+
+  ## GET `url`.
+  fn get(self: Self, url: String) -> HttpError | Response { self.send(Request.get(url)) }
+
+  ## POST `body` to `url`, labelled `content_type`.
+  fn post(self: Self, url: String, body: Array u8, content_type: String) -> HttpError | Response {
+    self.send(Request.post(url, body, content_type))
+  }
+
+  ## Sends `request` (its target must be an absolute http or https URL)
+  ## and reads the whole response. Any status is a Response; failures to
+  ## connect, time out or parse are HttpErrors. The host sets Host,
+  ## Content-Length and Connection itself (request values for those are
+  ## ignored).
+  fn send(self: Self, request: Request) -> HttpError | Response {
+    url := Url.parse(request.target) match {
+      case error: UrlError => { return HttpError { kind: InvalidUrl {}, message: error.message } },
+      case value: Url => value
+    }
+    if (url.scheme != "http" && url.scheme != "https") || url.host == "" {
+      return HttpError { kind: InvalidUrl {}, message: `not an absolute http(s) URL: ${request.target}` }
+    }
+    fields: Array String := Array.with_capacity(request.headers.len() * 2)
+    for field in request.headers.entries {
+      fields.push(field.name)
+      fields.push(field.value)
+    }
+    handle := http_host_send(self.handle, request.method, request.target, fields, request.body, duration_nanos(self.options.timeout))!
+    headers := Headers.new()
+    pairs := http_host_headers(handle)
+    index := 0
+    while index + 1 < pairs.len() {
+      headers.add(pairs.read_slot(index), pairs.read_slot(index + 1))
+      index = index + 2
+    }
+    Response { status: http_host_status(handle), headers, body: http_host_body(handle) }
+  }
+}
+
+private fn duration_nanos(value: ?Duration) -> i64 {
+  value match {
+    case nil => 0_i64,
+    case duration: Duration => if duration.nanos > 0 { duration.nanos } else { 0_i64 }
+  }
+}
+
+prelude java {
+final class AbleHttp {
+  private AbleHttp() {}
+
+  private static final java.util.Set<String> RESTRICTED = java.util.Set.of("connection", "content-length", "expect", "host", "upgrade");
+
+  static String encode(Throwable error) {
+    String message = error.getMessage() == null ? error.toString() : error.getMessage();
+    String kind = "Other";
+    if (error instanceof java.net.http.HttpTimeoutException || error instanceof java.net.SocketTimeoutException) kind = "TimedOut";
+    else if (error instanceof java.net.ConnectException || error instanceof java.net.UnknownHostException) kind = "ConnectionFailed";
+    else if (error instanceof IllegalArgumentException) kind = "InvalidUrl";
+    return kind + "\t" + message;
+  }
+
+  static Object client(long connectNanos, boolean follow) {
+    java.net.http.HttpClient.Builder builder = java.net.http.HttpClient.newBuilder()
+      .version(java.net.http.HttpClient.Version.HTTP_1_1)
+      .followRedirects(follow ? java.net.http.HttpClient.Redirect.NORMAL : java.net.http.HttpClient.Redirect.NEVER)
+      .executor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
+    if (connectNanos > 0) builder.connectTimeout(java.time.Duration.ofNanos(connectNanos));
+    return builder.build();
+  }
+
+  static Object send(Object client, String method, String url, String[] headers, byte[] body, long timeoutNanos) throws Exception {
+    java.net.http.HttpRequest.Builder builder = java.net.http.HttpRequest.newBuilder(java.net.URI.create(url));
+    builder.method(method, body.length == 0 ? java.net.http.HttpRequest.BodyPublishers.noBody() : java.net.http.HttpRequest.BodyPublishers.ofByteArray(body));
+    for (int i = 0; i + 1 < headers.length; i += 2) {
+      if (RESTRICTED.contains(headers[i].toLowerCase(java.util.Locale.ROOT))) continue;
+      builder.header(headers[i], headers[i + 1]);
+    }
+    if (timeoutNanos > 0) builder.timeout(java.time.Duration.ofNanos(timeoutNanos));
+    return ((java.net.http.HttpClient) client).send(builder.build(), java.net.http.HttpResponse.BodyHandlers.ofByteArray());
+  }
+
+  @SuppressWarnings("unchecked")
+  static java.net.http.HttpResponse<byte[]> response(Object handle) {
+    return (java.net.http.HttpResponse<byte[]>) handle;
+  }
+
+  static String[] headers(Object handle) {
+    java.util.List<String> out = new java.util.ArrayList<>();
+    for (java.util.Map.Entry<String, java.util.List<String>> entry : new java.util.TreeMap<>(response(handle).headers().map()).entrySet()) {
+      if (entry.getKey().startsWith(":")) continue;
+      for (String value : entry.getValue()) {
+        out.add(entry.getKey());
+        out.add(value);
+      }
+    }
+    return out.toArray(new String[0]);
+  }
+}
+}
+
+extern java fn http_host_client(connect_timeout_nanos: i64, follow_redirects: bool) -> IoHandle {
+  return AbleHttp.client(connect_timeout_nanos, follow_redirects);
+}
+extern java fn http_java_send(client: IoHandle, method: String, url: String, headers: Array String, body: Array u8, timeout_nanos: i64) -> !IoHandle {
+  try { return AbleHttp.send(client, method, url, headers, body, timeout_nanos); }
+  catch (Exception error) { throw host_error(AbleHttp.encode(error)); }
+}
+extern java fn http_host_status(response: IoHandle) -> i32 { return AbleHttp.response(response).statusCode(); }
+extern java fn http_host_headers(response: IoHandle) -> Array String { return AbleHttp.headers(response); }
+extern java fn http_host_body(response: IoHandle) -> Array u8 { return AbleHttp.response(response).body(); }
+
+private fn http_host_send(client: IoHandle, method: String, url: String, headers: Array String, body: Array u8, timeout_nanos: i64) -> HttpError | IoHandle {
+  http_java_send(client, method, url, headers, body, timeout_nanos) match {
+    case error: Error => http_java_error(error.message()),
+    case handle: IoHandle => handle
+  }
+}
+
+## The HttpError a Java bridge failure encodes as "Kind<TAB>message".
+private fn http_java_error(text: String) -> HttpError {
+  bytes := __able_String_from_builtin(text)
+  index := 0
+  while index < bytes.len() {
+    if bytes.read_slot(index) == 9_u8 {
+      return HttpError { kind: http_error_kind(bytes_text(bytes, 0, index)), message: bytes_text(bytes, index + 1, bytes.len()) }
+    }
+    index = index + 1
+  }
+  HttpError { kind: Other {}, message: text }
+}

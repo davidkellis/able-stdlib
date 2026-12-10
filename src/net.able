@@ -1,0 +1,480 @@
+package net
+
+## Networking: IP and socket addresses, name resolution, TCP (`TcpListener`,
+## `TcpStream`, in net_tcp.able) and UDP (`UdpSocket`, in net_udp.able).
+## HTTP lives in `able.net.http` and URLs in `able.net.url`.
+##
+## Every fallible operation returns `NetError | T`; use `!` to propagate,
+## `!!` to raise, or `or { err => ... }` to handle it. Blocking calls
+## (connect, accept, read, recv_from, DNS) suspend only the calling task:
+## tasks are virtual threads on the JVM, goroutines under
+## `ABLE_EXECUTOR=goroutine`, and the serial Go executor parks the task while
+## the host call runs.
+
+import able.kernel.{Array, __able_String_from_builtin}
+import able.collections.array
+import able.core.interfaces.{Error}
+import able.text.string.{String}
+
+struct ConnectionRefused {}
+struct ConnectionReset {}
+struct ConnectionAborted {}
+struct AddrInUse {}
+struct AddrNotAvailable {}
+struct HostNotFound {}
+struct TimedOut {}
+struct Closed {}
+struct InvalidInput {}
+struct BrokenPipe {}
+struct Other {}
+
+## Why a network operation failed. `Closed` means the socket was closed
+## (possibly by another task, which is how a blocked `accept` is stopped);
+## `TimedOut` comes from a connect timeout or a read timeout.
+union NetErrorKind =
+  ConnectionRefused |
+  ConnectionReset |
+  ConnectionAborted |
+  AddrInUse |
+  AddrNotAvailable |
+  HostNotFound |
+  TimedOut |
+  Closed |
+  InvalidInput |
+  BrokenPipe |
+  Other
+
+## The error of every `able.net` operation: a kind to branch on and the
+## host's message.
+struct NetError {
+  kind: NetErrorKind,
+  message: String
+}
+
+impl Error for NetError {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+## The error kind named by a host error envelope ("TimedOut", ...).
+private fn net_error_kind(name: String) -> NetErrorKind {
+  name match {
+    case "ConnectionRefused" => ConnectionRefused {},
+    case "ConnectionReset" => ConnectionReset {},
+    case "ConnectionAborted" => ConnectionAborted {},
+    case "AddrInUse" => AddrInUse {},
+    case "AddrNotAvailable" => AddrNotAvailable {},
+    case "HostNotFound" => HostNotFound {},
+    case "TimedOut" => TimedOut {},
+    case "Closed" => Closed {},
+    case "InvalidInput" => InvalidInput {},
+    case "BrokenPipe" => BrokenPipe {},
+    case _ => Other {}
+  }
+}
+
+private fn invalid_input(message: String) -> NetError {
+  NetError { kind: InvalidInput {}, message }
+}
+
+## An IPv4 or IPv6 address, an immutable value. Compare with `==`; usable
+## as a hash key. `octets()` gives the 4 or 16 bytes in network order.
+struct IpAddr {
+  is_v6: bool,
+  high: u64,
+  low: u64
+}
+
+derive Eq, Hash for IpAddr
+
+methods IpAddr {
+  ## The IPv4 address a.b.c.d. O(1).
+  fn v4(a: u8, b: u8, c: u8, d: u8) -> IpAddr {
+    bits := ((a as u64) .<< 24) .| ((b as u64) .<< 16) .| ((c as u64) .<< 8) .| (d as u64)
+    IpAddr { is_v6: false, high: 0_u64, low: bits }
+  }
+
+  ## The address with these 4 (IPv4) or 16 (IPv6) bytes, or nil for any
+  ## other length. O(1).
+  fn from_octets(octets: Array u8) -> ?IpAddr {
+    count := octets.len()
+    if count != 4 && count != 16 { return nil }
+    high := 0_u64
+    low := 0_u64
+    index := 0
+    while index < count {
+      if count == 16 && index < 8 {
+        high = (high .<< 8) .| (octets.read_slot(index) as u64)
+      } else {
+        low = (low .<< 8) .| (octets.read_slot(index) as u64)
+      }
+      index = index + 1
+    }
+    IpAddr { is_v6: count == 16, high, low }
+  }
+
+  ## 127.0.0.1. O(1).
+  fn localhost() -> IpAddr { IpAddr.v4(127_u8, 0_u8, 0_u8, 1_u8) }
+
+  ## ::1. O(1).
+  fn localhost_v6() -> IpAddr { IpAddr { is_v6: true, high: 0_u64, low: 1_u64 } }
+
+  ## 0.0.0.0, the "any interface" address for binding. O(1).
+  fn unspecified() -> IpAddr { IpAddr { is_v6: false, high: 0_u64, low: 0_u64 } }
+
+  ## Parses dotted IPv4 ("192.168.0.1") or IPv6 text ("::1",
+  ## "fe80::1:2", "::ffff:10.0.0.1"); no zone suffix, no brackets. O(n).
+  fn parse(text: String) -> NetError | IpAddr {
+    bytes := __able_String_from_builtin(text)
+    parsed := if contains_byte(bytes, 58_u8) { parse_v6(bytes, 0, bytes.len()) } else { parse_v4(bytes, 0, bytes.len()) }
+    ip_from_parsed(parsed) match {
+      case nil => invalid_input(`invalid IP address: ${text}`),
+      case ip: IpAddr => ip
+    }
+  }
+
+  ## The 4 or 16 bytes, in network order. O(1).
+  fn octets(self: Self) -> Array u8 {
+    count := if self.is_v6 { 16 } else { 4 }
+    out: Array u8 := Array.with_capacity(count)
+    if self.is_v6 { push_u64_bytes(out, self.high, 8) }
+    push_u64_bytes(out, self.low, if self.is_v6 { 8 } else { 4 })
+    out
+  }
+
+  ## True for an IPv4 address. O(1).
+  fn is_ipv4(self: Self) -> bool { !self.is_v6 }
+
+  ## True for an IPv6 address. O(1).
+  fn is_ipv6(self: Self) -> bool { self.is_v6 }
+
+  ## True for 127.0.0.0/8 and ::1. O(1).
+  fn is_loopback(self: Self) -> bool {
+    if self.is_v6 { self.high == 0_u64 && self.low == 1_u64 } else { (self.low .>> 24) == 127_u64 }
+  }
+
+  ## True for 0.0.0.0 and ::. O(1).
+  fn is_unspecified(self: Self) -> bool { self.high == 0_u64 && self.low == 0_u64 }
+}
+
+private fn push_u64_bytes(out: Array u8, bits: u64, count: i32) -> void {
+  shift := (count - 1) * 8
+  while shift >= 0 {
+    out.push(((bits .>> (shift as u64)) .& 255_u64) as u8)
+    shift = shift - 8
+  }
+}
+
+private fn ip_from_parsed(parsed: ?Array u8) -> ?IpAddr {
+  parsed match {
+    case nil => nil,
+    case octets: Array u8 => IpAddr.from_octets(octets)
+  }
+}
+
+## Dotted decimal for IPv4; RFC 5952 text for IPv6 (lowercase, longest run
+## of zero groups as "::", IPv4-mapped as "::ffff:a.b.c.d"). O(1).
+impl Display for IpAddr {
+  fn to_string(self: Self) -> String {
+    octets := self.octets()
+    if self.is_v6 { format_v6(octets) } else { format_v4(octets, 0) }
+  }
+}
+
+## An IP address and a port (0-65535; 0 asks the OS for a free port when
+## binding). Compare with `==`.
+struct SocketAddr {
+  ip: IpAddr,
+  port: i32
+}
+
+derive Eq, Hash for SocketAddr
+
+methods SocketAddr {
+  ## The address `ip`:`port`. O(1).
+  fn new(ip: IpAddr, port: i32) -> SocketAddr { SocketAddr { ip, port } }
+
+  ## 127.0.0.1:`port`, the usual loopback address for tests and local
+  ## servers. O(1).
+  fn localhost(port: i32) -> SocketAddr { SocketAddr { ip: IpAddr.localhost(), port } }
+
+  ## Parses "a.b.c.d:port" or "[v6]:port" (numeric only: use `resolve` for
+  ## host names). O(n).
+  fn parse(text: String) -> NetError | SocketAddr {
+    bytes := __able_String_from_builtin(text)
+    count := bytes.len()
+    colon := last_index_of(bytes, 58_u8)
+    if colon < 0 { return invalid_input(`missing port in address: ${text}`) }
+    port := parse_port(bytes, colon + 1, count) match {
+      case nil => { return invalid_input(`invalid port in address: ${text}`) },
+      case value: i32 => value
+    }
+    octets := if count > 0 && bytes.read_slot(0) == 91_u8 {
+      if colon < 2 || bytes.read_slot(colon - 1) != 93_u8 { return invalid_input(`invalid address: ${text}`) }
+      parse_v6(bytes, 1, colon - 1)
+    } else {
+      parse_v4(bytes, 0, colon)
+    }
+    ip_from_parsed(octets) match {
+      case nil => invalid_input(`invalid IP address in: ${text}`),
+      case ip: IpAddr => SocketAddr { ip, port }
+    }
+  }
+}
+
+## "a.b.c.d:port" or "[v6]:port". O(1).
+impl Display for SocketAddr {
+  fn to_string(self: Self) -> String {
+    if self.ip.is_ipv4() { `${self.ip.to_string()}:${self.port}` } else { `[${self.ip.to_string()}]:${self.port}` }
+  }
+}
+
+## The addresses `host` names: an IP literal parses without a lookup;
+## otherwise the host's resolver (DNS, /etc/hosts) answers, IPv4 first.
+## Blocks the calling task. Fails with `HostNotFound` when nothing matches.
+fn lookup_host(host: String) -> NetError | Array IpAddr {
+  IpAddr.parse(host) match {
+    case ip: IpAddr => { return [ip] },
+    case _: NetError => {}
+  }
+  names := net_lookup(host)!
+  out: Array IpAddr := Array.with_capacity(names.len())
+  for name in names {
+    IpAddr.parse(name) match {
+      case ip: IpAddr => out.push(ip),
+      case _: NetError => {}
+    }
+  }
+  if out.is_empty() { return NetError { kind: HostNotFound {}, message: `no addresses for ${host}` } }
+  out
+}
+
+## The socket addresses for `host`:`port` (see `lookup_host`).
+fn resolve(host: String, port: i32) -> NetError | Array SocketAddr {
+  if port < 0 || port > 65535 { return invalid_input(`port out of range: ${port}`) }
+  ips := lookup_host(host)!
+  out: Array SocketAddr := Array.with_capacity(ips.len())
+  for ip in ips { out.push(SocketAddr { ip, port }) }
+  out
+}
+
+private fn check_port(addr: SocketAddr) -> NetError | void {
+  if addr.port < 0 || addr.port > 65535 { return invalid_input(`port out of range: ${addr.port}`) }
+  void
+}
+
+## Parses the "ip|port" text the host bridges return.
+private fn host_socket_addr(text: String) -> SocketAddr {
+  bytes := __able_String_from_builtin(text)
+  bar := last_index_of(bytes, 124_u8)
+  ip := if contains_byte(bytes, 58_u8) { parse_v6(bytes, 0, bar) } else { parse_v4(bytes, 0, bar) }
+  address := ip_from_parsed(ip) match {
+    case nil => IpAddr.unspecified(),
+    case value: IpAddr => value
+  }
+  port := parse_port(bytes, bar + 1, bytes.len()) match {
+    case nil => 0,
+    case value: i32 => value
+  }
+  SocketAddr { ip: address, port }
+}
+
+## A new array holding bytes[start, end). O(end - start).
+private fn byte_range(bytes: Array u8, start: i32, end: i32) -> Array u8 {
+  out: Array u8 := Array.with_capacity(end - start)
+  index := start
+  while index < end {
+    out.push(bytes.read_slot(index))
+    index = index + 1
+  }
+  out
+}
+
+private fn contains_byte(bytes: Array u8, target: u8) -> bool {
+  for byte in bytes {
+    if byte == target { return true }
+  }
+  false
+}
+
+private fn last_index_of(bytes: Array u8, target: u8) -> i32 {
+  index := bytes.len() - 1
+  while index >= 0 {
+    if bytes.read_slot(index) == target { return index }
+    index = index - 1
+  }
+  -1
+}
+
+private fn parse_port(bytes: Array u8, start: i32, end: i32) -> ?i32 {
+  if start >= end || end - start > 5 { return nil }
+  value := 0
+  for index in start...end {
+    digit := bytes.read_slot(index)
+    if digit < 48_u8 || digit > 57_u8 { return nil }
+    value = value * 10 + (digit - 48_u8) as i32
+  }
+  if value > 65535 { nil } else { value }
+}
+
+## Dotted quad in bytes[start, end): four decimal parts 0-255, no leading
+## zeros (as Go and RFC 6943 require).
+private fn parse_v4(bytes: Array u8, start: i32, end: i32) -> ?Array u8 {
+  octets: Array u8 := Array.with_capacity(4)
+  value := 0
+  digits := 0
+  index := start
+  while index < end {
+    byte := bytes.read_slot(index)
+    if byte == 46_u8 {
+      if digits == 0 || octets.len() == 3 { return nil }
+      octets.push(value as u8)
+      value = 0
+      digits = 0
+    } elsif byte >= 48_u8 && byte <= 57_u8 {
+      if digits == 1 && value == 0 { return nil }
+      value = value * 10 + (byte - 48_u8) as i32
+      digits = digits + 1
+      if value > 255 { return nil }
+    } else {
+      return nil
+    }
+    index = index + 1
+  }
+  if digits == 0 || octets.len() != 3 { return nil }
+  octets.push(value as u8)
+  octets
+}
+
+private fn hex_digit(byte: u8) -> i32 {
+  if byte >= 48_u8 && byte <= 57_u8 { return (byte - 48_u8) as i32 }
+  if byte >= 97_u8 && byte <= 102_u8 { return (byte - 87_u8) as i32 }
+  if byte >= 65_u8 && byte <= 70_u8 { return (byte - 55_u8) as i32 }
+  -1
+}
+
+## IPv6 text in bytes[start, end): up to eight hex groups, one "::" for a
+## run of zero groups, and an optional trailing dotted IPv4 part.
+private fn parse_v6(bytes: Array u8, start: i32, end: i32) -> ?Array u8 {
+  groups: Array i32 := Array.with_capacity(8)
+  gap := -1
+  index := start
+  if end - start >= 2 && bytes.read_slot(start) == 58_u8 {
+    if bytes.read_slot(start + 1) != 58_u8 { return nil }
+    gap = 0
+    index = start + 2
+  }
+  while index < end {
+    if groups.len() >= 8 { return nil }
+    group_start := index
+    value := 0
+    while index < end && hex_digit(bytes.read_slot(index)) >= 0 && index - group_start < 4 {
+      value = value * 16 + hex_digit(bytes.read_slot(index))
+      index = index + 1
+    }
+    if index < end && bytes.read_slot(index) == 46_u8 {
+      if groups.len() > 6 { return nil }
+      v4 := parse_v4(bytes, group_start, end)
+      tail := v4 match {
+        case nil => { return nil },
+        case octets: Array u8 => octets
+      }
+      groups.push((tail.read_slot(0) as i32) * 256 + tail.read_slot(1) as i32)
+      groups.push((tail.read_slot(2) as i32) * 256 + tail.read_slot(3) as i32)
+      index = end
+      break
+    }
+    if index == group_start { return nil }
+    groups.push(value)
+    if index == end { break }
+    if bytes.read_slot(index) != 58_u8 { return nil }
+    index = index + 1
+    if index < end && bytes.read_slot(index) == 58_u8 {
+      if gap >= 0 { return nil }
+      gap = groups.len()
+      index = index + 1
+    } elsif index == end {
+      return nil
+    }
+  }
+  count := groups.len()
+  if gap < 0 && count != 8 { return nil }
+  if gap >= 0 && count > 7 { return nil }
+  octets: Array u8 := Array.with_capacity(16)
+  fill := 8 - count
+  for position in 0...count {
+    if position == gap {
+      for _ in 0...(fill * 2) { octets.push(0_u8) }
+    }
+    group := groups.read_slot(position)
+    octets.push((group // 256) as u8)
+    octets.push((group % 256) as u8)
+  }
+  if gap == count {
+    for _ in 0...(fill * 2) { octets.push(0_u8) }
+  }
+  octets
+}
+
+private fn format_v4(octets: Array u8, start: i32) -> String {
+  `${octets.read_slot(start)}.${octets.read_slot(start + 1)}.${octets.read_slot(start + 2)}.${octets.read_slot(start + 3)}`
+}
+
+private fn hex_group(value: i32) -> String {
+  digits := "0123456789abcdef"
+  table := __able_String_from_builtin(digits)
+  out: Array u8 := Array.with_capacity(4)
+  started := false
+  shift := 12
+  while shift >= 0 {
+    nibble := (value .>> shift) .& 15
+    if started || nibble != 0 || shift == 0 {
+      out.push(table.read_slot(nibble))
+      started = true
+    }
+    shift = shift - 4
+  }
+  String.from_bytes_unchecked(out)
+}
+
+private fn format_v6(octets: Array u8) -> String {
+  groups: Array i32 := Array.with_capacity(8)
+  for index in 0...8 {
+    groups.push((octets.read_slot(index * 2) as i32) * 256 + octets.read_slot(index * 2 + 1) as i32)
+  }
+  mapped := groups.read_slot(0) == 0 && groups.read_slot(1) == 0 && groups.read_slot(2) == 0 &&
+    groups.read_slot(3) == 0 && groups.read_slot(4) == 0 && groups.read_slot(5) == 65535
+  if mapped { return `::ffff:${format_v4(octets, 12)}` }
+  best_start := -1
+  best_len := 0
+  run_start := -1
+  for index in 0...8 {
+    if groups.read_slot(index) == 0 {
+      if run_start < 0 { run_start = index }
+      run_len := index - run_start + 1
+      if run_len > best_len {
+        best_start = run_start
+        best_len = run_len
+      }
+    } else {
+      run_start = -1
+    }
+  }
+  if best_len < 2 { best_start = -1 }
+  text := ""
+  index := 0
+  after_gap := false
+  while index < 8 {
+    if index == best_start {
+      text = `${text}::`
+      index = index + best_len
+      after_gap = true
+      continue
+    }
+    if index > 0 && !after_gap { text = `${text}:` }
+    text = `${text}${hex_group(groups.read_slot(index))}`
+    after_gap = false
+    index = index + 1
+  }
+  text
+}

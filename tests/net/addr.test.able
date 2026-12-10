@@ -1,0 +1,94 @@
+package net_addr_specs
+
+import able.spec.*
+import able.net.{IpAddr, SocketAddr, NetError, InvalidInput, lookup_host, resolve}
+
+fn ip_text(text: String) -> String {
+  IpAddr.parse(text) match {
+    case error: NetError => `error: ${error.message}`,
+    case ip: IpAddr => ip.to_string()
+  }
+}
+
+fn addr_text(text: String) -> String {
+  SocketAddr.parse(text) match {
+    case error: NetError => `error: ${error.message}`,
+    case addr: SocketAddr => addr.to_string()
+  }
+}
+
+describe("able.net addresses") { suite =>
+  suite.it("parses and formats IPv4") { _ctx =>
+    expect(ip_text("192.168.0.1")).to(eq("192.168.0.1"))
+    expect(ip_text("0.0.0.0")).to(eq("0.0.0.0"))
+    expect(ip_text("255.255.255.255")).to(eq("255.255.255.255"))
+    expect(ip_text("256.1.1.1")).to(eq("error: invalid IP address: 256.1.1.1"))
+    expect(ip_text("1.2.3")).to(eq("error: invalid IP address: 1.2.3"))
+    expect(ip_text("1.2.3.4.5")).to(eq("error: invalid IP address: 1.2.3.4.5"))
+    expect(ip_text("01.2.3.4")).to(eq("error: invalid IP address: 01.2.3.4"))
+    expect(ip_text("")).to(eq("error: invalid IP address: "))
+    expect(IpAddr.v4(10_u8, 0_u8, 0_u8, 7_u8).octets() == [10_u8, 0_u8, 0_u8, 7_u8]).to(eq(true))
+  }
+
+  suite.it("parses and formats IPv6 in RFC 5952 form") { _ctx =>
+    expect(ip_text("::")).to(eq("::"))
+    expect(ip_text("::1")).to(eq("::1"))
+    expect(ip_text("2001:DB8:0:0:0:0:0:1")).to(eq("2001:db8::1"))
+    expect(ip_text("2001:db8:0:0:1:0:0:1")).to(eq("2001:db8::1:0:0:1"))
+    expect(ip_text("2001:db8:0:1:1:1:1:1")).to(eq("2001:db8:0:1:1:1:1:1"))
+    expect(ip_text("fe80::")).to(eq("fe80::"))
+    expect(ip_text("::ffff:192.0.2.1")).to(eq("::ffff:192.0.2.1"))
+    expect(ip_text("64:ff9b::192.0.2.33")).to(eq("64:ff9b::c000:221"))
+    expect(ip_text("1:2:3:4:5:6:7:8")).to(eq("1:2:3:4:5:6:7:8"))
+    expect(ip_text("1::2::3")).to(eq("error: invalid IP address: 1::2::3"))
+    expect(ip_text("1:2:3:4:5:6:7:8:9")).to(eq("error: invalid IP address: 1:2:3:4:5:6:7:8:9"))
+    expect(ip_text("12345::")).to(eq("error: invalid IP address: 12345::"))
+    expect(ip_text(":1")).to(eq("error: invalid IP address: :1"))
+    expect(IpAddr.parse("::1")!!.octets().len()).to(eq(16))
+  }
+
+  suite.it("classifies addresses and compares them") { _ctx =>
+    expect(IpAddr.localhost().is_loopback()).to(eq(true))
+    expect(IpAddr.parse("127.8.9.10")!!.is_loopback()).to(eq(true))
+    expect(IpAddr.localhost_v6().is_loopback()).to(eq(true))
+    expect(IpAddr.unspecified().is_unspecified()).to(eq(true))
+    expect(IpAddr.parse("::")!!.is_unspecified()).to(eq(true))
+    expect(IpAddr.parse("10.0.0.1")!!.is_loopback()).to(eq(false))
+    expect(IpAddr.localhost().is_ipv4()).to(eq(true))
+    expect(IpAddr.localhost_v6().is_ipv6()).to(eq(true))
+    expect(IpAddr.parse("::1")!! == IpAddr.localhost_v6()).to(eq(true))
+    expect(IpAddr.parse("127.0.0.1")!! == IpAddr.localhost()).to(eq(true))
+    expect(IpAddr.parse("0.0.0.0")!! == IpAddr.parse("::")!!).to(eq(false))
+    expect(IpAddr.from_octets([1_u8, 2_u8, 3_u8])).to(eq(nil))
+  }
+
+  suite.it("parses and formats socket addresses") { _ctx =>
+    expect(addr_text("127.0.0.1:8080")).to(eq("127.0.0.1:8080"))
+    expect(addr_text("[::1]:443")).to(eq("[::1]:443"))
+    expect(addr_text("[2001:db8::1]:0")).to(eq("[2001:db8::1]:0"))
+    expect(addr_text("127.0.0.1")).to(eq("error: missing port in address: 127.0.0.1"))
+    expect(addr_text("127.0.0.1:65536")).to(eq("error: invalid port in address: 127.0.0.1:65536"))
+    expect(addr_text("127.0.0.1:")).to(eq("error: invalid port in address: 127.0.0.1:"))
+    expect(addr_text("::1:80")).to(eq("error: invalid IP address in: ::1:80"))
+    expect(addr_text("localhost:80")).to(eq("error: invalid IP address in: localhost:80"))
+    expect(SocketAddr.localhost(9).to_string()).to(eq("127.0.0.1:9"))
+    expect(SocketAddr.parse("10.1.2.3:7")!! == SocketAddr.new(IpAddr.v4(10_u8, 1_u8, 2_u8, 3_u8), 7)).to(eq(true))
+  }
+
+  suite.it("resolves literals and localhost") { _ctx =>
+    literal := lookup_host("10.0.0.1")!!
+    expect(literal.len()).to(eq(1))
+    expect(literal.read_slot(0) == IpAddr.v4(10_u8, 0_u8, 0_u8, 1_u8)).to(eq(true))
+    found := lookup_host("localhost")!!
+    expect(found.len() > 0).to(eq(true))
+    expect(found.read_slot(0).is_loopback()).to(eq(true))
+    addrs := resolve("127.0.0.1", 80)!!
+    expect(addrs.len()).to(eq(1))
+    expect(addrs.read_slot(0).to_string()).to(eq("127.0.0.1:80"))
+    rejected := resolve("127.0.0.1", 70000) match {
+      case error: NetError => error.kind match { case _: InvalidInput => true, case _ => false },
+      case _ => false
+    }
+    expect(rejected).to(eq(true))
+  }
+}

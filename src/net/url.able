@@ -1,0 +1,347 @@
+package url
+
+## URLs (RFC 3986): `Url.parse`, `to_string`, and query parameters.
+## Percent-encoding comes from `able.encoding.url`.
+##
+## A `Url` keeps its path, query and fragment exactly as written
+## (percent-encoded), so `Url.parse(text)!!.to_string()` gives back
+## `text` up to scheme/host case. Decoded forms come from `decoded_path`,
+## `query_params` and `query_param`. Every operation is O(n) in the URL
+## length.
+
+import able.kernel.{Array, __able_String_from_builtin}
+import able.collections.array
+import able.core.interfaces.{Error}
+import able.text.string.{String}
+import able.encoding.url.{encode::percent_encode, encode_query::percent_encode_query, decode::percent_decode, decode_query::percent_decode_query}
+import able.encoding.base64.{DecodeError}
+
+## Why a URL or query string could not be parsed or decoded.
+struct UrlError {
+  message: String
+}
+
+impl Error for UrlError {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+## One `name=value` pair of a query string, decoded.
+struct QueryParam {
+  name: String,
+  value: String
+}
+
+derive Eq, Hash for QueryParam
+
+## A parsed URL or relative reference, an immutable value.
+## - `scheme`: lowercased; "" for a relative reference ("/a?b").
+## - `username`/`password`: decoded user info, when present.
+## - `host`: lowercased host name or IP literal (IPv6 without brackets); ""
+##   when there is no authority.
+## - `port`: the explicit port, if any (see `port_or_default`).
+## - `path`: as written, percent-encoded ("" or starting with "/" when there
+##   is a host).
+## - `query`/`fragment`: as written, without the "?"/"#".
+struct Url {
+  scheme: String,
+  username: ?String,
+  password: ?String,
+  host: String,
+  port: ?i32,
+  path: String,
+  query: ?String,
+  fragment: ?String
+}
+
+derive Eq for Url
+
+methods Url {
+  ## Parses an absolute URL ("https://user@example.com:8443/a%20b?q=1#top")
+  ## or a relative reference ("/path?q", "page.html"). Rejects spaces and
+  ## control characters (encode them first), a bad port and unbalanced
+  ## IPv6 brackets.
+  fn parse(text: String) -> UrlError | Url {
+    bytes := __able_String_from_builtin(text)
+    for byte in bytes {
+      if byte <= 32_u8 || byte == 127_u8 { return UrlError { message: `invalid character in URL: ${text}` } }
+    }
+    end := bytes.len()
+    fragment: ?String := nil
+    hash := index_of(bytes, 35_u8, 0, end)
+    if hash >= 0 {
+      fragment = slice_text(bytes, hash + 1, end)
+      end = hash
+    }
+    query: ?String := nil
+    question := index_of(bytes, 63_u8, 0, end)
+    if question >= 0 {
+      query = slice_text(bytes, question + 1, end)
+      end = question
+    }
+    start := 0
+    scheme := ""
+    colon := scheme_end(bytes, end)
+    if colon > 0 {
+      scheme = lowercase(slice_text(bytes, 0, colon))
+      start = colon + 1
+    }
+    username: ?String := nil
+    password: ?String := nil
+    host := ""
+    port: ?i32 := nil
+    if end - start >= 2 && bytes.read_slot(start) == 47_u8 && bytes.read_slot(start + 1) == 47_u8 {
+      authority_start := start + 2
+      authority_end := index_of(bytes, 47_u8, authority_start, end)
+      if authority_end < 0 { authority_end = end }
+      host_start := authority_start
+      at := last_index_of(bytes, 64_u8, authority_start, authority_end)
+      if at >= 0 {
+        info_colon := index_of(bytes, 58_u8, authority_start, at)
+        user_end := if info_colon >= 0 { info_colon } else { at }
+        username = decode_part(slice_text(bytes, authority_start, user_end))!
+        if info_colon >= 0 { password = decode_part(slice_text(bytes, info_colon + 1, at))! }
+        host_start = at + 1
+      }
+      port_start := -1
+      if host_start < authority_end && bytes.read_slot(host_start) == 91_u8 {
+        close := index_of(bytes, 93_u8, host_start, authority_end)
+        if close < 0 { return UrlError { message: `unclosed "[" in URL: ${text}` } }
+        host = lowercase(slice_text(bytes, host_start + 1, close))
+        if close + 1 < authority_end {
+          if bytes.read_slot(close + 1) != 58_u8 { return UrlError { message: `unexpected text after "]" in URL: ${text}` } }
+          port_start = close + 2
+        }
+      } else {
+        host_colon := last_index_of(bytes, 58_u8, host_start, authority_end)
+        host_end := if host_colon >= 0 { host_colon } else { authority_end }
+        host = lowercase(slice_text(bytes, host_start, host_end))
+        if host_colon >= 0 { port_start = host_colon + 1 }
+      }
+      if port_start >= 0 && port_start < authority_end {
+        port = parse_port(bytes, port_start, authority_end) match {
+          case nil => { return UrlError { message: `invalid port in URL: ${text}` } },
+          case value: i32 => value
+        }
+      }
+      start = authority_end
+    }
+    Url { scheme, username, password, host, port, path: slice_text(bytes, start, end), query, fragment }
+  }
+
+  ## The explicit port, else 80 for http/ws, 443 for https/wss, 21 for ftp.
+  fn port_or_default(self: Self) -> ?i32 {
+    self.port match {
+      case value: i32 => value,
+      case nil => self.scheme match {
+        case "http" => 80,
+        case "ws" => 80,
+        case "https" => 443,
+        case "wss" => 443,
+        case "ftp" => 21,
+        case _ => nil
+      }
+    }
+  }
+
+  ## The path with %XX escapes decoded.
+  fn decoded_path(self: Self) -> UrlError | String { decode_part(self.path) }
+
+  ## The path ("/" when empty) and query, as an HTTP request line names
+  ## them ("/search?q=able").
+  fn request_target(self: Self) -> String {
+    path := if self.path == "" { "/" } else { self.path }
+    self.query match {
+      case nil => path,
+      case text: String => `${path}?${text}`
+    }
+  }
+
+  ## The decoded query parameters in order; empty without a query.
+  fn query_params(self: Self) -> UrlError | Array QueryParam {
+    self.query match {
+      case nil => {
+        empty: Array QueryParam := Array.new()
+        empty
+      },
+      case text: String => parse_query(text)
+    }
+  }
+
+  ## The first value of query parameter `name`, or nil when absent or
+  ## undecodable.
+  fn query_param(self: Self, name: String) -> ?String {
+    params := self.query_params() match {
+      case _: UrlError => { return nil },
+      case list: Array QueryParam => list
+    }
+    for param in params {
+      if param.name == name { return param.value }
+    }
+    nil
+  }
+
+  ## A copy with the query replaced by `params`, form-encoded (an empty
+  ## array removes the query).
+  fn with_query_params(self: Self, params: Array QueryParam) -> Url {
+    query: ?String := if params.is_empty() { nil } else { encode_query(params) }
+    Url { ...self, query }
+  }
+}
+
+## The URL text: scheme, "//", user info, host (IPv6 in brackets), port,
+## path, "?query", "#fragment". The authority part is written when there
+## is a host or the scheme is "file".
+impl Display for Url {
+  fn to_string(self: Self) -> String {
+    out := ""
+    if self.scheme != "" { out = `${self.scheme}:` }
+    if self.host != "" || self.scheme == "file" {
+      out = `${out}//`
+      self.username match {
+        case nil => {},
+        case user: String => {
+          out = `${out}${percent_encode(user)}`
+          self.password match {
+            case nil => {},
+            case secret: String => { out = `${out}:${percent_encode(secret)}` }
+          }
+          out = `${out}@`
+        }
+      }
+      host_bytes := __able_String_from_builtin(self.host)
+      out = if index_of(host_bytes, 58_u8, 0, host_bytes.len()) >= 0 { `${out}[${self.host}]` } else { `${out}${self.host}` }
+      self.port match {
+        case nil => {},
+        case value: i32 => { out = `${out}:${value}` }
+      }
+    }
+    out = `${out}${self.path}`
+    self.query match {
+      case nil => {},
+      case text: String => { out = `${out}?${text}` }
+    }
+    self.fragment match {
+      case nil => {},
+      case text: String => { out = `${out}#${text}` }
+    }
+    out
+  }
+}
+
+## Decodes an "a=1&b=x+y" query string into pairs, in order: `+` is a
+## space, %XX escapes are decoded, a part without "=" has an empty value,
+## and empty parts are skipped. Fails on a malformed escape.
+fn parse_query(text: String) -> UrlError | Array QueryParam {
+  bytes := __able_String_from_builtin(text)
+  out: Array QueryParam := Array.new()
+  start := 0
+  count := bytes.len()
+  while start <= count {
+    stop := index_of(bytes, 38_u8, start, count)
+    if stop < 0 { stop = count }
+    if stop > start {
+      equals := index_of(bytes, 61_u8, start, stop)
+      name_end := if equals >= 0 { equals } else { stop }
+      name := decode_form(slice_text(bytes, start, name_end))!
+      value := if equals >= 0 { decode_form(slice_text(bytes, equals + 1, stop))! } else { "" }
+      out.push(QueryParam { name, value })
+    }
+    start = stop + 1
+  }
+  out
+}
+
+## Encodes pairs as a form query string ("a=1&b=x+y"), in order.
+fn encode_query(params: Array QueryParam) -> String {
+  parts: Array String := Array.with_capacity(params.len())
+  for param in params {
+    parts.push(`${percent_encode_query(param.name)}=${percent_encode_query(param.value)}`)
+  }
+  String.join(parts, "&")
+}
+
+private fn decode_part(text: String) -> UrlError | String {
+  percent_decode(text) match {
+    case error: DecodeError => UrlError { message: error.message },
+    case value: String => value
+  }
+}
+
+private fn decode_form(text: String) -> UrlError | String {
+  percent_decode_query(text) match {
+    case error: DecodeError => UrlError { message: error.message },
+    case value: String => value
+  }
+}
+
+## The index of the scheme's ":" (a letter, then letters, digits, "+",
+## "-", "."), or -1 when the text has no scheme.
+private fn scheme_end(bytes: Array u8, end: i32) -> i32 {
+  if end == 0 || !is_alpha(bytes.read_slot(0)) { return -1 }
+  index := 1
+  while index < end {
+    byte := bytes.read_slot(index)
+    if byte == 58_u8 { return index }
+    if !(is_alpha(byte) || (byte >= 48_u8 && byte <= 57_u8) || byte == 43_u8 || byte == 45_u8 || byte == 46_u8) { return -1 }
+    index = index + 1
+  }
+  -1
+}
+
+private fn is_alpha(byte: u8) -> bool { (byte >= 65_u8 && byte <= 90_u8) || (byte >= 97_u8 && byte <= 122_u8) }
+
+private fn index_of(bytes: Array u8, target: u8, start: i32, end: i32) -> i32 {
+  index := start
+  while index < end {
+    if bytes.read_slot(index) == target { return index }
+    index = index + 1
+  }
+  -1
+}
+
+private fn last_index_of(bytes: Array u8, target: u8, start: i32, end: i32) -> i32 {
+  index := end - 1
+  while index >= start {
+    if bytes.read_slot(index) == target { return index }
+    index = index - 1
+  }
+  -1
+}
+
+private fn slice_text(bytes: Array u8, start: i32, end: i32) -> String {
+  out: Array u8 := Array.with_capacity(end - start)
+  index := start
+  while index < end {
+    out.push(bytes.read_slot(index))
+    index = index + 1
+  }
+  String.from_bytes_unchecked(out)
+}
+
+private fn lowercase(text: String) -> String {
+  bytes := __able_String_from_builtin(text)
+  changed := false
+  for byte in bytes {
+    if byte >= 65_u8 && byte <= 90_u8 { changed = true }
+  }
+  if !changed { return text }
+  out: Array u8 := Array.with_capacity(bytes.len())
+  for byte in bytes {
+    out.push(if byte >= 65_u8 && byte <= 90_u8 { byte + 32_u8 } else { byte })
+  }
+  String.from_bytes_unchecked(out)
+}
+
+private fn parse_port(bytes: Array u8, start: i32, end: i32) -> ?i32 {
+  if end - start > 5 { return nil }
+  value := 0
+  index := start
+  while index < end {
+    digit := bytes.read_slot(index)
+    if digit < 48_u8 || digit > 57_u8 { return nil }
+    value = value * 10 + (digit - 48_u8) as i32
+    index = index + 1
+  }
+  if value > 65535 { nil } else { value }
+}

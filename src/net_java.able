@@ -1,0 +1,283 @@
+package net
+
+## JVM host bridge for able.net. Able tasks are virtual threads, so blocking
+## java.net calls park only the calling task. Java bodies throw; the Able
+## wrappers below turn the "Kind<TAB>message" envelope into a NetError.
+
+import able.kernel.{Array, __able_String_from_builtin}
+import able.collections.array
+import able.core.interfaces.{Error}
+import able.text.string.{String}
+
+prelude java {
+final class AbleNet {
+  private AbleNet() {}
+
+  static final class Conn {
+    final java.net.Socket socket;
+    final java.io.InputStream in;
+    final java.io.OutputStream out;
+
+    Conn(java.net.Socket socket) throws java.io.IOException {
+      this.socket = socket;
+      this.in = socket.getInputStream();
+      this.out = socket.getOutputStream();
+    }
+  }
+
+  static String encode(Throwable error) {
+    String message = error.getMessage() == null ? error.toString() : error.getMessage();
+    String lower = message.toLowerCase(java.util.Locale.ROOT);
+    String kind = "Other";
+    if (error instanceof java.net.SocketTimeoutException || error instanceof java.net.http.HttpTimeoutException) kind = "TimedOut";
+    else if (error instanceof java.net.UnknownHostException) kind = "HostNotFound";
+    else if (error instanceof java.nio.channels.ClosedChannelException) kind = "Closed";
+    else if (error instanceof java.net.BindException) kind = lower.contains("assign") ? "AddrNotAvailable" : "AddrInUse";
+    else if (error instanceof java.net.ConnectException) kind = lower.contains("timed out") ? "TimedOut" : "ConnectionRefused";
+    else if (error instanceof IllegalArgumentException) kind = "InvalidInput";
+    else if (lower.contains("closed")) kind = "Closed";
+    else if (lower.contains("reset")) kind = "ConnectionReset";
+    else if (lower.contains("broken pipe")) kind = "BrokenPipe";
+    else if (lower.contains("abort")) kind = "ConnectionAborted";
+    return kind + "\t" + message;
+  }
+
+  static java.net.InetAddress address(String ip) throws java.net.UnknownHostException {
+    // Callers pass IP literals, which InetAddress parses without a lookup.
+    return java.net.InetAddress.getByName(ip);
+  }
+
+  static String text(java.net.InetAddress address, int port) {
+    String ip = address == null ? "0.0.0.0" : address.getHostAddress();
+    int zone = ip.indexOf('%');
+    if (zone >= 0) ip = ip.substring(0, zone);
+    return ip + "|" + port;
+  }
+
+  static String[] lookup(String host) throws java.io.IOException {
+    java.net.InetAddress[] found = java.net.InetAddress.getAllByName(host);
+    java.util.List<String> v4 = new java.util.ArrayList<>();
+    java.util.List<String> v6 = new java.util.ArrayList<>();
+    for (java.net.InetAddress address : found) {
+      String ip = text(address, 0);
+      ip = ip.substring(0, ip.length() - 2);
+      if (address instanceof java.net.Inet4Address) v4.add(ip); else v6.add(ip);
+    }
+    v4.addAll(v6);
+    return v4.toArray(new String[0]);
+  }
+
+  static Object listen(String ip, int port) throws java.io.IOException {
+    java.net.ServerSocket server = new java.net.ServerSocket();
+    try {
+      server.setReuseAddress(true);
+      server.bind(new java.net.InetSocketAddress(address(ip), port), 1024);
+      return server;
+    } catch (java.io.IOException error) {
+      server.close();
+      throw error;
+    }
+  }
+
+  static Object accept(Object listener) throws java.io.IOException {
+    java.net.Socket socket = ((java.net.ServerSocket) listener).accept();
+    return new Conn(socket);
+  }
+
+  static Object connect(String ip, int port, long timeoutNanos) throws java.io.IOException {
+    java.net.Socket socket = new java.net.Socket();
+    try {
+      int millis = timeoutNanos <= 0 ? 0 : (int) Math.max(1L, Math.min(Integer.MAX_VALUE, (timeoutNanos + 999_999L) / 1_000_000L));
+      socket.connect(new java.net.InetSocketAddress(address(ip), port), millis);
+      return new Conn(socket);
+    } catch (java.io.IOException error) {
+      socket.close();
+      throw error;
+    }
+  }
+
+  static byte[] read(Object stream, int max) throws java.io.IOException {
+    if (max <= 0) return new byte[0];
+    Conn conn = (Conn) stream;
+    if (conn.socket.isClosed()) throw new java.net.SocketException("Socket closed");
+    byte[] buffer = new byte[max];
+    int count = conn.in.read(buffer, 0, max);
+    if (count <= 0) return new byte[0];
+    return count == max ? buffer : java.util.Arrays.copyOf(buffer, count);
+  }
+
+  static void write(Object stream, byte[] bytes) throws java.io.IOException {
+    Conn conn = (Conn) stream;
+    if (conn.socket.isClosed()) throw new java.net.SocketException("Socket closed");
+    conn.out.write(bytes);
+  }
+
+  static void close(Object handle) throws java.io.IOException {
+    if (handle instanceof Conn conn) conn.socket.close();
+    else if (handle instanceof java.net.ServerSocket server) server.close();
+    else if (handle instanceof java.net.DatagramSocket socket) socket.close();
+    else throw new IllegalArgumentException("not a socket");
+  }
+
+  static void shutdown(Object stream, int how) throws java.io.IOException {
+    java.net.Socket socket = ((Conn) stream).socket;
+    if (how != 1 && !socket.isInputShutdown()) socket.shutdownInput();
+    if (how != 0 && !socket.isOutputShutdown()) socket.shutdownOutput();
+  }
+
+  static void setNoDelay(Object stream, boolean enabled) throws java.io.IOException {
+    ((Conn) stream).socket.setTcpNoDelay(enabled);
+  }
+
+  static void setReadTimeout(Object handle, long nanos) throws java.io.IOException {
+    int millis = nanos <= 0 ? 0 : (int) Math.max(1L, Math.min(Integer.MAX_VALUE, (nanos + 999_999L) / 1_000_000L));
+    if (handle instanceof Conn conn) conn.socket.setSoTimeout(millis);
+    else if (handle instanceof java.net.DatagramSocket socket) socket.setSoTimeout(millis);
+    else throw new IllegalArgumentException("not a socket");
+  }
+
+  static String localAddr(Object handle) {
+    if (handle instanceof Conn conn) return text(conn.socket.getLocalAddress(), conn.socket.getLocalPort());
+    if (handle instanceof java.net.ServerSocket server) return text(server.getInetAddress(), server.getLocalPort());
+    if (handle instanceof java.net.DatagramSocket socket) return text(socket.getLocalAddress(), socket.getLocalPort());
+    return "0.0.0.0|0";
+  }
+
+  static String peerAddr(Object handle) {
+    if (handle instanceof Conn conn) return text(conn.socket.getInetAddress(), conn.socket.getPort());
+    return "0.0.0.0|0";
+  }
+
+  static Object udpBind(String ip, int port) throws java.io.IOException {
+    return new java.net.DatagramSocket(new java.net.InetSocketAddress(address(ip), port));
+  }
+
+  static int udpSendTo(Object socket, byte[] bytes, String ip, int port) throws java.io.IOException {
+    java.net.DatagramPacket packet = new java.net.DatagramPacket(bytes, bytes.length, new java.net.InetSocketAddress(address(ip), port));
+    ((java.net.DatagramSocket) socket).send(packet);
+    return bytes.length;
+  }
+
+  static byte[] udpRecvFrom(Object socket, int max) throws java.io.IOException {
+    byte[] buffer = new byte[Math.max(0, max)];
+    java.net.DatagramPacket packet = new java.net.DatagramPacket(buffer, buffer.length);
+    ((java.net.DatagramSocket) socket).receive(packet);
+    byte[] ip = packet.getAddress().getAddress();
+    int port = packet.getPort();
+    int count = packet.getLength();
+    byte[] out = new byte[1 + ip.length + 2 + count];
+    out[0] = (byte) ip.length;
+    System.arraycopy(ip, 0, out, 1, ip.length);
+    out[1 + ip.length] = (byte) (port >> 8);
+    out[2 + ip.length] = (byte) port;
+    System.arraycopy(buffer, 0, out, 3 + ip.length, count);
+    return out;
+  }
+}
+}
+
+extern java fn net_java_lookup(host: String) -> !Array String {
+  try { return AbleNet.lookup(host); } catch (Exception error) { throw host_error(AbleNet.encode(error)); }
+}
+extern java fn net_java_tcp_listen(ip: String, port: i32) -> !IoHandle {
+  try { return AbleNet.listen(ip, port); } catch (Exception error) { throw host_error(AbleNet.encode(error)); }
+}
+extern java fn net_java_tcp_accept(listener: IoHandle) -> !IoHandle {
+  try { return AbleNet.accept(listener); } catch (Exception error) { throw host_error(AbleNet.encode(error)); }
+}
+extern java fn net_java_tcp_connect(ip: String, port: i32, timeout_nanos: i64) -> !IoHandle {
+  try { return AbleNet.connect(ip, port, timeout_nanos); } catch (Exception error) { throw host_error(AbleNet.encode(error)); }
+}
+extern java fn net_java_tcp_read(stream: IoHandle, max_bytes: i32) -> !Array u8 {
+  try { return AbleNet.read(stream, max_bytes); } catch (Exception error) { throw host_error(AbleNet.encode(error)); }
+}
+extern java fn net_java_tcp_write(stream: IoHandle, bytes: Array u8) -> !void {
+  try { AbleNet.write(stream, bytes); } catch (Exception error) { throw host_error(AbleNet.encode(error)); }
+}
+extern java fn net_java_close(handle: IoHandle) -> !void {
+  try { AbleNet.close(handle); } catch (Exception error) { throw host_error(AbleNet.encode(error)); }
+}
+extern java fn net_java_tcp_shutdown(stream: IoHandle, how: i32) -> !void {
+  try { AbleNet.shutdown(stream, how); } catch (Exception error) { throw host_error(AbleNet.encode(error)); }
+}
+extern java fn net_java_tcp_set_nodelay(stream: IoHandle, enabled: bool) -> !void {
+  try { AbleNet.setNoDelay(stream, enabled); } catch (Exception error) { throw host_error(AbleNet.encode(error)); }
+}
+extern java fn net_java_set_read_timeout(handle: IoHandle, nanos: i64) -> !void {
+  try { AbleNet.setReadTimeout(handle, nanos); } catch (Exception error) { throw host_error(AbleNet.encode(error)); }
+}
+extern java fn net_local_addr(handle: IoHandle) -> String { return AbleNet.localAddr(handle); }
+extern java fn net_peer_addr(handle: IoHandle) -> String { return AbleNet.peerAddr(handle); }
+extern java fn net_java_udp_bind(ip: String, port: i32) -> !IoHandle {
+  try { return AbleNet.udpBind(ip, port); } catch (Exception error) { throw host_error(AbleNet.encode(error)); }
+}
+extern java fn net_java_udp_send_to(socket: IoHandle, bytes: Array u8, ip: String, port: i32) -> !i32 {
+  try { return AbleNet.udpSendTo(socket, bytes, ip, port); } catch (Exception error) { throw host_error(AbleNet.encode(error)); }
+}
+extern java fn net_java_udp_recv_from(socket: IoHandle, max_bytes: i32) -> !Array u8 {
+  try { return AbleNet.udpRecvFrom(socket, max_bytes); } catch (Exception error) { throw host_error(AbleNet.encode(error)); }
+}
+
+## The NetError a Java bridge failure encodes as "Kind<TAB>message".
+private fn net_java_error(error: Error) -> NetError {
+  text := error.message()
+  bytes := __able_String_from_builtin(text)
+  index := 0
+  while index < bytes.len() {
+    if bytes.read_slot(index) == 9_u8 {
+      kind := String.from_bytes_unchecked(byte_range(bytes, 0, index))
+      message := String.from_bytes_unchecked(byte_range(bytes, index + 1, bytes.len()))
+      return NetError { kind: net_error_kind(kind), message }
+    }
+    index = index + 1
+  }
+  NetError { kind: Other {}, message: text }
+}
+
+private fn net_java_void(outcome: !void) -> NetError | void {
+  outcome match {
+    case error: Error => net_java_error(error),
+    case _ => void
+  }
+}
+
+private fn net_java_handle(outcome: !IoHandle) -> NetError | IoHandle {
+  outcome match {
+    case error: Error => net_java_error(error),
+    case handle: IoHandle => handle
+  }
+}
+
+private fn net_java_bytes(outcome: !Array u8) -> NetError | Array u8 {
+  outcome match {
+    case error: Error => net_java_error(error),
+    case bytes: Array u8 => bytes
+  }
+}
+
+private fn net_lookup(host: String) -> NetError | Array String {
+  net_java_lookup(host) match {
+    case error: Error => net_java_error(error),
+    case names: Array String => names
+  }
+}
+
+private fn net_tcp_listen(ip: String, port: i32) -> NetError | IoHandle { net_java_handle(net_java_tcp_listen(ip, port)) }
+private fn net_tcp_accept(listener: IoHandle) -> NetError | IoHandle { net_java_handle(net_java_tcp_accept(listener)) }
+private fn net_tcp_connect(ip: String, port: i32, timeout_nanos: i64) -> NetError | IoHandle {
+  net_java_handle(net_java_tcp_connect(ip, port, timeout_nanos))
+}
+private fn net_tcp_read(stream: IoHandle, max_bytes: i32) -> NetError | Array u8 { net_java_bytes(net_java_tcp_read(stream, max_bytes)) }
+private fn net_tcp_write(stream: IoHandle, bytes: Array u8) -> NetError | void { net_java_void(net_java_tcp_write(stream, bytes)) }
+private fn net_close(handle: IoHandle) -> NetError | void { net_java_void(net_java_close(handle)) }
+private fn net_tcp_shutdown(stream: IoHandle, how: i32) -> NetError | void { net_java_void(net_java_tcp_shutdown(stream, how)) }
+private fn net_tcp_set_nodelay(stream: IoHandle, enabled: bool) -> NetError | void { net_java_void(net_java_tcp_set_nodelay(stream, enabled)) }
+private fn net_set_read_timeout(handle: IoHandle, nanos: i64) -> NetError | void { net_java_void(net_java_set_read_timeout(handle, nanos)) }
+private fn net_udp_bind(ip: String, port: i32) -> NetError | IoHandle { net_java_handle(net_java_udp_bind(ip, port)) }
+private fn net_udp_send_to(socket: IoHandle, bytes: Array u8, ip: String, port: i32) -> NetError | i32 {
+  net_java_udp_send_to(socket, bytes, ip, port) match {
+    case error: Error => net_java_error(error),
+    case count: i32 => count
+  }
+}
+private fn net_udp_recv_from(socket: IoHandle, max_bytes: i32) -> NetError | Array u8 { net_java_bytes(net_java_udp_recv_from(socket, max_bytes)) }

@@ -1,0 +1,402 @@
+package http
+
+## A small HTTP/1.1 server over `able.net.TcpListener`.
+##
+## Each connection runs in its own task; requests on a connection are
+## handled one at a time, in order (pipelined requests are read and
+## answered in sequence). Keep-alive is the HTTP/1.1 default; "Connection:
+## close" (or HTTP/1.0 without "Connection: keep-alive") closes after the
+## response. Limits, all reported to the client before closing:
+## - request line and headers at most `max_head_bytes` (431 otherwise);
+## - bodies via Content-Length or chunked transfer coding, at most
+##   `max_body_bytes` (413 otherwise; trailers are ignored);
+## - a connection idle longer than `idle_timeout` is closed;
+## - "Expect: 100-continue" is answered with 100 Continue.
+## Not supported: TLS, HTTP/2, upgrades (101), streaming bodies (requests
+## and responses are fully buffered) and automatic Date headers.
+## Responses always carry Content-Length (none for 1xx/204/304); a handler's
+## own Content-Length, Transfer-Encoding and Connection fields are replaced.
+## A handler that raises produces 500 and the connection stays usable.
+
+import able.kernel.{Array, __able_String_from_builtin}
+import able.collections.array
+import able.text.string.{String}
+import able.time.{Duration}
+import able.net.{TcpListener, TcpStream, SocketAddr, NetError, Closed}
+
+## Limits for `Server`. `ServerOptions.default()` allows 64 KiB of head,
+## 16 MiB of body and 60 s of idleness.
+struct ServerOptions {
+  max_head_bytes: i32,
+  max_body_bytes: i32,
+  idle_timeout: ?Duration
+}
+
+impl Default for ServerOptions {
+  fn default() -> ServerOptions {
+    ServerOptions { max_head_bytes: 65536, max_body_bytes: 16777216, idle_timeout: Duration.from_secs(60) }
+  }
+}
+
+## A listening HTTP server: `bind`, then `serve` (blocks the calling task
+## until `close`). Pass a `Router`'s `handle` or any function as handler.
+struct Server {
+  listener: TcpListener,
+  handler: Request -> Response,
+  options: ServerOptions
+}
+
+methods Server {
+  ## Listens on `addr` with the default options.
+  fn bind(addr: SocketAddr, handler: Request -> Response) -> NetError | Server {
+    Server.bind_with(addr, handler, ServerOptions.default())
+  }
+
+  ## Listens on `addr` with `options`.
+  fn bind_with(addr: SocketAddr, handler: Request -> Response, options: ServerOptions) -> NetError | Server {
+    listener := TcpListener.bind(addr)!
+    Server { listener, handler, options }
+  }
+
+  ## The bound address (with the actual port when bound to port 0).
+  fn local_addr(self: Self) -> SocketAddr { self.listener.local_addr() }
+
+  ## Accepts connections until `close`, handling each in its own task.
+  ## Returns void after `close`, or the error that stopped accepting.
+  fn serve(self: Self) -> NetError | void {
+    handler := self.handler
+    options := self.options
+    loop {
+      self.listener.accept() match {
+        case stream: TcpStream => {
+          spawn { serve_connection(stream, handler, options) }
+        },
+        case error: NetError => {
+          error.kind match {
+            case _: Closed => { return void },
+            case _ => { return error }
+          }
+        }
+      }
+    }
+    void
+  }
+
+  ## Stops accepting; `serve` then returns. Open connections finish their
+  ## current request and close when idle.
+  fn close(self: Self) -> NetError | void { self.listener.close() }
+}
+
+## Bytes read from a connection and not yet consumed: buffer[start, len).
+private struct ConnReader {
+  stream: TcpStream,
+  buffer: Array u8,
+  start: i32
+}
+
+methods ConnReader {
+  ## Reads more bytes; false at end of stream or on an error.
+  fn fill(self: Self) -> bool {
+    chunk := self.stream.read(16384) match {
+      case _: NetError => { return false },
+      case bytes: Array u8 => bytes
+    }
+    if chunk.is_empty() { return false }
+    if self.start >= self.buffer.len() {
+      self.buffer = chunk
+      self.start = 0
+    } else {
+      if self.start > 0 {
+        rest: Array u8 := Array.with_capacity(self.buffer.len() - self.start + chunk.len())
+        copy_into(rest, self.buffer, self.start, self.buffer.len())
+        self.buffer = rest
+        self.start = 0
+      }
+      copy_into(self.buffer, chunk, 0, chunk.len())
+    }
+    true
+  }
+
+  fn available(self: Self) -> i32 { self.buffer.len() - self.start }
+
+  ## The next `count` bytes, reading as needed; nil at end of stream.
+  fn take(self: Self, count: i32) -> ?Array u8 {
+    while self.available() < count {
+      if !self.fill() { return nil }
+    }
+    out: Array u8 := Array.with_capacity(count)
+    copy_into(out, self.buffer, self.start, self.start + count)
+    self.start = self.start + count
+    out
+  }
+
+  ## The next line without its CRLF (or LF); nil at end of stream or when
+  ## longer than `limit`.
+  fn line(self: Self, limit: i32) -> ?String {
+    scanned := self.start
+    loop {
+      while scanned < self.buffer.len() {
+        if self.buffer.read_slot(scanned) == 10_u8 {
+          end := if scanned > self.start && self.buffer.read_slot(scanned - 1) == 13_u8 { scanned - 1 } else { scanned }
+          text := bytes_text(self.buffer, self.start, end)
+          self.start = scanned + 1
+          return text
+        }
+        scanned = scanned + 1
+      }
+      if scanned - self.start > limit { return nil }
+      offset := scanned - self.start
+      if !self.fill() { return nil }
+      scanned = self.start + offset
+    }
+    nil
+  }
+}
+
+private fn copy_into(target: Array u8, source: Array u8, start: i32, end: i32) -> void {
+  index := start
+  while index < end {
+    target.push(source.read_slot(index))
+    index = index + 1
+  }
+}
+
+## A request read from a connection, and whether the connection stays
+## open after the response.
+private struct Incoming { request: Request, keep_alive: bool }
+
+## Why reading a request stopped.
+private struct ReadEnd {}
+private struct ReadReject { status: i32, message: String }
+
+## Serves requests on `stream` until the client closes, asks to close, or
+## breaks the protocol, then closes the stream.
+private fn serve_connection(stream: TcpStream, handler: Request -> Response, options: ServerOptions) -> void {
+  stream.set_nodelay(true) or {}
+  stream.set_read_timeout(options.idle_timeout) or {}
+  peer := stream.peer_addr()
+  reader := ConnReader { stream, buffer: Array.new(), start: 0 }
+  loop {
+    outcome := read_request(reader, options)
+    incoming := outcome match {
+      case value: Incoming => value,
+      case _: ReadEnd => { break },
+      case reject: ReadReject => {
+        response := Response.text(reject.status, reject.message)
+        write_response(stream, response, "GET", false) or {}
+        break
+      }
+    }
+    request := incoming.request
+    request.remote_addr = peer
+    keep_alive := incoming.keep_alive
+    response := handler(request) rescue {
+      case _ => Response.text(500, "internal server error")
+    }
+    write_response(stream, response, request.method, keep_alive) match {
+      case _: NetError => { break },
+      case _ => {}
+    }
+    if !keep_alive { break }
+  }
+  stream.close() or {}
+}
+
+private fn header_lower(headers: Headers, name: String) -> String {
+  headers.get(name) match {
+    case nil => "",
+    case value: String => ascii_lowercase(value)
+  }
+}
+
+## The next request, end of stream, or a rejection to send.
+private fn read_request(reader: ConnReader, options: ServerOptions) -> Incoming | ReadEnd | ReadReject {
+  line := reader.line(options.max_head_bytes) match {
+    case nil => { return ReadEnd {} },
+    case text: String => text
+  }
+  while line == "" {
+    line = reader.line(options.max_head_bytes) match {
+      case nil => { return ReadEnd {} },
+      case text: String => text
+    }
+  }
+  parts := split_request_line(line) match {
+    case nil => { return ReadReject { status: 400, message: "malformed request line" } },
+    case value: Array String => value
+  }
+  version := parts.read_slot(2)
+  if version != "HTTP/1.1" && version != "HTTP/1.0" {
+    return ReadReject { status: 505, message: "unsupported HTTP version" }
+  }
+  request := Request.new(parts.read_slot(0), parts.read_slot(1))
+  head_bytes := __able_String_from_builtin(line).len()
+  loop {
+    field := reader.line(options.max_head_bytes) match {
+      case nil => { return ReadReject { status: 431, message: "request head too large or truncated" } },
+      case text: String => text
+    }
+    if field == "" { break }
+    head_bytes = head_bytes + __able_String_from_builtin(field).len() + 2
+    if head_bytes > options.max_head_bytes { return ReadReject { status: 431, message: "request head too large" } }
+    if !add_field(request.headers, field) { return ReadReject { status: 400, message: "malformed header field" } }
+  }
+  connection := header_lower(request.headers, "Connection")
+  keep_alive := if version == "HTTP/1.0" { connection == "keep-alive" } else { connection != "close" }
+  if header_lower(request.headers, "Expect") == "100-continue" {
+    reader.stream.write_string("HTTP/1.1 100 Continue\r\n\r\n") or {}
+  }
+  encoding := header_lower(request.headers, "Transfer-Encoding")
+  if encoding != "" {
+    if encoding != "chunked" { return ReadReject { status: 501, message: "unsupported transfer coding" } }
+    request.body = read_chunked(reader, options) match {
+      case reject: ReadReject => { return reject },
+      case body: Array u8 => body
+    }
+    return Incoming { request, keep_alive }
+  }
+  request.headers.get("Content-Length") match {
+    case nil => {},
+    case text: String => {
+      length := parse_decimal(text) match {
+        case nil => { return ReadReject { status: 400, message: "invalid Content-Length" } },
+        case value: i32 => value
+      }
+      if length > options.max_body_bytes { return ReadReject { status: 413, message: "request body too large" } }
+      request.body = reader.take(length) match {
+        case nil => { return ReadEnd {} },
+        case body: Array u8 => body
+      }
+    }
+  }
+  Incoming { request, keep_alive }
+}
+
+private fn read_chunked(reader: ConnReader, options: ServerOptions) -> Array u8 | ReadReject {
+  body: Array u8 := Array.new()
+  loop {
+    size_line := reader.line(1024) match {
+      case nil => { return ReadReject { status: 400, message: "truncated chunk" } },
+      case text: String => text
+    }
+    size := parse_chunk_size(size_line) match {
+      case nil => { return ReadReject { status: 400, message: "invalid chunk size" } },
+      case value: i32 => value
+    }
+    if size == 0 { break }
+    if body.len() + size > options.max_body_bytes { return ReadReject { status: 413, message: "request body too large" } }
+    chunk := reader.take(size) match {
+      case nil => { return ReadReject { status: 400, message: "truncated chunk" } },
+      case bytes: Array u8 => bytes
+    }
+    copy_into(body, chunk, 0, chunk.len())
+    reader.line(2) match {
+      case nil => { return ReadReject { status: 400, message: "missing chunk terminator" } },
+      case text: String => if text != "" { return ReadReject { status: 400, message: "missing chunk terminator" } }
+    }
+  }
+  loop {
+    trailer := reader.line(options.max_head_bytes) match {
+      case nil => { return ReadReject { status: 400, message: "truncated trailer" } },
+      case text: String => text
+    }
+    if trailer == "" { break }
+  }
+  body
+}
+
+## METHOD SP target SP version, each part non-empty.
+private fn split_request_line(line: String) -> ?Array String {
+  bytes := __able_String_from_builtin(line)
+  first := index_of_byte(bytes, 32_u8, 0)
+  if first <= 0 { return nil }
+  second := index_of_byte(bytes, 32_u8, first + 1)
+  if second <= first + 1 || second + 1 >= bytes.len() { return nil }
+  if index_of_byte(bytes, 32_u8, second + 1) >= 0 { return nil }
+  [bytes_text(bytes, 0, first), bytes_text(bytes, first + 1, second), bytes_text(bytes, second + 1, bytes.len())]
+}
+
+## Adds "Name: value" (value trimmed of spaces and tabs); false when the
+## line is not a field.
+private fn add_field(headers: Headers, line: String) -> bool {
+  bytes := __able_String_from_builtin(line)
+  colon := index_of_byte(bytes, 58_u8, 0)
+  if colon <= 0 { return false }
+  index := 0
+  while index < colon {
+    byte := bytes.read_slot(index)
+    if byte <= 32_u8 || byte >= 127_u8 { return false }
+    index = index + 1
+  }
+  start := colon + 1
+  end := bytes.len()
+  while start < end && is_space(bytes.read_slot(start)) { start = start + 1 }
+  while end > start && is_space(bytes.read_slot(end - 1)) { end = end - 1 }
+  headers.add(bytes_text(bytes, 0, colon), bytes_text(bytes, start, end))
+  true
+}
+
+private fn is_space(byte: u8) -> bool { byte == 32_u8 || byte == 9_u8 }
+
+private fn index_of_byte(bytes: Array u8, target: u8, start: i32) -> i32 {
+  index := start
+  while index < bytes.len() {
+    if bytes.read_slot(index) == target { return index }
+    index = index + 1
+  }
+  -1
+}
+
+private fn parse_decimal(text: String) -> ?i32 {
+  bytes := __able_String_from_builtin(text)
+  if bytes.is_empty() || bytes.len() > 9 { return nil }
+  value := 0
+  for byte in bytes {
+    if byte < 48_u8 || byte > 57_u8 { return nil }
+    value = value * 10 + (byte - 48_u8) as i32
+  }
+  value
+}
+
+## The hex size before any ";extension".
+private fn parse_chunk_size(text: String) -> ?i32 {
+  bytes := __able_String_from_builtin(text)
+  value := 0
+  digits := 0
+  for byte in bytes {
+    if byte == 59_u8 || is_space(byte) { break }
+    digit := if byte >= 48_u8 && byte <= 57_u8 { (byte - 48_u8) as i32 } elsif byte >= 97_u8 && byte <= 102_u8 { (byte - 87_u8) as i32 } elsif byte >= 65_u8 && byte <= 70_u8 { (byte - 55_u8) as i32 } else { -1 }
+    if digit < 0 || digits >= 7 { return nil }
+    value = value * 16 + digit
+    digits = digits + 1
+  }
+  if digits == 0 { nil } else { value }
+}
+
+## Writes `response` for a request with `method`.
+private fn write_response(stream: TcpStream, response: Response, method: String, keep_alive: bool) -> NetError | void {
+  status := response.status
+  bodiless := (status >= 100 && status < 200) || status == 204 || status == 304
+  head := `HTTP/1.1 ${status} ${reason_phrase(status)}\r\n`
+  index := 0
+  while index < response.headers.keys.len() {
+    key := response.headers.keys.read_slot(index)
+    if key != "content-length" && key != "transfer-encoding" && key != "connection" {
+      field := response.headers.entries.read_slot(index)
+      head = `${head}${field.name}: ${field.value}\r\n`
+    }
+    index = index + 1
+  }
+  if !bodiless { head = `${head}Content-Length: ${response.body.len()}\r\n` }
+  if !keep_alive { head = `${head}Connection: close\r\n` }
+  head = `${head}\r\n`
+  bytes := __able_String_from_builtin(head)
+  send_body := !bodiless && method != "HEAD" && !response.body.is_empty()
+  if send_body && response.body.len() <= 65536 {
+    copy_into(bytes, response.body, 0, response.body.len())
+    return stream.write(bytes)
+  }
+  stream.write(bytes)!
+  if send_body { stream.write(response.body)! }
+  void
+}

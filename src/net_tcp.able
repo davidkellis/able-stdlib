@@ -1,0 +1,136 @@
+package net
+
+import able.kernel.{Array, __able_String_from_builtin}
+import able.collections.array
+import able.text.string.{String}
+import able.time.{Duration}
+
+## A TCP socket listening for connections. Mutable resource: close it with
+## `close()` (closing from another task stops a blocked `accept`, which then
+## fails with `Closed`).
+struct TcpListener {
+  handle: IoHandle
+}
+
+methods TcpListener {
+  ## Listens on `addr`; port 0 picks a free port (see `local_addr`). The
+  ## backlog is the host default.
+  fn bind(addr: SocketAddr) -> NetError | TcpListener {
+    check_port(addr)!
+    handle := net_tcp_listen(addr.ip.to_string(), addr.port)!
+    TcpListener { handle }
+  }
+
+  ## Waits for the next connection. Blocks the calling task.
+  fn accept(self: Self) -> NetError | TcpStream {
+    handle := net_tcp_accept(self.handle)!
+    TcpStream { handle }
+  }
+
+  ## The address the listener is bound to, with the actual port.
+  fn local_addr(self: Self) -> SocketAddr { host_socket_addr(net_local_addr(self.handle)) }
+
+  ## Stops listening. Connections already accepted stay open.
+  fn close(self: Self) -> NetError | void { net_close(self.handle) }
+}
+
+## Which halves of a connection `TcpStream.shutdown` closes.
+struct ShutdownRead {}
+struct ShutdownWrite {}
+struct ShutdownBoth {}
+union Shutdown = ShutdownRead | ShutdownWrite | ShutdownBoth
+
+## A connected TCP socket. Mutable resource: close it with `close()`. One
+## task may read while another writes; concurrent reads (or writes) from two
+## tasks interleave unpredictably.
+struct TcpStream {
+  handle: IoHandle
+}
+
+methods TcpStream {
+  ## Connects to `addr`, waiting as long as the OS allows. Blocks the
+  ## calling task.
+  fn connect(addr: SocketAddr) -> NetError | TcpStream {
+    check_port(addr)!
+    handle := net_tcp_connect(addr.ip.to_string(), addr.port, 0_i64)!
+    TcpStream { handle }
+  }
+
+  ## Connects to `addr`, failing with `TimedOut` after `timeout`.
+  fn connect_timeout(addr: SocketAddr, timeout: Duration) -> NetError | TcpStream {
+    check_port(addr)!
+    if timeout.nanos <= 0 { return invalid_input("connect timeout must be positive") }
+    handle := net_tcp_connect(addr.ip.to_string(), addr.port, timeout.nanos)!
+    TcpStream { handle }
+  }
+
+  ## Up to `max_bytes` bytes, waiting until at least one arrives. An empty
+  ## array means the peer closed its side (end of stream). Fails with
+  ## `TimedOut` when a read timeout is set and expires. O(max_bytes) space.
+  fn read(self: Self, max_bytes: i32) -> NetError | Array u8 { net_tcp_read(self.handle, max_bytes) }
+
+  ## Everything until the peer closes its side. O(n).
+  fn read_to_end(self: Self) -> NetError | Array u8 {
+    out: Array u8 := Array.new()
+    loop {
+      chunk := self.read(16384)!
+      if chunk.is_empty() { break }
+      out.push_all(chunk)
+    }
+    out
+  }
+
+  ## Everything until the peer closes its side, as UTF-8 text. Fails with
+  ## `InvalidInput` for bytes that are not UTF-8. O(n).
+  fn read_to_string(self: Self) -> NetError | String {
+    bytes := self.read_to_end()!
+    String.from_bytes(bytes) match {
+      case text: String => text,
+      case _ => invalid_input("received bytes are not valid UTF-8")
+    }
+  }
+
+  ## Writes all of `bytes`, waiting while the send buffer is full.
+  fn write(self: Self, bytes: Array u8) -> NetError | void { net_tcp_write(self.handle, bytes) }
+
+  ## Writes `text` as UTF-8.
+  fn write_string(self: Self, text: String) -> NetError | void {
+    net_tcp_write(self.handle, __able_String_from_builtin(text))
+  }
+
+  ## Closes the read half, the write half (the peer then reads end of
+  ## stream), or both.
+  fn shutdown(self: Self, how: Shutdown) -> NetError | void {
+    code := how match {
+      case _: ShutdownRead => 0,
+      case _: ShutdownWrite => 1,
+      case _: ShutdownBoth => 2
+    }
+    net_tcp_shutdown(self.handle, code)
+  }
+
+  ## Turns Nagle's algorithm off (`true`: small writes go out at once) or on.
+  fn set_nodelay(self: Self, enabled: bool) -> NetError | void { net_tcp_set_nodelay(self.handle, enabled) }
+
+  ## Makes each `read` fail with `TimedOut` after waiting `timeout`; `nil`
+  ## waits forever (the default).
+  fn set_read_timeout(self: Self, timeout: ?Duration) -> NetError | void {
+    nanos := timeout match {
+      case nil => 0_i64,
+      case value: Duration => {
+        if value.nanos <= 0 { return invalid_input("read timeout must be positive") }
+        value.nanos
+      }
+    }
+    net_set_read_timeout(self.handle, nanos)
+  }
+
+  ## This end's address.
+  fn local_addr(self: Self) -> SocketAddr { host_socket_addr(net_local_addr(self.handle)) }
+
+  ## The remote end's address.
+  fn peer_addr(self: Self) -> SocketAddr { host_socket_addr(net_peer_addr(self.handle)) }
+
+  ## Closes the connection. A task blocked reading it fails with `Closed`.
+  fn close(self: Self) -> NetError | void { net_close(self.handle) }
+}

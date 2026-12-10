@@ -1,0 +1,82 @@
+package net_udp_specs
+
+import able.spec.*
+import able.kernel.{Array}
+import able.collections.array
+import able.time.{Duration}
+import able.net.{UdpSocket, SocketAddr, NetError, TimedOut, Closed, Datagram}
+
+describe("able.net UDP") { suite =>
+  suite.it("sends and receives datagrams with their sender") { _ctx =>
+    a := UdpSocket.bind(SocketAddr.localhost(0))!!
+    b := UdpSocket.bind(SocketAddr.localhost(0))!!
+    expect(a.local_addr().port > 0).to(eq(true))
+    expect(a.send_to([1_u8, 2_u8, 3_u8], b.local_addr())!!).to(eq(3))
+    got := b.recv_from(64)!!
+    expect(got.data == [1_u8, 2_u8, 3_u8]).to(eq(true))
+    expect(got.from == a.local_addr()).to(eq(true))
+    b.send_to([], got.from)!!
+    empty := a.recv_from(64)!!
+    expect(empty.data.len()).to(eq(0))
+    expect(empty.from == b.local_addr()).to(eq(true))
+    a.close()!!
+    b.close()!!
+  }
+
+  suite.it("truncates datagrams longer than the buffer") { _ctx =>
+    a := UdpSocket.bind(SocketAddr.localhost(0))!!
+    b := UdpSocket.bind(SocketAddr.localhost(0))!!
+    payload: Array u8 := Array.new()
+    for index in 0...100 { payload.push(index as u8) }
+    a.send_to(payload, b.local_addr())!!
+    got := b.recv_from(10)!!
+    expect(got.data.len()).to(eq(10))
+    expect(got.data.read_slot(9)).to(eq(9_u8))
+    a.close()!!
+    b.close()!!
+  }
+
+  suite.it("echoes through a server task") { _ctx =>
+    server := UdpSocket.bind(SocketAddr.localhost(0))!!
+    echo := spawn {
+      count := 0
+      while count < 3 {
+        packet := server.recv_from(1024)!!
+        server.send_to(packet.data, packet.from)!!
+        count = count + 1
+      }
+      count
+    }
+    client := UdpSocket.bind(SocketAddr.localhost(0))!!
+    client.set_read_timeout(Duration.from_secs(5))!!
+    total := 0
+    for size in [1, 100, 1000] {
+      data: Array u8 := Array.new()
+      for index in 0...size { data.push((index % 7) as u8) }
+      client.send_to(data, server.local_addr())!!
+      reply := client.recv_from(2048)!!
+      expect(reply.data == data).to(eq(true))
+      total = total + reply.data.len()
+    }
+    expect(total).to(eq(1101))
+    expect(echo.value()!!).to(eq(3))
+    client.close()!!
+    server.close()!!
+  }
+
+  suite.it("times out and reports closed sockets") { _ctx =>
+    socket := UdpSocket.bind(SocketAddr.localhost(0))!!
+    socket.set_read_timeout(Duration.from_millis(30))!!
+    timed_out := socket.recv_from(16) match {
+      case error: NetError => error.kind match { case _: TimedOut => true, case _ => false },
+      case _: Datagram => false
+    }
+    expect(timed_out).to(eq(true))
+    socket.close()!!
+    closed := socket.recv_from(16) match {
+      case _: NetError => true,
+      case _: Datagram => false
+    }
+    expect(closed).to(eq(true))
+  }
+}
