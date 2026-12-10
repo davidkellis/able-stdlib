@@ -187,26 +187,19 @@ fn append_regex_replacement_tokens(
   nil
 }
 
-fn regex_replacement_next_boundary(haystack: String, offset: i32) -> i32 {
-  values := regex_codepoints(haystack)
-  idx := regex_input_start_index(values, offset)
-  if idx >= values.len() { return regex_codepoints_end(values) }
-  values.read_slot(idx).end
-}
-
 fn regex_replace_literal(regex: Regex, haystack: String, replacement: String) -> Result String {
   capture_infos := regex.program.capture_infos
   parse_regex_replacement_tokens(replacement, capture_infos) match {
     case err: RegexCompileFailure => err,
     case tokens: Array RegexReplacementToken => {
-      haystack_bytes := __able_String_from_builtin(haystack)
       nfa := regex.program.nfa
       index := regex.program.transition_index
-      capture_count := regex.program.capture_count
+      search := regex_search_new(nfa, regex.program.capture_count, haystack)
+      haystack_bytes := search.bytes
       builder := StringBuilder.with_capacity(haystack_bytes.len())
       offset := 0
       loop {
-        find_token_match(nfa, index, haystack, offset, capture_count) match {
+        regex_search_find(search, nfa, index, offset) match {
           case nil => {
             builder.push_bytes(slice_bytes(haystack_bytes, offset, haystack_bytes.len()))
             break
@@ -222,7 +215,7 @@ fn regex_replace_literal(regex: Regex, haystack: String, replacement: String) ->
             }
             if match_start == match_end {
               if match_end >= haystack_bytes.len() { break }
-              next := regex_replacement_next_boundary(haystack, match_end)
+              next := regex_search_next_boundary(search, match_end)
               builder.push_bytes(slice_bytes(haystack_bytes, match_end, next))
               offset = next
             } else {
@@ -242,14 +235,14 @@ fn regex_replace_function(
   callback: Match -> String
 ) -> Result String {
   capture_infos := regex.program.capture_infos
-  haystack_bytes := __able_String_from_builtin(haystack)
   nfa := regex.program.nfa
   index := regex.program.transition_index
-  capture_count := regex.program.capture_count
+  search := regex_search_new(nfa, regex.program.capture_count, haystack)
+  haystack_bytes := search.bytes
   builder := StringBuilder.with_capacity(haystack_bytes.len())
   offset := 0
   loop {
-    find_token_match(nfa, index, haystack, offset, capture_count) match {
+    regex_search_find(search, nfa, index, offset) match {
       case nil => {
         builder.push_bytes(slice_bytes(haystack_bytes, offset, haystack_bytes.len()))
         break
@@ -262,7 +255,7 @@ fn regex_replace_function(
         builder.push_string(callback(found))
         if match_start == match_end {
           if match_end >= haystack_bytes.len() { break }
-          next := regex_replacement_next_boundary(haystack, match_end)
+          next := regex_search_next_boundary(search, match_end)
           builder.push_bytes(slice_bytes(haystack_bytes, match_end, next))
           offset = next
         } else {
@@ -275,10 +268,10 @@ fn regex_replace_function(
 }
 
 fn regex_split(regex: Regex, haystack: String, limit: ?u64) -> Array String {
-  haystack_bytes := __able_String_from_builtin(haystack)
   nfa := regex.program.nfa
   index := regex.program.transition_index
-  capture_count := regex.program.capture_count
+  search := regex_search_new(nfa, regex.program.capture_count, haystack)
+  haystack_bytes := search.bytes
   result: Array String := Array.new()
   segment_start := 0
   search_offset := 0
@@ -290,7 +283,7 @@ fn regex_split(regex: Regex, haystack: String, limit: ?u64) -> Array String {
       case nil => {}
     }
     if reached_limit { break }
-    find_token_match(nfa, index, haystack, search_offset, capture_count) match {
+    regex_search_find(search, nfa, index, search_offset) match {
       case nil => { break },
       case match_result: RegexNFAMatch => {
         match_start := match_result.span.start
@@ -300,7 +293,7 @@ fn regex_split(regex: Regex, haystack: String, limit: ?u64) -> Array String {
         match_count = match_count + 1_u64
         if match_start == match_end {
           if match_end >= haystack_bytes.len() { break }
-          search_offset = regex_replacement_next_boundary(haystack, match_end)
+          search_offset = regex_search_next_boundary(search, match_end)
         } else {
           search_offset = match_end
         }
