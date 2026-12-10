@@ -3,7 +3,7 @@ package regex_fast_path_specs
 import able.spec.*
 import able.kernel.{Array, __able_String_from_builtin}
 import able.core.interfaces.{Error}
-import able.text.regex.{Regex, RegexOptions, RegexNFAMatch, RegexCodePoint, regex_codepoints, regex_codepoints_of, regex_search_new, regex_search_find, regex_search_find_general}
+import able.text.regex.{Regex, RegexOptions, RegexNFAMatch, RegexCodePoint, regex_codepoints, regex_codepoints_of, regex_search_new, regex_search_find, regex_search_find_general, regex_dfa_min_scalars}
 
 ## Every match from every start offset, as "start-end" or "-".
 ## `engine` 0 is the general engine, 1 the fast path's thread lists, 2 its
@@ -100,7 +100,8 @@ describe("Regex capture-free fast path") { suite =>
   }
 
   suite.it("agrees on texts long enough for the DFA") { _ctx =>
-    long := texts().join(" ").repeat(12)
+    long := texts().join(" ").repeat(2)
+    expect(regex_codepoints(long).len() >= regex_dfa_min_scalars()).to(be_truthy())
     expect(agrees_with("\\b\\w+\\b", RegexOptions.default(), [long])).to(eq("ok"))
     expect(agrees_with("[a-c]+|\\d+", RegexOptions.default(), [long])).to(eq("ok"))
   }
