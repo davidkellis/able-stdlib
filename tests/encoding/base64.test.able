@@ -4,6 +4,7 @@ import able.spec.*
 import able.collections.array
 import able.core.interfaces.{Error}
 import able.encoding.base64
+import able.encoding.base64.{DecodeError}
 import able.kernel.{Array}
 
 fn hello_bytes() -> Array u8 {
@@ -76,5 +77,41 @@ describe("able.encoding.base64") { suite =>
       case decoded: String => expect(decoded).to(eq("hello")),
       case err: Error => { raise err }
     }
+  }
+}
+
+fn url_shown(result: DecodeError | Array u8) -> String {
+  result match {
+    case error: DecodeError => `error: ${error.message}`,
+    case bytes: Array u8 => base64.encode(bytes)
+  }
+}
+
+describe("able.encoding.base64 URL alphabet") { suite =>
+  suite.it("encodes with and without padding") { _ctx =>
+    question_marks: Array u8 := Array.with_capacity(3)
+    question_marks.push(63_u8)
+    question_marks.push(63_u8)
+    question_marks.push(62_u8)
+    expect(base64.encode(question_marks)).to(eq("Pz8+"))
+    expect(base64.encode_url(question_marks)).to(eq("Pz8-"))
+    high: Array u8 := Array.with_capacity(2)
+    high.push(251_u8)
+    high.push(255_u8)
+    expect(base64.encode(high)).to(eq("+/8="))
+    expect(base64.encode_url(high)).to(eq("-_8="))
+    expect(base64.encode_url_unpadded(high)).to(eq("-_8"))
+    expect(base64.encode_url_unpadded(hello_bytes())).to(eq("aGVsbG8"))
+  }
+
+  suite.it("decodes with or without padding") { _ctx =>
+    expect(url_shown(base64.decode_url("-_8="))).to(eq("+/8="))
+    expect(url_shown(base64.decode_url("-_8"))).to(eq("+/8="))
+    expect(url_shown(base64.decode_url("aGVsbG8"))).to(eq("aGVsbG8="))
+    expect(url_shown(base64.decode_url(""))).to(eq(""))
+    expect(url_shown(base64.decode_url("+/8="))).to(eq("error: illegal base64 data at input byte 0"))
+    expect(url_shown(base64.decode_url("ab/c"))).to(eq("error: illegal base64 data at input byte 2"))
+    expect(url_shown(base64.decode_url("Y"))).to(eq("error: illegal base64 data at input byte 1"))
+    expect(url_shown(base64.decode_url("Y!Ia"))).to(eq("error: illegal base64 data at input byte 1"))
   }
 }

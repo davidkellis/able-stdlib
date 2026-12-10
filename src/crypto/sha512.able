@@ -1,0 +1,72 @@
+package sha512
+
+## SHA-512 digests (64 bytes) of byte arrays and strings, from the host
+## library (Go crypto/sha512, Java MessageDigest). Every function is O(n) in
+## the input length. Hex text is lowercase. For keyed digests see
+## able.crypto.hmac.
+
+import able.kernel.{Array}
+
+prelude go {
+import (
+  gosha512 "crypto/sha512"
+  gohex "encoding/hex"
+)
+}
+
+prelude java {
+final class AbleSha512 {
+  private AbleSha512() {}
+
+  static byte[] digest(byte[] input) {
+    try {
+      return java.security.MessageDigest.getInstance("SHA-512").digest(input);
+    } catch (java.security.NoSuchAlgorithmException error) {
+      throw new IllegalStateException(error);
+    }
+  }
+}
+}
+
+## The 64-byte SHA-512 digest of `bytes`.
+extern go fn digest(bytes: Array u8) -> Array u8 {
+  bytes = able_borrowed_bytes(bytes)
+  sum := gosha512.Sum512(bytes)
+  return sum[:]
+}
+
+extern java fn digest(bytes: Array u8) -> Array u8 {
+  return AbleSha512.digest(bytes);
+}
+
+## The SHA-512 digest of the UTF-8 bytes of `value`.
+extern go fn digest_string(value: String) -> Array u8 {
+  sum := gosha512.Sum512([]byte(value))
+  return sum[:]
+}
+
+extern java fn digest_string(value: String) -> Array u8 {
+  return AbleSha512.digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+}
+
+## The SHA-512 digest of `bytes` as lowercase hex.
+extern go fn hex(bytes: Array u8) -> String {
+  bytes = able_borrowed_bytes(bytes)
+  sum := gosha512.Sum512(bytes)
+  return gohex.EncodeToString(sum[:])
+}
+
+extern java fn hex(bytes: Array u8) -> String {
+  return java.util.HexFormat.of().formatHex(AbleSha512.digest(bytes));
+}
+
+## The SHA-512 digest of the UTF-8 bytes of `value` as lowercase hex
+## (`hex_string("hello")` is "9b71d224bd62f378...").
+extern go fn hex_string(value: String) -> String {
+  sum := gosha512.Sum512([]byte(value))
+  return gohex.EncodeToString(sum[:])
+}
+
+extern java fn hex_string(value: String) -> String {
+  return java.util.HexFormat.of().formatHex(AbleSha512.digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+}

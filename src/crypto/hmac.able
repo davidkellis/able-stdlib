@@ -1,0 +1,102 @@
+package hmac
+
+## HMAC message authentication codes (RFC 2104) over SHA-1, SHA-256 and
+## SHA-512, from the host library (Go crypto/hmac, Java MessageDigest). Keys
+## of any length are allowed, including empty ones. Every function is O(n)
+## in the key and message length. Compare received codes with `equal`, not
+## `==`, so the comparison time does not leak where they differ.
+
+import able.kernel.{Array}
+
+prelude go {
+import (
+  gohmac "crypto/hmac"
+  gosha1 "crypto/sha1"
+  gosha256 "crypto/sha256"
+  gosha512 "crypto/sha512"
+  gosubtle "crypto/subtle"
+  gohex "encoding/hex"
+  gohash "hash"
+)
+
+func ableHmac(newHash func() gohash.Hash, key []byte, message []byte) []byte {
+  mac := gohmac.New(newHash, key)
+  mac.Write(message)
+  return mac.Sum(nil)
+}
+}
+
+prelude java {
+final class AbleHmac {
+  private AbleHmac() {}
+
+  static byte[] mac(String algorithm, int blockSize, byte[] key, byte[] message) {
+    try {
+      java.security.MessageDigest digest = java.security.MessageDigest.getInstance(algorithm);
+      byte[] block = new byte[blockSize];
+      byte[] shortKey = key.length > blockSize ? digest.digest(key) : key;
+      System.arraycopy(shortKey, 0, block, 0, shortKey.length);
+      byte[] inner = new byte[blockSize];
+      byte[] outer = new byte[blockSize];
+      for (int i = 0; i < blockSize; i++) {
+        inner[i] = (byte) (block[i] ^ 0x36);
+        outer[i] = (byte) (block[i] ^ 0x5c);
+      }
+      digest.update(inner);
+      digest.update(message);
+      byte[] innerHash = digest.digest();
+      digest.update(outer);
+      digest.update(innerHash);
+      return digest.digest();
+    } catch (java.security.NoSuchAlgorithmException error) {
+      throw new IllegalStateException(error);
+    }
+  }
+}
+}
+
+## HMAC-SHA-256 of `message` under `key` (32 bytes).
+extern go fn sha256(key: Array u8, message: Array u8) -> Array u8 {
+  return ableHmac(gosha256.New, key, message)
+}
+
+extern java fn sha256(key: Array u8, message: Array u8) -> Array u8 {
+  return AbleHmac.mac("SHA-256", 64, key, message);
+}
+
+## HMAC-SHA-256 of `message` under `key` as lowercase hex.
+extern go fn sha256_hex(key: Array u8, message: Array u8) -> String {
+  return gohex.EncodeToString(ableHmac(gosha256.New, key, message))
+}
+
+extern java fn sha256_hex(key: Array u8, message: Array u8) -> String {
+  return java.util.HexFormat.of().formatHex(AbleHmac.mac("SHA-256", 64, key, message));
+}
+
+## HMAC-SHA-1 of `message` under `key` (20 bytes).
+extern go fn sha1(key: Array u8, message: Array u8) -> Array u8 {
+  return ableHmac(gosha1.New, key, message)
+}
+
+extern java fn sha1(key: Array u8, message: Array u8) -> Array u8 {
+  return AbleHmac.mac("SHA-1", 64, key, message);
+}
+
+## HMAC-SHA-512 of `message` under `key` (64 bytes).
+extern go fn sha512(key: Array u8, message: Array u8) -> Array u8 {
+  return ableHmac(gosha512.New, key, message)
+}
+
+extern java fn sha512(key: Array u8, message: Array u8) -> Array u8 {
+  return AbleHmac.mac("SHA-512", 128, key, message);
+}
+
+## True when `a` and `b` hold the same bytes. Takes time that depends only
+## on the lengths, not on where the contents differ. O(n).
+extern go fn equal(a: Array u8, b: Array u8) -> bool {
+  return gosubtle.ConstantTimeCompare(a, b) == 1
+}
+
+extern java fn equal(a: Array u8, b: Array u8) -> bool {
+  return java.security.MessageDigest.isEqual(a, b);
+}

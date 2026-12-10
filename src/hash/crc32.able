@@ -1,0 +1,73 @@
+package crc32
+
+## CRC-32 checksums (IEEE 802.3 polynomial, as in zip, gzip and PNG), from
+## the host library (Go hash/crc32, Java java.util.zip.CRC32). Every function
+## is O(n) in the input length.
+
+import able.kernel.{Array}
+
+prelude go {
+import gocrc32 "hash/crc32"
+}
+
+prelude java {
+final class AbleCrc32 {
+  private AbleCrc32() {}
+
+  private static final int[] TABLE = new int[256];
+
+  static {
+    for (int n = 0; n < 256; n++) {
+      int c = n;
+      for (int k = 0; k < 8; k++) {
+        c = (c & 1) != 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      }
+      TABLE[n] = c;
+    }
+  }
+
+  static long checksum(byte[] bytes) {
+    java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+    crc.update(bytes);
+    return crc.getValue();
+  }
+
+  static long update(long previous, byte[] bytes) {
+    int c = ~((int) previous);
+    for (byte b : bytes) {
+      c = TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+    }
+    return Integer.toUnsignedLong(~c);
+  }
+}
+}
+
+## The CRC-32 of `bytes` (`checksum` of "123456789" is 0xcbf43926).
+extern go fn checksum(bytes: Array u8) -> u32 {
+  bytes = able_borrowed_bytes(bytes)
+  return gocrc32.ChecksumIEEE(bytes)
+}
+
+extern java fn checksum(bytes: Array u8) -> u32 {
+  return AbleCrc32.checksum(bytes);
+}
+
+## The CRC-32 of the UTF-8 bytes of `value`.
+extern go fn checksum_string(value: String) -> u32 {
+  return gocrc32.ChecksumIEEE([]byte(value))
+}
+
+extern java fn checksum_string(value: String) -> u32 {
+  return AbleCrc32.checksum(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+}
+
+## Continues a checksum: `update(checksum(a), b)` equals the checksum of `a`
+## followed by `b`, and `update(0, b)` equals `checksum(b)`.
+extern go fn update(crc: u32, bytes: Array u8) -> u32 {
+  bytes = able_borrowed_bytes(bytes)
+  return gocrc32.Update(crc, gocrc32.IEEETable, bytes)
+}
+
+extern java fn update(crc: u32, bytes: Array u8) -> u32 {
+  return AbleCrc32.update(crc, bytes);
+}
