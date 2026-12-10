@@ -505,7 +505,13 @@ struct RegexSearch {
   threads: RegexNFAThreads,
   spare_threads: RegexNFAThreads,
   scratch: RegexNFAThreads,
-  initial_captures: Array RegexCaptureTag
+  initial_captures: Array RegexCaptureTag,
+  fast_threads: RegexFastThreads,
+  fast_spare: RegexFastThreads,
+  ## Where the last match ended, as a byte offset and a scalar index, so the
+  ## next search of find_all, replace or split resumes without a lookup.
+  cursor_byte: i32,
+  cursor_idx: i32
 }
 
 fn regex_search_new(nfa: NFA, capture_count: i32, haystack: String) -> RegexSearch {
@@ -518,8 +524,20 @@ fn regex_search_new(nfa: NFA, capture_count: i32, haystack: String) -> RegexSear
     threads: regex_nfa_threads_new(nfa.state_count),
     spare_threads: regex_nfa_threads_new(nfa.state_count),
     scratch: regex_nfa_threads_new(4),
-    initial_captures: regex_nfa_new_captures(capture_count)
+    initial_captures: regex_nfa_new_captures(capture_count),
+    fast_threads: regex_fast_threads_new(nfa.state_count),
+    fast_spare: regex_fast_threads_new(nfa.state_count),
+    cursor_byte: 0,
+    cursor_idx: 0
   }
+}
+
+## Index of the first scalar ending after byte `start` (see
+## `regex_input_start_index`); O(1) when `start` is where the last match
+## ended, O(log n) otherwise.
+fn regex_search_start_index(search: RegexSearch, start: i32) -> i32 {
+  if start == search.cursor_byte { return search.cursor_idx }
+  regex_input_start_index(search.values, start)
 }
 
 ## Byte offset just past the scalar that starts at or contains `offset`.
@@ -535,6 +553,12 @@ fn find_nfa_span(nfa: NFA, index: RegexNFAIndex, haystack: String, start: i32, c
 
 ## Leftmost-longest match starting at or after byte `start`.
 fn regex_search_find(search: RegexSearch, nfa: NFA, index: RegexNFAIndex, start: i32) -> ?RegexNFAMatch {
+  if index.fast.enabled { return regex_fast_find(search, index.fast, nfa, start) }
+  regex_search_find_general(search, nfa, index, start)
+}
+
+## The general engine behind `regex_search_find`: tracks captures per thread.
+fn regex_search_find_general(search: RegexSearch, nfa: NFA, index: RegexNFAIndex, start: i32) -> ?RegexNFAMatch {
   values := search.values
   idx := regex_input_start_index(values, start)
   input_end := search.input_end

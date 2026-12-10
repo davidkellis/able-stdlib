@@ -1,0 +1,115 @@
+package regex_fast_path_specs
+
+import able.spec.*
+import able.kernel.{Array}
+import able.core.interfaces.{Error}
+import able.text.regex.{Regex, RegexOptions, RegexNFAMatch, regex_search_new, regex_search_find, regex_search_find_general}
+
+## Every match from every start offset, as "start-end" or "-", using either
+## the capture-free fast path or the general engine.
+fn all_matches(regex: Regex, haystack: String, general: bool) -> String {
+  program := regex.program
+  search := regex_search_new(program.nfa, program.capture_count, haystack)
+  out: Array String := Array.new()
+  offset := 0
+  while offset <= search.input_end {
+    result := if general {
+      regex_search_find_general(search, program.nfa, program.transition_index, offset)
+    } else {
+      regex_search_find(search, program.nfa, program.transition_index, offset)
+    }
+    result match {
+      case found: RegexNFAMatch => out.push(`${found.span.start}-${found.span.end}`),
+      case nil => out.push("-")
+    }
+    offset = offset + 1
+  }
+  out.join(",")
+}
+
+fn agrees(pattern: String, haystacks: Array String) -> String {
+  agrees_with(pattern, RegexOptions.default(), haystacks)
+}
+
+fn options(case_insensitive: bool, multiline: bool, dot_matches_newline: bool) -> RegexOptions {
+  chosen := RegexOptions.default()
+  chosen.case_insensitive = case_insensitive
+  chosen.multiline = multiline
+  chosen.dot_matches_newline = dot_matches_newline
+  chosen
+}
+
+fn agrees_with(pattern: String, chosen: RegexOptions, haystacks: Array String) -> String {
+  Regex.compile_with_options(pattern, chosen) match {
+    case err: Error => `${pattern}: error ${err.message()}`,
+    case regex: Regex => {
+      if !regex.program.transition_index.fast.enabled { return `${pattern}: fast path disabled` }
+      idx := 0
+      while idx < haystacks.len() {
+        haystack := haystacks.read_slot(idx)
+        fast := all_matches(regex, haystack, false)
+        general := all_matches(regex, haystack, true)
+        if fast != general { return `${pattern} on "${haystack}": fast ${fast} general ${general}` }
+        idx = idx + 1
+      }
+      "ok"
+    }
+  }
+}
+
+fn texts() -> Array String {
+  [
+    "",
+    "a",
+    "abc abcd ab",
+    "a1 22 333 x4y",
+    "foo.bar_baz qux\nline two\n\nend",
+    "aaa bbb aab abb",
+    "Hello, World! hello world",
+    "caf\u{e9} na\u{ef}ve \u{1F600} ok",
+    "  leading and trailing  ",
+    "abcde abcdX bc",
+    "x\ny\r\nz"
+  ]
+}
+
+describe("Regex capture-free fast path") { suite =>
+  suite.it("agrees with the general engine on literals, classes and repeats") { _ctx =>
+    expect(agrees("\\d+", texts())).to(eq("ok"))
+    expect(agrees("\\w+", texts())).to(eq("ok"))
+    expect(agrees("a+b*", texts())).to(eq("ok"))
+    expect(agrees("[a-c]{2,3}", texts())).to(eq("ok"))
+    expect(agrees("[^ ]+", texts())).to(eq("ok"))
+    expect(agrees("x*", texts())).to(eq("ok"))
+    expect(agrees("a?", texts())).to(eq("ok"))
+    expect(agrees(".", texts())).to(eq("ok"))
+    expect(agrees("o.", texts())).to(eq("ok"))
+  }
+
+  suite.it("agrees on alternations, including the leftmost quirks") { _ctx =>
+    expect(agrees("abcde|bc", texts())).to(eq("ok"))
+    expect(agrees("ab|abcd|b", texts())).to(eq("ok"))
+    expect(agrees("foo|foo.bar|bar", texts())).to(eq("ok"))
+    expect(agrees("(?:a|aa)+b", texts())).to(eq("ok"))
+  }
+
+  suite.it("agrees on anchors and word boundaries") { _ctx =>
+    expect(agrees("\\b\\w+\\b", texts())).to(eq("ok"))
+    expect(agrees("\\B\\w", texts())).to(eq("ok"))
+    expect(agrees("\\bab", texts())).to(eq("ok"))
+    expect(agrees("^\\w+", texts())).to(eq("ok"))
+    expect(agrees("\\w+$", texts())).to(eq("ok"))
+    expect(agrees_with("^\\w+$", options(false, true, false), texts())).to(eq("ok"))
+    expect(agrees_with("^|$", options(false, true, false), texts())).to(eq("ok"))
+    expect(agrees_with("a.b", options(false, false, true), ["a\nb", "a b", "ab"])).to(eq("ok"))
+    expect(agrees("\\A\\w|\\w\\z", texts())).to(eq("ok"))
+  }
+
+  suite.it("agrees on case folding and non-ASCII scalars") { _ctx =>
+    expect(agrees_with("hello", options(true, false, false), texts())).to(eq("ok"))
+    expect(agrees_with("[a-f]+", options(true, false, false), texts())).to(eq("ok"))
+    expect(agrees("\u{e9}|\u{1F600}", texts())).to(eq("ok"))
+    expect(agrees("[^a-z ]", texts())).to(eq("ok"))
+    expect(agrees_with("k", options(true, false, false), ["K", "k", "\u{212A}", "ok"])).to(eq("ok"))
+  }
+}
