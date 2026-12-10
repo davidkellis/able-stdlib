@@ -30,7 +30,7 @@ struct Walk {
   last_depth: i32
 }
 
-struct WalkFrame {
+private struct WalkFrame {
   entries: Array DirEntry,
   index: i32,
   depth: i32
@@ -141,22 +141,22 @@ fn glob(pattern: String) -> IOError | Array String {
   out
 }
 
-fn glob_child(dir: String, name: String) -> String {
+private fn glob_child(dir: String, name: String) -> String {
   if dir == "" { name } elsif dir == "/" { `/${name}` } else { `${dir}/${name}` }
 }
 
-fn glob_list(dir: String) -> Array DirEntry {
+private fn glob_list(dir: String) -> Array DirEntry {
   read_dir(if dir == "" { "." } else { dir }) match {
     case entries: Array DirEntry => entries,
     case _: IOError => Array.new()
   }
 }
 
-fn has_glob_meta(segment: String) -> bool {
+private fn has_glob_meta(segment: String) -> bool {
   segment.contains("*") || segment.contains("?") || segment.contains("[") || segment.contains("\\")
 }
 
-fn glob_expand(dir: String, segments: Array String, index: i32, out: Array String) -> void {
+private fn glob_expand(dir: String, segments: Array String, index: i32, out: Array String) -> void {
   if index >= segments.len() {
     if dir != "" { out.push(dir) }
     return
@@ -193,14 +193,14 @@ fn glob_expand(dir: String, segments: Array String, index: i32, out: Array Strin
   }
 }
 
-fn char_array(text: String) -> Array char {
+private fn char_array(text: String) -> Array char {
   out: Array char := Array.new()
   for c in text.chars() { out.push(c) }
   out
 }
 
 ## True when an unescaped `[` in `segment` has no closing `]`.
-fn class_unclosed(segment: String) -> bool {
+private fn class_unclosed(segment: String) -> bool {
   p := char_array(segment)
   i := 0
   while i < p.len() {
@@ -221,7 +221,7 @@ fn class_unclosed(segment: String) -> bool {
 }
 
 ## Index just past the `]` closing the class that opens at `start`, or -1.
-fn class_end(p: Array char, start: i32) -> i32 {
+private fn class_end(p: Array char, start: i32) -> i32 {
   i := start + 1
   if i < p.len() && (p.read_slot(i) == '!' || p.read_slot(i) == '^') { i = i + 1 }
   ## A `]` right after the opening (or the negation) is a member.
@@ -238,7 +238,7 @@ fn class_end(p: Array char, start: i32) -> i32 {
   -1
 }
 
-fn class_matches(p: Array char, start: i32, end: i32, c: char) -> bool {
+private fn class_matches(p: Array char, start: i32, end: i32, c: char) -> bool {
   i := start + 1
   negate := false
   if p.read_slot(i) == '!' || p.read_slot(i) == '^' {

@@ -32,7 +32,7 @@ struct BufferedLines {
   done: bool
 }
 
-fn buffer_size(size: ?i32) -> i32 {
+private fn buffer_size(size: ?i32) -> i32 {
   size match { case nil => 4096, case n: i32 => if n <= 0 { 4096 } else { n } }
 }
 

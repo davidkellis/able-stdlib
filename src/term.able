@@ -394,7 +394,7 @@ fn size(handle: IoHandle) -> TermSize {
 }
 
 ## Returns the line, raising read and UTF-8 errors.
-fn read_line_or_raise(reader: BufferedReader) -> ?String {
+private fn read_line_or_raise(reader: BufferedReader) -> ?String {
   reader.read_line() match {
     case err: Error => { raise err },
     case line: ?String => line

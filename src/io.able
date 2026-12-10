@@ -589,7 +589,7 @@ fn try_write_all(handle: IoHandle, bytes: Array u8) -> IOError | void {
 }
 
 ## A copy of `bytes` from `offset` to the end. O(len - offset).
-fn bytes_from(bytes: Array u8, offset: i32) -> Array u8 {
+private fn bytes_from(bytes: Array u8, offset: i32) -> Array u8 {
   out: Array u8 := Array.with_capacity(bytes.len() - offset)
   idx := offset
   while idx < bytes.len() {
