@@ -1,5 +1,5 @@
 package iteration
-import able.core.interfaces.{Default, Extend, Ord, Greater, Less, Display, Hash, Eq, Numeric}
+import able.core.interfaces.{Default, Extend, Hash, Eq}
 import able.kernel.{Range::KernelRange, RangeFactory, Array, HashMap}
 
 ## Sentinel returned by Iterator.next() to signal completion.
@@ -24,7 +24,9 @@ struct Partition T {
 }
 
 ## Stateful iterator protocol. Adapters are lazy: they do no work until the
-## result is consumed, and closing the result closes the source.
+## result is consumed, and closing the result closes the source. Creating an
+## adapter is O(1); pulling an element through it costs O(1) on top of the
+## source's own cost unless its comment says otherwise.
 interface Iterator T for Self {
   fn next(self: Self) -> T | IteratorEnd;
 
@@ -280,375 +282,137 @@ interface Iterator T for Self {
       } ensure { iter.close() }
     }
   }
+
+  ## Lazily yields these elements, then those of `other`.
+  fn chain(self: Self, other: Iterable T) -> Iterator T {
+    Iterator T { gen =>
+      iter := self
+      do {
+        loop {
+          iter.next() match {
+            case IteratorEnd {} => { break },
+            case value: T => { gen.yield(value) }
+          }
+        }
+      } ensure { iter.close() }
+      for value in other { gen.yield(value) }
+    }
+  }
+
+  ## Lazily yields the first element and then every `step`-th one after it
+  ## (`step_by(2)` keeps positions 0, 2, 4, ...). Raises if `step` is not
+  ## positive.
+  fn step_by(self: Self, step: i32) -> Iterator T {
+    if step <= 0 { raise "step_by: step must be positive" }
+    Iterator T { gen =>
+      iter := self
+      skip := 0
+      do {
+        loop {
+          iter.next() match {
+            case IteratorEnd {} => { break },
+            case value: T => {
+              if skip == 0 {
+                gen.yield(value)
+                skip = step - 1
+              } else {
+                skip = skip - 1
+              }
+            }
+          }
+        }
+      } ensure { iter.close() }
+    }
+  }
+
+  ## Lazily yields each running result of `f`, starting from `initial`
+  ## (`scan(0) { acc, x => acc + x }` over 1, 2, 3 yields 1, 3, 6). The
+  ## initial value itself is not yielded.
+  fn scan<B>(self: Self, initial: B, f: (B, T) -> B) -> Iterator B {
+    Iterator B { gen =>
+      iter := self
+      acc := initial
+      do {
+        loop {
+          iter.next() match {
+            case IteratorEnd {} => { break },
+            case value: T => {
+              acc = f(acc, value)
+              gen.yield(acc)
+            }
+          }
+        }
+      } ensure { iter.close() }
+    }
+  }
+
+  ## Lazily yields each element the first time it appears. Remembers every
+  ## element seen: O(1) expected time per element, O(distinct) space.
+  fn distinct(self: Self) -> Iterator T where T: Hash + Eq {
+    Iterator T { gen =>
+      iter := self
+      seen: HashMap T bool := HashMap.new()
+      do {
+        loop {
+          iter.next() match {
+            case IteratorEnd {} => { break },
+            case value: T => {
+              if !seen.raw_contains(value) {
+                seen.raw_set(value, true)
+                gen.yield(value)
+              }
+            }
+          }
+        }
+      } ensure { iter.close() }
+    }
+  }
+
+  ## Lazily yields each element whose `key` has not been seen before.
+  ## O(1) expected time per element, O(distinct keys) space.
+  fn distinct_by<K>(self: Self, key: T -> K) -> Iterator T where K: Hash + Eq {
+    Iterator T { gen =>
+      iter := self
+      seen: HashMap K bool := HashMap.new()
+      do {
+        loop {
+          iter.next() match {
+            case IteratorEnd {} => { break },
+            case value: T => {
+              k := key(value)
+              if !seen.raw_contains(k) {
+                seen.raw_set(k, true)
+                gen.yield(value)
+              }
+            }
+          }
+        }
+      } ensure { iter.close() }
+    }
+  }
+
+  ## Lazily passes each element to `visit` before yielding it unchanged.
+  fn inspect(self: Self, visit: T -> void) -> Iterator T {
+    Iterator T { gen =>
+      iter := self
+      do {
+        loop {
+          iter.next() match {
+            case IteratorEnd {} => { break },
+            case value: T => {
+              visit(value)
+              gen.yield(value)
+            }
+          }
+        }
+      } ensure { iter.close() }
+    }
+  }
 }
 
 ## Iterators with a non-consuming count of remaining elements.
 interface SizedIterator T for Self : Iterator T {
   fn size(self: Self) -> u64
-}
-
-## Anything that can be iterated: collections, ranges, iterators. Implement
-## either each() or iterator(); the other is derived. The remaining methods
-## consume the elements (an iterator is used up) and are the same on every
-## iterable.
-interface Iterable T for Self {
-  fn each(self: Self, visit: T -> void) -> void {
-    it := self.iterator();
-    do {
-      loop {
-        nxt := it.next();
-        nxt match {
-          case IteratorEnd {} => { break },
-          case value => visit(value)
-        }
-      }
-    } ensure {
-      it.close()
-    }
-  }
-
-  fn iterator(self: Self) -> (Iterator T) {
-    Iterator T { gen => self.each(gen.yield) }
-  }
-
-  ## The elements as a lazy iterator, for chaining adapters.
-  fn lazy(self: Self) -> (Iterator T) { self.iterator() }
-
-  ## Combines the elements left to right, starting from `initial`.
-  fn fold<B>(self: Self, initial: B, f: (B, T) -> B) -> B {
-    acc := initial
-    for value in self { acc = f(acc, value) }
-    acc
-  }
-
-  ## Combines the elements left to right; nil when there are none.
-  fn reduce(self: Self, f: (T, T) -> T) -> ?T {
-    acc: ?T := nil
-    for value in self {
-      acc match {
-        case nil => { acc = value },
-        case current: T => { acc = f(current, value) }
-      }
-    }
-    acc
-  }
-
-  ## The first element for which `predicate` is true.
-  fn find(self: Self, predicate: T -> bool) -> ?T {
-    result: ?T := nil
-    for value in self {
-      if predicate(value) {
-        result = value
-        break
-      }
-    }
-    result
-  }
-
-  ## True when `predicate` holds for some element. Stops at the first match.
-  fn any(self: Self, predicate: T -> bool) -> bool {
-    found := false
-    for value in self {
-      if predicate(value) {
-        found = true
-        break
-      }
-    }
-    found
-  }
-
-  ## True when `predicate` holds for every element. Stops at the first miss.
-  fn all(self: Self, predicate: T -> bool) -> bool {
-    ok := true
-    for value in self {
-      if !predicate(value) {
-        ok = false
-        break
-      }
-    }
-    ok
-  }
-
-  ## The number of elements for which `predicate` is true.
-  fn count(self: Self, predicate: T -> bool) -> i32 {
-    total := 0
-    for value in self {
-      if predicate(value) { total = total + 1 }
-    }
-    total
-  }
-
-  ## The sum of the elements in order; zero when there are none. Overflow
-  ## raises, as `+` does.
-  fn sum(self: Self) -> T where T: Numeric {
-    total := T.zero()
-    for value in self { total = total + value }
-    total
-  }
-
-  ## The product of the elements in order; one when there are none.
-  fn product(self: Self) -> T where T: Numeric {
-    total := T.one()
-    for value in self { total = total * value }
-    total
-  }
-
-  ## The smallest element; the first of equals. nil when there are none.
-  fn min(self: Self) -> ?T where T: Ord {
-    best: ?T := nil
-    for value in self {
-      best match {
-        case nil => { best = value },
-        case current: T => {
-          if value.cmp(current) match { case _: Less => true, case _ => false } { best = value }
-        }
-      }
-    }
-    best
-  }
-
-  ## The largest element; the first of equals. nil when there are none.
-  fn max(self: Self) -> ?T where T: Ord {
-    best: ?T := nil
-    for value in self {
-      best match {
-        case nil => { best = value },
-        case current: T => {
-          if value.cmp(current) match { case _: Greater => true, case _ => false } { best = value }
-        }
-      }
-    }
-    best
-  }
-
-  ## The element with the smallest `key`; the first of equals.
-  fn min_by<K>(self: Self, key: T -> K) -> ?T where K: Ord {
-    best: ?T := nil
-    best_key: ?K := nil
-    for value in self {
-      k := key(value)
-      best_key match {
-        case nil => {
-          best = value
-          best_key = k
-        },
-        case current: K => {
-          if k.cmp(current) match { case _: Less => true, case _ => false } {
-            best = value
-            best_key = k
-          }
-        }
-      }
-    }
-    best
-  }
-
-  ## The element with the largest `key`; the first of equals.
-  fn max_by<K>(self: Self, key: T -> K) -> ?T where K: Ord {
-    best: ?T := nil
-    best_key: ?K := nil
-    for value in self {
-      k := key(value)
-      best_key match {
-        case nil => {
-          best = value
-          best_key = k
-        },
-        case current: K => {
-          if k.cmp(current) match { case _: Greater => true, case _ => false } {
-            best = value
-            best_key = k
-          }
-        }
-      }
-    }
-    best
-  }
-
-  ## Groups the elements by `key`, keeping each group in order.
-  fn group_by<K>(self: Self, key: T -> K) -> HashMap K (Array T) where K: Hash + Eq {
-    groups: HashMap K (Array T) := HashMap.new()
-    for value in self {
-      k := key(value)
-      groups.raw_get(k) match {
-        case nil => {
-          group: Array T := Array.new()
-          group.push(value)
-          groups.raw_set(k, group)
-        },
-        case group: Array T => { group.push(value) }
-      }
-    }
-    groups
-  }
-
-  ## Splits the elements by `predicate`, keeping their order.
-  fn partition(self: Self, predicate: T -> bool) -> Partition T {
-    matching: Array T := Array.new()
-    rest: Array T := Array.new()
-    for value in self {
-      if predicate(value) { matching.push(value) } else { rest.push(value) }
-    }
-    Partition { matching: matching, rest: rest }
-  }
-
-  ## The elements' text joined with `separator`.
-  fn join(self: Self, separator: String) -> String where T: Display {
-    out := ""
-    first := true
-    for value in self {
-      if !first { out = out + separator }
-      out = out + value.to_string()
-      first = false
-    }
-    out
-  }
-
-  ## The elements in a new array.
-  fn to_array(self: Self) -> Array T {
-    result: Array T := Array.new()
-    for value in self { result.push(value) }
-    result
-  }
-
-  ## The elements in a new collection of type C (`seen: HashSet String :=
-  ## words.collect()`).
-  fn collect<C>(self: Self) -> C where C: Default + Extend T {
-    acc: C := C.default()
-    for value in self { acc = acc.extend(value) }
-    acc
-  }
-}
-
-## What a persistent collection's `pop` or `dequeue` returns: the removed
-## element and the collection without it.
-struct Popped T C {
-  value: T,
-  rest: C
-}
-
-## Eager, type-preserving transforms for collections: each builds a new
-## collection of the same kind through Default + Extend (`set.map(f)` is a
-## set). `lazy()` switches to the lazy adapters on Iterator; terminal
-## operations (fold, find, count, min, join, ...) come from Iterable.
-interface Enumerable A for C _ : Iterable A {
-  ## A new collection of `f` applied to each element.
-  fn map<B>(self: C A, f: A -> B) -> C B
-    where C B: Default + Extend B {
-    acc: C B := C.default()
-    for value in self { acc = acc.extend(f(value)) }
-    acc
-  }
-
-  ## A new collection of the elements for which `predicate` is true.
-  fn filter(self: C A, predicate: A -> bool) -> C A
-    where C A: Default + Extend A {
-    acc: C A := C.default()
-    for value in self {
-      if predicate(value) { acc = acc.extend(value) }
-    }
-    acc
-  }
-
-  ## A new collection of the non-nil results of `f`.
-  fn filter_map<B>(self: C A, f: A -> ?B) -> C B
-    where C B: Default + Extend B {
-    acc: C B := C.default()
-    for value in self {
-      f(value) match {
-        case nil => {},
-        case mapped: B => { acc = acc.extend(mapped) }
-      }
-    }
-    acc
-  }
-
-  ## A new collection of every element of each result of `f`.
-  fn flat_map<B>(self: C A, f: A -> Iterable B) -> C B
-    where C B: Default + Extend B {
-    acc: C B := C.default()
-    for value in self {
-      for inner in f(value) { acc = acc.extend(inner) }
-    }
-    acc
-  }
-
-  ## A new collection of at most the first `count` elements.
-  fn take(self: C A, count: i32) -> C A
-    where C A: Default + Extend A {
-    acc: C A := C.default()
-    remaining := count
-    for value in self {
-      if remaining <= 0 { break }
-      acc = acc.extend(value)
-      remaining = remaining - 1
-    }
-    acc
-  }
-
-  ## A new collection without the first `count` elements.
-  fn drop(self: C A, count: i32) -> C A
-    where C A: Default + Extend A {
-    acc: C A := C.default()
-    skipped := 0
-    for value in self {
-      if skipped < count {
-        skipped = skipped + 1
-      } else {
-        acc = acc.extend(value)
-      }
-    }
-    acc
-  }
-
-  ## A new collection of the leading elements for which `predicate` holds.
-  fn take_while(self: C A, predicate: A -> bool) -> C A
-    where C A: Default + Extend A {
-    acc: C A := C.default()
-    for value in self {
-      if !predicate(value) { break }
-      acc = acc.extend(value)
-    }
-    acc
-  }
-
-  ## A new collection without the leading elements for which `predicate`
-  ## holds.
-  fn drop_while(self: C A, predicate: A -> bool) -> C A
-    where C A: Default + Extend A {
-    acc: C A := C.default()
-    dropping := true
-    for value in self {
-      if dropping && predicate(value) {
-        ## still skipping
-      } else {
-        dropping = false
-        acc = acc.extend(value)
-      }
-    }
-    acc
-  }
-
-  ## Each element with its zero-based index, in an array.
-  fn enumerate(self: C A) -> Array (Indexed A) {
-    self.lazy().enumerate().to_array()
-  }
-
-  ## Corresponding elements of this collection and `other`, in an array; the
-  ## shorter side decides the length.
-  fn zip<B>(self: C A, other: Iterable B) -> Array (Pair A B) {
-    self.lazy().zip(other).to_array()
-  }
-
-  ## The elements in arrays of `size`; the last may be shorter.
-  fn chunks(self: C A, size: i32) -> Array (Array A) {
-    self.lazy().chunks(size).to_array()
-  }
-
-  ## Every run of `size` consecutive elements.
-  fn windows(self: C A, size: i32) -> Array (Array A) {
-    self.lazy().windows(size).to_array()
-  }
 }
 
 ## Iterators are iterable by returning themselves as the iterator source.

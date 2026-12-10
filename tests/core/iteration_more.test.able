@@ -1,0 +1,134 @@
+package iteration_more_specs
+
+import able.spec.*
+import able.collections.array
+import able.collections.list.{List}
+import able.collections.vector.{Vector}
+import able.collections.deque.{Deque}
+import able.collections.hash_set.{HashSet}
+import able.core.iteration.{Iterator, Pair, unzip}
+import able.core.interfaces.{Ordering}
+
+fn naturals() -> (Iterator i32) {
+  Iterator i32 { gen =>
+    n := 0
+    loop {
+      gen.yield(n)
+      n = n + 1
+    }
+  }
+}
+
+describe("lazy chain, step_by, scan and inspect") { suite =>
+  suite.it("chain yields both sources in order") { _ctx =>
+    expect([1, 2].lazy().chain([3, 4]).to_array().join(",")).to(eq("1,2,3,4"))
+    empty: Array i32 := []
+    expect(empty.lazy().chain([5]).to_array().join(",")).to(eq("5"))
+    expect([5].lazy().chain(empty).to_array().join(",")).to(eq("5"))
+    expect(naturals().take(2).chain(naturals()).take(4).to_array().join(",")).to(eq("0,1,0,1"))
+  }
+
+  suite.it("step_by keeps the first element and every step-th after it") { _ctx =>
+    expect((0...10).lazy().step_by(3).to_array().join(",")).to(eq("0,3,6,9"))
+    expect([7].lazy().step_by(5).to_array().join(",")).to(eq("7"))
+    expect([1, 2, 3].lazy().step_by(1).to_array().join(",")).to(eq("1,2,3"))
+    expect(naturals().step_by(10).take(3).to_array().join(",")).to(eq("0,10,20"))
+    expect(fn() { [1, 2].lazy().step_by(0) }).to(raise_error())
+  }
+
+  suite.it("scan yields running results without the initial value") { _ctx =>
+    expect([1, 2, 3].lazy().scan(0) { acc, x => acc + x }.to_array().join(",")).to(eq("1,3,6"))
+    expect(["a", "b"].lazy().scan("") { acc, s => acc + s }.to_array().join(",")).to(eq("a,ab"))
+    empty: Array i32 := []
+    expect(empty.lazy().scan(10) { acc, x => acc + x }.to_array().len()).to(eq(0))
+    expect(naturals().scan(0) { acc, x => acc + x }.take(5).to_array().join(",")).to(eq("0,1,3,6,10"))
+  }
+
+  suite.it("inspect sees each pulled element") { _ctx =>
+    seen: Array i32 := []
+    total := naturals().inspect { x => seen.push(x) }.take(3).fold(0) { acc, x => acc + x }
+    expect(total).to(eq(3))
+    expect(seen.join(",")).to(eq("0,1,2"))
+  }
+}
+
+describe("distinct") { suite =>
+  suite.it("keeps first occurrences, lazily and eagerly") { _ctx =>
+    xs := [3, 1, 3, 2, 1, 3]
+    expect(xs.lazy().distinct().to_array().join(",")).to(eq("3,1,2"))
+    expect(xs.distinct().join(",")).to(eq("3,1,2"))
+    expect(naturals().map { x => x % 4 }.distinct().take(4).to_array().join(",")).to(eq("0,1,2,3"))
+    words := ["apple", "avocado", "banana", "blueberry", "cherry"]
+    expect(words.lazy().distinct_by { w => w.len_bytes() }.to_array().join(",")).to(eq("apple,avocado,banana,blueberry"))
+    expect(words.distinct_by { w => w.len_bytes() > 5 }.join(",")).to(eq("apple,avocado"))
+    empty: Array i32 := []
+    expect(empty.distinct().len()).to(eq(0))
+  }
+
+  suite.it("handles many values") { _ctx =>
+    many: Array i32 := []
+    i := 0
+    while i < 5000 {
+      many.push(i % 977)
+      i = i + 1
+    }
+    expect(many.distinct().len()).to(eq(977))
+    expect(many.lazy().distinct().to_array().len()).to(eq(977))
+  }
+}
+
+describe("eager chain, step_by and scan keep the collection type") { suite =>
+  suite.it("on vectors, lists, deques and sets") { _ctx =>
+    vec := Vector.from([1, 2, 3]).chain([4])
+    expect(vec.len()).to(eq(4))
+    expect(vec.get(3)).to(eq(4))
+    list := List.from([1, 2, 3, 4, 5]).step_by(2)
+    expect(list.to_array().join(",")).to(eq("1,3,5"))
+    deque := Deque.from([1, 2, 3]).scan(0) { acc, x => acc + x }
+    expect(deque.last()).to(eq(6))
+    set := HashSet.from([1, 2]).chain([2, 3])
+    expect(set.len()).to(eq(3))
+    expect(List.from([1, 1, 2]).distinct().len()).to(eq(2))
+    expect(fn() { Vector.from([1]).step_by(-1) }).to(raise_error())
+  }
+}
+
+describe("position, last, min_with, max_with and unzip") { suite =>
+  suite.it("position finds the first match and stops") { _ctx =>
+    xs := [4, 8, 15, 16, 23, 42]
+    expect(xs.position { x => x > 10 }).to(eq(2))
+    expect(xs.position { x => x > 100 }).to(eq(nil))
+    expect(naturals().position { x => x * x > 50 }).to(eq(8))
+    empty: Array i32 := []
+    expect(empty.position { x => x > 0 }).to(eq(nil))
+  }
+
+  suite.it("last visits every element of an iterator") { _ctx =>
+    expect([1, 2, 3].lazy().last()).to(eq(3))
+    expect(naturals().take(10).last()).to(eq(9))
+    expect(List.from([7, 8]).last()).to(eq(8))
+    expect(HashSet.from([5]).last()).to(eq(5))
+    empty: Array i32 := []
+    expect(empty.lazy().last()).to(eq(nil))
+  }
+
+  suite.it("min_with and max_with take a comparator and keep the first of equals") { _ctx =>
+    words := ["bb", "a", "cc", "d"]
+    by_len := fn(a: String, b: String) -> Ordering { a.len_bytes().cmp(b.len_bytes()) }
+    expect(words.min_with(by_len)).to(eq("a"))
+    expect(words.max_with(by_len)).to(eq("bb"))
+    expect([3, 9, 1].max_with { a, b => b.cmp(a) }).to(eq(1))
+    empty: Array String := []
+    expect(empty.min_with(by_len)).to(eq(nil))
+  }
+
+  suite.it("unzip splits pairs") { _ctx =>
+    names: Array String := ["a", "b", "c"]
+    pairs: Array (Pair i32 String) := [1, 2, 3].zip(names)
+    parts := unzip(pairs)
+    expect(parts.first.join(",")).to(eq("1,2,3"))
+    expect(parts.second.join(",")).to(eq("a,b,c"))
+    none: Array (Pair i32 String) := []
+    expect(unzip(none).first.len()).to(eq(0))
+  }
+}
