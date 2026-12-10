@@ -33,6 +33,7 @@ Or, if you don't have a manifest, run `able setup` to install the stdlib globall
 - **crypto** — `md5`, `sha1`, `sha256`, `sha512` digests and `hmac`
 - **hash** — `crc32`
 - **encoding** — `base64` (standard and URL-safe), `hex`, `url` percent-encoding
+- **net** — `IpAddr`/`SocketAddr`, DNS lookup, `TcpListener`/`TcpStream`, `UdpSocket`; `net.url` (`Url` parse/format, query params); `net.http` (HTTP/1.1 `Server` with `Router`, `Client` over the host HTTP stack with HTTPS)
 
 ## Usage
 
