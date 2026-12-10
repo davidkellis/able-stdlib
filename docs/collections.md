@@ -53,6 +53,12 @@ result.
 | Grouping | `group_by(key) -> HashMap K (Array T)`, `partition(pred) -> Partition T` | O(n) expected / O(n) |
 | Free function | `unzip(pairs) -> Pair (Array A) (Array B)` | O(n) |
 
+Most lazy adapters are small structs whose `next()` pulls from the source,
+so a long chain costs a few calls per element. `flat_map`, `chunks`,
+`windows`, `distinct` and `distinct_by` are generator literals, which cost
+noticeably more per element on the JVM. `chain(other)` creates `other`'s
+iterator when it is called.
+
 `_by` operations take a key function (`min_by { p => p.age }`); `_with`
 operations take a comparator returning `Ordering`
 (`min_with { a, b => a.age.cmp(b.age) }`).
