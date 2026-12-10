@@ -36,17 +36,17 @@ interface Iterator T for Self {
 
   ## Lazily applies `f` to each element.
   fn map<U>(self: Self, f: T -> U) -> Iterator U {
-    MapIterator { source: self, f: f }
+    MapAdapter { source: self, f: f }
   }
 
   ## Lazily keeps the elements for which `predicate` is true.
   fn filter(self: Self, predicate: T -> bool) -> Iterator T {
-    FilterIterator { source: self, predicate: predicate }
+    FilterAdapter { source: self, predicate: predicate }
   }
 
   ## Lazily applies `f` and keeps the non-nil results.
   fn filter_map<U>(self: Self, f: T -> ?U) -> Iterator U {
-    FilterMapIterator { source: self, f: f }
+    FilterMapAdapter { source: self, f: f }
   }
 
   ## Lazily applies `f` and yields every element of each result in turn.
@@ -66,32 +66,32 @@ interface Iterator T for Self {
 
   ## Lazily yields at most the first `count` elements.
   fn take(self: Self, count: i32) -> Iterator T {
-    TakeIterator { source: self, remaining: count }
+    TakeAdapter { source: self, remaining: count }
   }
 
   ## Lazily skips the first `count` elements.
   fn drop(self: Self, count: i32) -> Iterator T {
-    DropIterator { source: self, pending: count }
+    DropAdapter { source: self, pending: count }
   }
 
   ## Lazily yields elements while `predicate` holds, then stops.
   fn take_while(self: Self, predicate: T -> bool) -> Iterator T {
-    TakeWhileIterator { source: self, predicate: predicate, done: false }
+    TakeWhileAdapter { source: self, predicate: predicate, done: false }
   }
 
   ## Lazily skips elements while `predicate` holds, then yields the rest.
   fn drop_while(self: Self, predicate: T -> bool) -> Iterator T {
-    DropWhileIterator { source: self, predicate: predicate, dropping: true }
+    DropWhileAdapter { source: self, predicate: predicate, dropping: true }
   }
 
   ## Lazily pairs elements with those of `other`, stopping at the shorter.
   fn zip<U>(self: Self, other: Iterable U) -> Iterator (Pair T U) {
-    ZipIterator { left: self, right: other.iterator(), done: false }
+    ZipAdapter { left: self, right: other.iterator(), done: false }
   }
 
   ## Lazily pairs each element with its zero-based index.
   fn enumerate(self: Self) -> Iterator (Indexed T) {
-    EnumerateIterator { source: self, index: 0 }
+    EnumerateAdapter { source: self, index: 0 }
   }
 
   ## Lazily groups elements into arrays of `size`; the last may be shorter.
@@ -155,7 +155,7 @@ interface Iterator T for Self {
   ## Lazily yields these elements, then those of `other`, whose iterator is
   ## created now.
   fn chain(self: Self, other: Iterable T) -> Iterator T {
-    ChainIterator { first: self, second: other.iterator(), on_second: false, done: false }
+    ChainAdapter { first: self, second: other.iterator(), on_second: false, done: false }
   }
 
   ## Lazily yields the first element and then every `step`-th one after it
@@ -163,14 +163,14 @@ interface Iterator T for Self {
   ## positive.
   fn step_by(self: Self, step: i32) -> Iterator T {
     if step <= 0 { raise "step_by: step must be positive" }
-    StepByIterator { source: self, step: step, started: false }
+    StepByAdapter { source: self, step: step, started: false }
   }
 
   ## Lazily yields each running result of `f`, starting from `initial`
   ## (`scan(0) { acc, x => acc + x }` over 1, 2, 3 yields 1, 3, 6). The
   ## initial value itself is not yielded.
   fn scan<B>(self: Self, initial: B, f: (B, T) -> B) -> Iterator B {
-    ScanIterator { source: self, acc: initial, f: f }
+    ScanAdapter { source: self, acc: initial, f: f }
   }
 
   ## Lazily yields each element the first time it appears. Remembers every
@@ -220,7 +220,7 @@ interface Iterator T for Self {
 
   ## Lazily passes each element to `visit` before yielding it unchanged.
   fn inspect(self: Self, visit: T -> void) -> Iterator T {
-    InspectIterator { source: self, visit: visit }
+    InspectAdapter { source: self, visit: visit }
   }
 }
 
@@ -242,7 +242,7 @@ interface Range Start End Out {
 impl Iterable i32 for KernelRange {
   fn iterator(self: Self) -> (Iterator i32) {
     step := if self.end < self.start { -1 } else { 1 }
-    RangeIterator { current: self.start, limit: self.end, step: step, inclusive: self.inclusive, done: false }
+    I32RangeIterator { current: self.start, limit: self.end, step: step, inclusive: self.inclusive, done: false }
   }
 }
 

@@ -8,9 +8,9 @@ import able.kernel.{Array}
 ## source runs out and when it is closed itself.
 
 ## Returned by `Iterator.map`.
-struct MapIterator T U { source: Iterator T, f: T -> U }
+struct MapAdapter T U { source: Iterator T, f: T -> U }
 
-impl Iterator U for MapIterator T U {
+impl Iterator U for MapAdapter T U {
   fn next(self: Self) -> U | IteratorEnd {
     self.source.next() match {
       case IteratorEnd {} => {
@@ -28,9 +28,9 @@ impl Iterator U for MapIterator T U {
 }
 
 ## Returned by `Iterator.filter`.
-struct FilterIterator T { source: Iterator T, predicate: T -> bool }
+struct FilterAdapter T { source: Iterator T, predicate: T -> bool }
 
-impl Iterator T for FilterIterator T {
+impl Iterator T for FilterAdapter T {
   fn next(self: Self) -> T | IteratorEnd {
     keep := self.predicate
     loop {
@@ -48,9 +48,9 @@ impl Iterator T for FilterIterator T {
 }
 
 ## Returned by `Iterator.filter_map`.
-struct FilterMapIterator T U { source: Iterator T, f: T -> ?U }
+struct FilterMapAdapter T U { source: Iterator T, f: T -> ?U }
 
-impl Iterator U for FilterMapIterator T U {
+impl Iterator U for FilterMapAdapter T U {
   fn next(self: Self) -> U | IteratorEnd {
     f := self.f
     loop {
@@ -73,9 +73,9 @@ impl Iterator U for FilterMapIterator T U {
 }
 
 ## Returned by `Iterator.take`.
-struct TakeIterator T { source: Iterator T, remaining: i32 }
+struct TakeAdapter T { source: Iterator T, remaining: i32 }
 
-impl Iterator T for TakeIterator T {
+impl Iterator T for TakeAdapter T {
   fn next(self: Self) -> T | IteratorEnd {
     if self.remaining <= 0 { return IteratorEnd {} }
     self.source.next() match {
@@ -96,9 +96,9 @@ impl Iterator T for TakeIterator T {
 }
 
 ## Returned by `Iterator.drop`.
-struct DropIterator T { source: Iterator T, pending: i32 }
+struct DropAdapter T { source: Iterator T, pending: i32 }
 
-impl Iterator T for DropIterator T {
+impl Iterator T for DropAdapter T {
   fn next(self: Self) -> T | IteratorEnd {
     loop {
       self.source.next() match {
@@ -118,9 +118,9 @@ impl Iterator T for DropIterator T {
 }
 
 ## Returned by `Iterator.take_while`.
-struct TakeWhileIterator T { source: Iterator T, predicate: T -> bool, done: bool }
+struct TakeWhileAdapter T { source: Iterator T, predicate: T -> bool, done: bool }
 
-impl Iterator T for TakeWhileIterator T {
+impl Iterator T for TakeWhileAdapter T {
   fn next(self: Self) -> T | IteratorEnd {
     if self.done { return IteratorEnd {} }
     keep := self.predicate
@@ -143,9 +143,9 @@ impl Iterator T for TakeWhileIterator T {
 }
 
 ## Returned by `Iterator.drop_while`.
-struct DropWhileIterator T { source: Iterator T, predicate: T -> bool, dropping: bool }
+struct DropWhileAdapter T { source: Iterator T, predicate: T -> bool, dropping: bool }
 
-impl Iterator T for DropWhileIterator T {
+impl Iterator T for DropWhileAdapter T {
   fn next(self: Self) -> T | IteratorEnd {
     skip := self.predicate
     loop {
@@ -169,9 +169,9 @@ impl Iterator T for DropWhileIterator T {
 }
 
 ## Returned by `Iterator.zip`.
-struct ZipIterator T U { left: Iterator T, right: Iterator U, done: bool }
+struct ZipAdapter T U { left: Iterator T, right: Iterator U, done: bool }
 
-impl Iterator (Pair T U) for ZipIterator T U {
+impl Iterator (Pair T U) for ZipAdapter T U {
   fn next(self: Self) -> (Pair T U) | IteratorEnd {
     if self.done { return IteratorEnd {} }
     self.left.next() match {
@@ -199,9 +199,9 @@ impl Iterator (Pair T U) for ZipIterator T U {
 }
 
 ## Returned by `Iterator.enumerate`.
-struct EnumerateIterator T { source: Iterator T, index: i32 }
+struct EnumerateAdapter T { source: Iterator T, index: i32 }
 
-impl Iterator (Indexed T) for EnumerateIterator T {
+impl Iterator (Indexed T) for EnumerateAdapter T {
   fn next(self: Self) -> (Indexed T) | IteratorEnd {
     self.source.next() match {
       case IteratorEnd {} => {
@@ -220,9 +220,9 @@ impl Iterator (Indexed T) for EnumerateIterator T {
 }
 
 ## Returned by `Iterator.chain`.
-struct ChainIterator T { first: Iterator T, second: Iterator T, on_second: bool, done: bool }
+struct ChainAdapter T { first: Iterator T, second: Iterator T, on_second: bool, done: bool }
 
-impl Iterator T for ChainIterator T {
+impl Iterator T for ChainAdapter T {
   fn next(self: Self) -> T | IteratorEnd {
     if !self.on_second {
       self.first.next() match {
@@ -253,9 +253,9 @@ impl Iterator T for ChainIterator T {
 }
 
 ## Returned by `Iterator.step_by`.
-struct StepByIterator T { source: Iterator T, step: i32, started: bool }
+struct StepByAdapter T { source: Iterator T, step: i32, started: bool }
 
-impl Iterator T for StepByIterator T {
+impl Iterator T for StepByAdapter T {
   fn next(self: Self) -> T | IteratorEnd {
     skip := if self.started { self.step - 1 } else { 0 }
     self.started = true
@@ -277,9 +277,9 @@ impl Iterator T for StepByIterator T {
 }
 
 ## Returned by `Iterator.scan`.
-struct ScanIterator T B { source: Iterator T, acc: B, f: (B, T) -> B }
+struct ScanAdapter T B { source: Iterator T, acc: B, f: (B, T) -> B }
 
-impl Iterator B for ScanIterator T B {
+impl Iterator B for ScanAdapter T B {
   fn next(self: Self) -> B | IteratorEnd {
     self.source.next() match {
       case IteratorEnd {} => {
@@ -299,9 +299,9 @@ impl Iterator B for ScanIterator T B {
 }
 
 ## Returned by `Iterator.inspect`.
-struct InspectIterator T { source: Iterator T, visit: T -> void }
+struct InspectAdapter T { source: Iterator T, visit: T -> void }
 
-impl Iterator T for InspectIterator T {
+impl Iterator T for InspectAdapter T {
   fn next(self: Self) -> T | IteratorEnd {
     self.source.next() match {
       case IteratorEnd {} => {
@@ -321,9 +321,9 @@ impl Iterator T for InspectIterator T {
 
 ## The iterator of an `i32` range (`a..b`, `a...b`); counts down when the end
 ## is below the start.
-struct RangeIterator { current: i32, limit: i32, step: i32, inclusive: bool, done: bool }
+struct I32RangeIterator { current: i32, limit: i32, step: i32, inclusive: bool, done: bool }
 
-impl Iterator i32 for RangeIterator {
+impl Iterator i32 for I32RangeIterator {
   fn next(self: Self) -> i32 | IteratorEnd {
     if self.done { return IteratorEnd {} }
     current := self.current
