@@ -118,10 +118,11 @@ fn open(path: Path | String, flags: FsOpenFlags, mode: ?FsMode) -> IOError | IoH
 ## Returns a lazy iterator over text lines. Lines are normalized by
 ## BufferedReader: LF, CRLF, and bare CR terminate a line; a final
 ## unterminated line is yielded. The iterator owns the opened handle.
-## Raises IOError when the file cannot be opened (spec §6.12.4).
+## Raises IOError when the file cannot be opened (spec §6.12.4). The file
+## is read in 64 KiB chunks.
 fn lines(path: Path | String) -> FileLines {
   handle := io.unwrap(open(path, read_only(), nil))
-  FileLines { handle, reader: BufferedReader.new(handle, nil), closed: false }
+  FileLines { handle, reader: BufferedReader.new(handle, 65536), closed: false }
 }
 
 ## Metadata for `path`, following symbolic links. One host call.

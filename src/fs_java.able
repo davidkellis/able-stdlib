@@ -37,8 +37,16 @@ extern java fn fs_java_handle_size(handle: IoHandle) -> !i64 {
   catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
 }
 
-extern java fn fs_java_read_dir(path: String) -> !Array (Array String) {
-  try { return FileSystem.readDirectory(path); }
+## Five cells per entry: name, path, then "1" or "0" for directory, regular
+## file and symbolic link. One flat array crosses the host boundary instead
+## of one array per entry.
+extern java fn fs_java_read_dir(path: String) -> !Array String {
+  try {
+    String[][] rows = FileSystem.readDirectory(path);
+    String[] cells = new String[rows.length * 5];
+    for (int row = 0; row < rows.length; row++) System.arraycopy(rows[row], 0, cells, row * 5, 5);
+    return cells;
+  }
   catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
 }
 
@@ -150,10 +158,12 @@ fn fs_handle_size(handle: IoHandle) -> IOError | i64 {
 fn fs_read_dir(path: String) -> IOError | Array DirEntry {
   fs_java_read_dir(path) match {
     case error: Error => fs_java_error(error.message(), path),
-    case rows: Array (Array String) => {
-      entries: Array DirEntry := Array.new()
-      for row in rows {
-        entries.push(DirEntry { name: row.read_slot(0), path: row.read_slot(1), is_dir: row.read_slot(2) == "1", is_file: row.read_slot(3) == "1", is_symlink: row.read_slot(4) == "1" })
+    case cells: Array String => {
+      count := cells.len() // 5
+      entries: Array DirEntry := Array.with_capacity(count)
+      for row in 0...count {
+        at := row * 5
+        entries.push(DirEntry { name: cells.read_slot(at), path: cells.read_slot(at + 1), is_dir: cells.read_slot(at + 2) == "1", is_file: cells.read_slot(at + 3) == "1", is_symlink: cells.read_slot(at + 4) == "1" })
       }
       entries
     }
