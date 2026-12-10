@@ -1,0 +1,753 @@
+package sorted_tree
+
+import able.kernel.{Array, KernelHasher, Hasher}
+import able.collections.array
+import able.collections.map.{MapEntry}
+import able.core.interfaces.{Ord, Less, Equal, Greater, PartialEq, Hash, Display}
+import able.core.iteration.{Iterator, IteratorEnd}
+
+## The B+tree behind TreeMap, TreeSet, PersistentSortedMap and
+## PersistentSortedSet. Exported only so those modules can share it; use the
+## collections, not this module.
+##
+## Entries live in the leaves, in ascending key order, in two parallel arrays.
+## A branch with keys k0 .. km-1 has m + 1 children; every key under child i
+## is at least k(i-1) and less than ki. All leaves are at the same depth.
+## Nodes other than the root hold between `sorted_node_min()` and
+## `sorted_node_max()` keys, so a tree of n entries is O(log n) deep with a
+## fan-out of 17 to 33: about four levels for a million entries.
+##
+## The mutable collections change nodes in place. The persistent ones never
+## change a node that a tree already holds: they copy the nodes on the path
+## they change and share the rest. The helpers here read nodes, or build new
+## ones from copies, so both kinds can use them.
+
+## The most keys a node holds; a node that grows past it splits in two.
+fn sorted_node_max() -> i32 { 32 }
+
+## The fewest keys a node other than the root holds; a node that shrinks
+## below it borrows from or merges with a sibling.
+fn sorted_node_min() -> i32 { 16 }
+
+## A leaf: keys in ascending order and their values at the same positions.
+struct SortedLeaf K V {
+  keys: Array K,
+  values: Array V
+}
+
+## A branch: separator keys and one more child than keys.
+struct SortedBranch K V {
+  keys: Array K,
+  children: Array (SortedNode K V)
+}
+
+union SortedNode K V = SortedLeaf K V | SortedBranch K V
+
+## A node that overflowed, split into two halves around `key`, the smallest
+## key under `right`.
+struct SortedSplit K V {
+  left: SortedNode K V,
+  key: K,
+  right: SortedNode K V
+}
+
+## An empty tree: one leaf without entries.
+fn sorted_empty<K, V>() -> SortedNode K V {
+  keys: Array K := Array.new()
+  values: Array V := Array.new()
+  SortedLeaf { keys: keys, values: values }
+}
+
+## The number of keys in the node itself, not counting its subtree.
+fn sorted_node_len<K, V>(node: SortedNode K V) -> i32 {
+  node match {
+    case leaf: SortedLeaf K V => leaf.keys.len(),
+    case branch: SortedBranch K V => branch.keys.len()
+  }
+}
+
+## The first position whose key is not less than `key`. O(log m) for m keys.
+fn sorted_lower_bound<K>(keys: Array K, key: K) -> i32 where K: Ord {
+  low := 0
+  high := keys.len()
+  while low < high {
+    mid := (low + high) // 2
+    if keys.read_slot(mid).cmp(key) == Less { low = mid + 1 } else { high = mid }
+  }
+  low
+}
+
+## The first position whose key is greater than `key`; in a branch, the child
+## that would hold `key`. O(log m) for m keys.
+fn sorted_upper_bound<K>(keys: Array K, key: K) -> i32 where K: Ord {
+  low := 0
+  high := keys.len()
+  while low < high {
+    mid := (low + high) // 2
+    if keys.read_slot(mid).cmp(key) == Greater { high = mid } else { low = mid + 1 }
+  }
+  low
+}
+
+## The leaf that holds `key` if the tree does. O(log n).
+fn sorted_find_leaf<K, V>(root: SortedNode K V, key: K) -> SortedLeaf K V where K: Ord {
+  node := root
+  loop {
+    node match {
+      case branch: SortedBranch K V => { node = branch.children.read_slot(sorted_upper_bound(branch.keys, key)) },
+      case leaf: SortedLeaf K V => { return leaf }
+    }
+  }
+}
+
+## The value stored under `key`. O(log n).
+fn sorted_get<K, V>(root: SortedNode K V, key: K) -> ?V where K: Ord {
+  leaf := sorted_find_leaf(root, key)
+  index := sorted_lower_bound(leaf.keys, key)
+  if index < leaf.keys.len() && leaf.keys.read_slot(index).cmp(key) == Equal {
+    leaf.values.read_slot(index)
+  } else {
+    nil
+  }
+}
+
+## True when the tree holds `key`. O(log n).
+fn sorted_contains<K, V>(root: SortedNode K V, key: K) -> bool where K: Ord {
+  leaf := sorted_find_leaf(root, key)
+  index := sorted_lower_bound(leaf.keys, key)
+  index < leaf.keys.len() && leaf.keys.read_slot(index).cmp(key) == Equal
+}
+
+fn sorted_leaf_entry<K, V>(leaf: SortedLeaf K V, index: i32) -> MapEntry K V {
+  MapEntry { key: leaf.keys.read_slot(index), value: leaf.values.read_slot(index) }
+}
+
+## The leftmost leaf. O(log n).
+fn sorted_first_leaf<K, V>(root: SortedNode K V) -> SortedLeaf K V {
+  node := root
+  loop {
+    node match {
+      case branch: SortedBranch K V => { node = branch.children.read_slot(0) },
+      case leaf: SortedLeaf K V => { return leaf }
+    }
+  }
+}
+
+## The rightmost leaf. O(log n).
+fn sorted_last_leaf<K, V>(root: SortedNode K V) -> SortedLeaf K V {
+  node := root
+  loop {
+    node match {
+      case branch: SortedBranch K V => { node = branch.children.read_slot(branch.children.len() - 1) },
+      case leaf: SortedLeaf K V => { return leaf }
+    }
+  }
+}
+
+## The entry with the smallest key. O(log n).
+fn sorted_first<K, V>(root: SortedNode K V) -> ?MapEntry K V {
+  leaf := sorted_first_leaf(root)
+  if leaf.keys.len() == 0 { nil } else { sorted_leaf_entry(leaf, 0) }
+}
+
+## The entry with the largest key. O(log n).
+fn sorted_last<K, V>(root: SortedNode K V) -> ?MapEntry K V {
+  leaf := sorted_last_leaf(root)
+  count := leaf.keys.len()
+  if count == 0 { nil } else { sorted_leaf_entry(leaf, count - 1) }
+}
+
+## The entry with the largest key at most `key` (`strict`: less than `key`).
+## O(log n).
+fn sorted_floor<K, V>(node: SortedNode K V, key: K, strict: bool) -> ?MapEntry K V where K: Ord {
+  node match {
+    case leaf: SortedLeaf K V => {
+      bound := if strict { sorted_lower_bound(leaf.keys, key) } else { sorted_upper_bound(leaf.keys, key) }
+      if bound > 0 { sorted_leaf_entry(leaf, bound - 1) } else { nil }
+    },
+    case branch: SortedBranch K V => {
+      child := sorted_upper_bound(branch.keys, key)
+      sorted_floor(branch.children.read_slot(child), key, strict) match {
+        case nil => if child > 0 { sorted_last(branch.children.read_slot(child - 1)) } else { nil },
+        case found: MapEntry K V => found
+      }
+    }
+  }
+}
+
+## The entry with the smallest key at least `key` (`strict`: greater than
+## `key`). O(log n).
+fn sorted_ceiling<K, V>(node: SortedNode K V, key: K, strict: bool) -> ?MapEntry K V where K: Ord {
+  node match {
+    case leaf: SortedLeaf K V => {
+      bound := if strict { sorted_upper_bound(leaf.keys, key) } else { sorted_lower_bound(leaf.keys, key) }
+      if bound < leaf.keys.len() { sorted_leaf_entry(leaf, bound) } else { nil }
+    },
+    case branch: SortedBranch K V => {
+      child := sorted_upper_bound(branch.keys, key)
+      sorted_ceiling(branch.children.read_slot(child), key, strict) match {
+        case nil => if child + 1 < branch.children.len() { sorted_first(branch.children.read_slot(child + 1)) } else { nil },
+        case found: MapEntry K V => found
+      }
+    }
+  }
+}
+
+## Visits every entry in ascending key order. O(n).
+fn sorted_each_entry<K, V>(node: SortedNode K V, visit: MapEntry K V -> void) -> void {
+  node match {
+    case leaf: SortedLeaf K V => {
+      count := leaf.keys.len()
+      index := 0
+      while index < count {
+        visit(MapEntry { key: leaf.keys.read_slot(index), value: leaf.values.read_slot(index) })
+        index = index + 1
+      }
+    },
+    case branch: SortedBranch K V => {
+      count := branch.children.len()
+      index := 0
+      while index < count {
+        sorted_each_entry(branch.children.read_slot(index), visit)
+        index = index + 1
+      }
+    }
+  }
+}
+
+## Visits every key in ascending order. O(n).
+fn sorted_each_key<K, V>(node: SortedNode K V, visit: K -> void) -> void {
+  node match {
+    case leaf: SortedLeaf K V => {
+      count := leaf.keys.len()
+      index := 0
+      while index < count {
+        visit(leaf.keys.read_slot(index))
+        index = index + 1
+      }
+    },
+    case branch: SortedBranch K V => {
+      count := branch.children.len()
+      index := 0
+      while index < count {
+        sorted_each_key(branch.children.read_slot(index), visit)
+        index = index + 1
+      }
+    }
+  }
+}
+
+## A copy of the tree's nodes; keys and values are shared. O(n).
+fn sorted_copy<K, V>(node: SortedNode K V) -> SortedNode K V {
+  node match {
+    case leaf: SortedLeaf K V => SortedLeaf { keys: leaf.keys.clone_shallow(), values: leaf.values.clone_shallow() },
+    case branch: SortedBranch K V => {
+      count := branch.children.len()
+      children: Array (SortedNode K V) := Array.with_capacity(count)
+      index := 0
+      while index < count {
+        children.push(sorted_copy(branch.children.read_slot(index)))
+        index = index + 1
+      }
+      SortedBranch { keys: branch.keys.clone_shallow(), children: children }
+    }
+  }
+}
+
+## A position in a tree, moving in ascending key order. Holds the branches
+## on the path to its leaf, so each step is O(1) amortized and starting is
+## O(log n). Changing a mutable tree while a cursor walks it leaves the
+## cursor's results unspecified.
+struct SortedCursor K V {
+  path: Array (SortedBranch K V),
+  slots: Array i32,
+  leaf: SortedLeaf K V,
+  index: i32,
+  limit: ?K,
+  limit_inclusive: bool,
+  finished: bool
+}
+
+## A cursor at the smallest key.
+fn sorted_cursor<K, V>(root: SortedNode K V) -> SortedCursor K V {
+  path: Array (SortedBranch K V) := Array.new()
+  slots: Array i32 := Array.new()
+  node := root
+  loop {
+    node match {
+      case branch: SortedBranch K V => {
+        path.push(branch)
+        slots.push(0)
+        node = branch.children.read_slot(0)
+      },
+      case leaf: SortedLeaf K V => {
+        return SortedCursor { path: path, slots: slots, leaf: leaf, index: 0, limit: nil, limit_inclusive: false, finished: false }
+      }
+    }
+  }
+}
+
+## A cursor at the smallest key at least `key` (`strict`: greater than
+## `key`). O(log n).
+fn sorted_cursor_at<K, V>(root: SortedNode K V, key: K, strict: bool) -> SortedCursor K V where K: Ord {
+  path: Array (SortedBranch K V) := Array.new()
+  slots: Array i32 := Array.new()
+  node := root
+  loop {
+    node match {
+      case branch: SortedBranch K V => {
+        child := sorted_upper_bound(branch.keys, key)
+        path.push(branch)
+        slots.push(child)
+        node = branch.children.read_slot(child)
+      },
+      case leaf: SortedLeaf K V => {
+        index := if strict { sorted_upper_bound(leaf.keys, key) } else { sorted_lower_bound(leaf.keys, key) }
+        return SortedCursor { path: path, slots: slots, leaf: leaf, index: index, limit: nil, limit_inclusive: false, finished: false }
+      }
+    }
+  }
+}
+
+methods SortedCursor K V {
+  ## Stops the cursor before keys above `limit` (`inclusive`) or at or above
+  ## it.
+  fn stop_at(self: Self, limit: K, inclusive: bool) -> Self {
+    self.limit = limit
+    self.limit_inclusive = inclusive
+    self
+  }
+
+  ## Moves to the first entry of the next leaf; false when there is none.
+  fn next_leaf(self: Self) -> bool {
+    loop {
+      depth := self.path.len()
+      if depth == 0 { return false }
+      branch := self.path.read_slot(depth - 1)
+      child := self.slots.read_slot(depth - 1) + 1
+      if child < branch.children.len() {
+        self.slots.write_slot(depth - 1, child)
+        node := branch.children.read_slot(child)
+        loop {
+          node match {
+            case inner: SortedBranch K V => {
+              self.path.push(inner)
+              self.slots.push(0)
+              node = inner.children.read_slot(0)
+            },
+            case leaf: SortedLeaf K V => {
+              self.leaf = leaf
+              self.index = 0
+              return true
+            }
+          }
+        }
+      }
+      self.path.pop()
+      self.slots.pop()
+    }
+  }
+
+  ## True when the cursor is at an entry within its limit.
+  fn ready(self: Self) -> bool where K: Ord {
+    if self.finished { return false }
+    while self.index >= self.leaf.keys.len() {
+      if !self.next_leaf() {
+        self.finished = true
+        return false
+      }
+    }
+    self.limit match {
+      case nil => true,
+      case limit: K => {
+        order := self.leaf.keys.read_slot(self.index).cmp(limit)
+        if order == Less || (self.limit_inclusive && order == Equal) {
+          true
+        } else {
+          self.finished = true
+          false
+        }
+      }
+    }
+  }
+}
+
+## Entries in ascending key order, from a cursor.
+struct SortedEntries K V { cursor: SortedCursor K V }
+
+## Keys in ascending order, from a cursor.
+struct SortedKeys K V { cursor: SortedCursor K V }
+
+## Values in ascending key order, from a cursor.
+struct SortedValues K V { cursor: SortedCursor K V }
+
+impl Iterator (MapEntry K V) for SortedEntries K V where K: Ord {
+  fn next(self: Self) -> MapEntry K V | IteratorEnd {
+    cursor := self.cursor
+    if !cursor.ready() { return IteratorEnd {} }
+    entry := sorted_leaf_entry(cursor.leaf, cursor.index)
+    cursor.index = cursor.index + 1
+    entry
+  }
+}
+
+impl Iterator K for SortedKeys K V where K: Ord {
+  fn next(self: Self) -> K | IteratorEnd {
+    cursor := self.cursor
+    if !cursor.ready() { return IteratorEnd {} }
+    key := cursor.leaf.keys.read_slot(cursor.index)
+    cursor.index = cursor.index + 1
+    key
+  }
+}
+
+impl Iterator V for SortedValues K V where K: Ord {
+  fn next(self: Self) -> V | IteratorEnd {
+    cursor := self.cursor
+    if !cursor.ready() { return IteratorEnd {} }
+    value := cursor.leaf.values.read_slot(cursor.index)
+    cursor.index = cursor.index + 1
+    value
+  }
+}
+
+## True when both trees hold the same keys, by the ordering, with equal
+## values. Callers compare sizes first. O(n).
+fn sorted_entries_equal<K, V>(left: SortedNode K V, right: SortedNode K V) -> bool where K: Ord, V: PartialEq V {
+  mine := sorted_cursor(left)
+  theirs := sorted_cursor(right)
+  loop {
+    if !mine.ready() { return !theirs.ready() }
+    if !theirs.ready() { return false }
+    if mine.leaf.keys.read_slot(mine.index).cmp(theirs.leaf.keys.read_slot(theirs.index)) != Equal { return false }
+    if mine.leaf.values.read_slot(mine.index) != theirs.leaf.values.read_slot(theirs.index) { return false }
+    mine.index = mine.index + 1
+    theirs.index = theirs.index + 1
+  }
+}
+
+## True when both trees hold the same keys, by the ordering. Callers compare
+## sizes first. O(n).
+fn sorted_keys_equal<K, V>(left: SortedNode K V, right: SortedNode K V) -> bool where K: Ord {
+  mine := sorted_cursor(left)
+  theirs := sorted_cursor(right)
+  loop {
+    if !mine.ready() { return !theirs.ready() }
+    if !theirs.ready() { return false }
+    if mine.leaf.keys.read_slot(mine.index).cmp(theirs.leaf.keys.read_slot(theirs.index)) != Equal { return false }
+    mine.index = mine.index + 1
+    theirs.index = theirs.index + 1
+  }
+}
+
+## Hashes the entries as the hash-based maps do: entry hashes combined with
+## XOR, then the count. O(n).
+fn sorted_hash_entries<K, V>(root: SortedNode K V, count: i32, hasher: Hasher) -> void where K: Hash, V: Hash {
+  combined: u64 := 0_u64
+  sorted_each_entry(root, fn(entry: MapEntry K V) -> void {
+    element := KernelHasher.new()
+    entry.key.hash(element)
+    entry.value.hash(element)
+    combined = combined .^ element.finish()
+  })
+  hasher.write_i32(count)
+  hasher.write_u64(combined)
+}
+
+## Hashes the keys as the hash-based sets do: key hashes combined with XOR,
+## then the count. O(n).
+fn sorted_hash_keys<K, V>(root: SortedNode K V, count: i32, hasher: Hasher) -> void where K: Hash {
+  combined: u64 := 0_u64
+  sorted_each_key(root, fn(key: K) -> void {
+    element := KernelHasher.new()
+    key.hash(element)
+    combined = combined .^ element.finish()
+  })
+  hasher.write_i32(count)
+  hasher.write_u64(combined)
+}
+
+## `{k: v, ...}` in key order. O(n).
+fn sorted_entries_text<K, V>(root: SortedNode K V) -> String where K: Display, V: Display {
+  text := "{"
+  first := true
+  sorted_each_entry(root, fn(entry: MapEntry K V) -> void {
+    if !first { text = text + ", " }
+    first = false
+    text = text + entry.key.to_string() + ": " + entry.value.to_string()
+  })
+  text + "}"
+}
+
+## `{k, ...}` in key order. O(n).
+fn sorted_keys_text<K, V>(root: SortedNode K V) -> String where K: Display {
+  text := "{"
+  first := true
+  sorted_each_key(root, fn(key: K) -> void {
+    if !first { text = text + ", " }
+    first = false
+    text = text + key.to_string()
+  })
+  text + "}"
+}
+
+## Inserts `value` at `index`, moving later elements up. O(m) for m elements.
+fn sorted_array_insert<T>(items: Array T, index: i32, value: T) -> void {
+  count := items.len()
+  items.push(value)
+  position := count
+  while position > index {
+    items.write_slot(position, items.read_slot(position - 1))
+    position = position - 1
+  }
+  items.write_slot(index, value)
+}
+
+## Removes and returns the element at `index`, moving later elements down.
+## O(m) for m elements.
+fn sorted_array_remove<T>(items: Array T, index: i32) -> T {
+  removed := items.read_slot(index)
+  count := items.len()
+  position := index + 1
+  while position < count {
+    items.write_slot(position - 1, items.read_slot(position))
+    position = position + 1
+  }
+  items.pop()
+  removed
+}
+
+## A new array of `items[start, end)`.
+fn sorted_array_slice<T>(items: Array T, start: i32, end: i32) -> Array T {
+  result: Array T := Array.with_capacity(end - start)
+  position := start
+  while position < end {
+    result.push(items.read_slot(position))
+    position = position + 1
+  }
+  result
+}
+
+## A new array of `items` with `value` inserted at `index`.
+fn sorted_array_inserted<T>(items: Array T, index: i32, value: T) -> Array T {
+  count := items.len()
+  result: Array T := Array.with_capacity(count + 1)
+  position := 0
+  while position < index {
+    result.push(items.read_slot(position))
+    position = position + 1
+  }
+  result.push(value)
+  while position < count {
+    result.push(items.read_slot(position))
+    position = position + 1
+  }
+  result
+}
+
+## A new array of `items` without the element at `index`.
+fn sorted_array_removed<T>(items: Array T, index: i32) -> Array T {
+  count := items.len()
+  result: Array T := Array.with_capacity(count - 1)
+  position := 0
+  while position < count {
+    if position != index { result.push(items.read_slot(position)) }
+    position = position + 1
+  }
+  result
+}
+
+## A new array of `items` with the element at `index` replaced by `value`.
+fn sorted_array_replaced<T>(items: Array T, index: i32, value: T) -> Array T {
+  result := items.clone_shallow()
+  result.write_slot(index, value)
+  result
+}
+
+## A new array of `left` followed by `right`.
+fn sorted_array_joined<T>(left: Array T, right: Array T) -> Array T {
+  result: Array T := Array.with_capacity(left.len() + right.len())
+  for value in left { result.push(value) }
+  for value in right { result.push(value) }
+  result
+}
+
+## A new array of `left`, then `middle`, then `right`.
+fn sorted_array_joined_around<T>(left: Array T, middle: T, right: Array T) -> Array T {
+  result: Array T := Array.with_capacity(left.len() + right.len() + 1)
+  for value in left { result.push(value) }
+  result.push(middle)
+  for value in right { result.push(value) }
+  result
+}
+
+## Splits an overfull leaf's arrays into two new leaves.
+fn sorted_split_leaf<K, V>(keys: Array K, values: Array V) -> SortedSplit K V {
+  count := keys.len()
+  half := count // 2
+  right_keys := sorted_array_slice(keys, half, count)
+  SortedSplit {
+    left: SortedLeaf { keys: sorted_array_slice(keys, 0, half), values: sorted_array_slice(values, 0, half) },
+    key: right_keys.read_slot(0),
+    right: SortedLeaf { keys: right_keys, values: sorted_array_slice(values, half, count) }
+  }
+}
+
+## Splits an overfull branch's arrays into two new branches; the middle key
+## moves up.
+fn sorted_split_branch<K, V>(keys: Array K, children: Array (SortedNode K V)) -> SortedSplit K V {
+  count := keys.len()
+  half := count // 2
+  SortedSplit {
+    left: SortedBranch { keys: sorted_array_slice(keys, 0, half), children: sorted_array_slice(children, 0, half + 1) },
+    key: keys.read_slot(half),
+    right: SortedBranch { keys: sorted_array_slice(keys, half + 1, count), children: sorted_array_slice(children, half + 1, count + 1) }
+  }
+}
+
+## A new root above the two halves of a split root.
+fn sorted_grown_root<K, V>(split: SortedSplit K V) -> SortedNode K V {
+  keys: Array K := Array.with_capacity(1)
+  keys.push(split.key)
+  children: Array (SortedNode K V) := Array.with_capacity(2)
+  children.push(split.left)
+  children.push(split.right)
+  SortedBranch { keys: keys, children: children }
+}
+
+## The root after a removal: a branch left without keys gives way to its
+## only child.
+fn sorted_shrunk_root<K, V>(root: SortedNode K V) -> SortedNode K V {
+  root match {
+    case branch: SortedBranch K V => if branch.keys.len() == 0 { branch.children.read_slot(0) } else { root },
+    case _ => root
+  }
+}
+
+## A new branch like `branch` with child `index` replaced by `child`, which
+## holds fewer than `sorted_node_min()` keys. The child borrows a key from a
+## sibling that can spare one or else merges with a sibling. Siblings are
+## copied, never changed, so persistent trees can share them. O(m) for the
+## node size m.
+fn sorted_rebalanced<K, V>(branch: SortedBranch K V, index: i32, child: SortedNode K V) -> SortedBranch K V {
+  keys := branch.keys
+  children := branch.children
+  if index > 0 && sorted_node_len(children.read_slot(index - 1)) > sorted_node_min() {
+    pair := sorted_borrow_from_left(children.read_slot(index - 1), keys.read_slot(index - 1), child)
+    replaced := sorted_array_replaced(children, index - 1, pair.left)
+    replaced.write_slot(index, pair.right)
+    return SortedBranch { keys: sorted_array_replaced(keys, index - 1, pair.key), children: replaced }
+  }
+  if index + 1 < children.len() && sorted_node_len(children.read_slot(index + 1)) > sorted_node_min() {
+    pair := sorted_borrow_from_right(child, keys.read_slot(index), children.read_slot(index + 1))
+    replaced := sorted_array_replaced(children, index, pair.left)
+    replaced.write_slot(index + 1, pair.right)
+    return SortedBranch { keys: sorted_array_replaced(keys, index, pair.key), children: replaced }
+  }
+  if index > 0 {
+    merged := sorted_merged(children.read_slot(index - 1), keys.read_slot(index - 1), child)
+    remaining := sorted_array_removed(children, index)
+    remaining.write_slot(index - 1, merged)
+    return SortedBranch { keys: sorted_array_removed(keys, index - 1), children: remaining }
+  }
+  merged := sorted_merged(child, keys.read_slot(index), children.read_slot(index + 1))
+  remaining := sorted_array_removed(children, index + 1)
+  remaining.write_slot(index, merged)
+  SortedBranch { keys: sorted_array_removed(keys, index), children: remaining }
+}
+
+## Moves the last entry or child of `left` to the front of `right`;
+## `separator` is the key between them in the parent.
+private fn sorted_borrow_from_left<K, V>(left: SortedNode K V, separator: K, right: SortedNode K V) -> SortedSplit K V {
+  left match {
+    case donor: SortedLeaf K V => {
+      taker := sorted_as_leaf(right)
+      last := donor.keys.len() - 1
+      moved := donor.keys.read_slot(last)
+      SortedSplit {
+        left: SortedLeaf { keys: sorted_array_slice(donor.keys, 0, last), values: sorted_array_slice(donor.values, 0, last) },
+        key: moved,
+        right: SortedLeaf {
+          keys: sorted_array_inserted(taker.keys, 0, moved),
+          values: sorted_array_inserted(taker.values, 0, donor.values.read_slot(last))
+        }
+      }
+    },
+    case donor: SortedBranch K V => {
+      taker := sorted_as_branch(right)
+      last := donor.keys.len() - 1
+      SortedSplit {
+        left: SortedBranch { keys: sorted_array_slice(donor.keys, 0, last), children: sorted_array_slice(donor.children, 0, last + 1) },
+        key: donor.keys.read_slot(last),
+        right: SortedBranch {
+          keys: sorted_array_inserted(taker.keys, 0, separator),
+          children: sorted_array_inserted(taker.children, 0, donor.children.read_slot(last + 1))
+        }
+      }
+    }
+  }
+}
+
+## Moves the first entry or child of `right` to the end of `left`;
+## `separator` is the key between them in the parent.
+private fn sorted_borrow_from_right<K, V>(left: SortedNode K V, separator: K, right: SortedNode K V) -> SortedSplit K V {
+  right match {
+    case donor: SortedLeaf K V => {
+      taker := sorted_as_leaf(left)
+      count := donor.keys.len()
+      SortedSplit {
+        left: SortedLeaf {
+          keys: sorted_array_inserted(taker.keys, taker.keys.len(), donor.keys.read_slot(0)),
+          values: sorted_array_inserted(taker.values, taker.values.len(), donor.values.read_slot(0))
+        },
+        key: donor.keys.read_slot(1),
+        right: SortedLeaf { keys: sorted_array_slice(donor.keys, 1, count), values: sorted_array_slice(donor.values, 1, count) }
+      }
+    },
+    case donor: SortedBranch K V => {
+      taker := sorted_as_branch(left)
+      count := donor.keys.len()
+      SortedSplit {
+        left: SortedBranch {
+          keys: sorted_array_inserted(taker.keys, taker.keys.len(), separator),
+          children: sorted_array_inserted(taker.children, taker.children.len(), donor.children.read_slot(0))
+        },
+        key: donor.keys.read_slot(0),
+        right: SortedBranch { keys: sorted_array_slice(donor.keys, 1, count), children: sorted_array_slice(donor.children, 1, count + 1) }
+      }
+    }
+  }
+}
+
+## One node holding `left`, then `right`; `separator` is the key between
+## them in the parent.
+private fn sorted_merged<K, V>(left: SortedNode K V, separator: K, right: SortedNode K V) -> SortedNode K V {
+  left match {
+    case first: SortedLeaf K V => {
+      second := sorted_as_leaf(right)
+      SortedLeaf { keys: sorted_array_joined(first.keys, second.keys), values: sorted_array_joined(first.values, second.values) }
+    },
+    case first: SortedBranch K V => {
+      second := sorted_as_branch(right)
+      SortedBranch {
+        keys: sorted_array_joined_around(first.keys, separator, second.keys),
+        children: sorted_array_joined(first.children, second.children)
+      }
+    }
+  }
+}
+
+## Siblings are at the same depth, so a leaf's sibling is a leaf.
+private fn sorted_as_leaf<K, V>(node: SortedNode K V) -> SortedLeaf K V {
+  node match {
+    case leaf: SortedLeaf K V => leaf,
+    case _: SortedBranch K V => { raise "sorted tree: a leaf's sibling is a branch" }
+  }
+}
+
+private fn sorted_as_branch<K, V>(node: SortedNode K V) -> SortedBranch K V {
+  node match {
+    case branch: SortedBranch K V => branch,
+    case _: SortedLeaf K V => { raise "sorted tree: a branch's sibling is a leaf" }
+  }
+}

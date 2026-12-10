@@ -5,8 +5,85 @@ import able.kernel.{Array}
 import able.collections.array
 import able.collections.tree_map.{TreeMap}
 import able.collections.map.{MapEntry}
+import able.core.iteration.{Iterator}
 import able.collections.hash_map.{HashMap}
 import able.collections.tree_set.{TreeSet}
+import able.collections.sorted_tree.{SortedNode, SortedLeaf, SortedBranch, sorted_node_min, sorted_node_max}
+
+## Checks the B+tree invariants below `node`: ascending keys inside
+## [low, high), node sizes, one more child than keys, leaves at one depth.
+## Returns the depth of the leaves.
+fn check_node<V>(node: SortedNode i32 V, low: ?i32, high: ?i32, is_root: bool) -> i32 {
+  keys := node match {
+    case leaf: SortedLeaf i32 V => leaf.keys,
+    case branch: SortedBranch i32 V => branch.keys
+  }
+  count := keys.len()
+  if !is_root && (count < sorted_node_min() || count > sorted_node_max()) { raise `node size ${count}` }
+  index := 0
+  while index < count {
+    key := keys.read_slot(index)
+    if index > 0 && keys.read_slot(index - 1) >= key { raise "keys out of order" }
+    low match { case nil => {}, case bound: i32 => { if key < bound { raise "key below its subtree bound" } } }
+    high match { case nil => {}, case bound: i32 => { if key >= bound { raise "key above its subtree bound" } } }
+    index = index + 1
+  }
+  node match {
+    case leaf: SortedLeaf i32 V => {
+      if leaf.values.len() != count { raise "values out of step with keys" }
+      1
+    },
+    case branch: SortedBranch i32 V => {
+      if count == 0 { raise "branch without keys" }
+      if branch.children.len() != count + 1 { raise "children out of step with keys" }
+      depth := 0
+      child := 0
+      while child <= count {
+        child_low: ?i32 := if child == 0 { low } else { keys.read_slot(child - 1) }
+        child_high: ?i32 := if child == count { high } else { keys.read_slot(child) }
+        child_depth := check_node(branch.children.read_slot(child), child_low, child_high, false)
+        if child > 0 && child_depth != depth { raise "leaves at different depths" }
+        depth = child_depth
+        child = child + 1
+      }
+      depth + 1
+    }
+  }
+}
+
+## Checks the invariants and returns the tree's depth.
+fn check_tree(map: TreeMap i32 i32) -> i32 { check_node(map.root, nil, nil, true) }
+
+## A pseudo-random sequence of keys in [0, bound).
+fn shuffled_keys(count: i32, bound: i32, seed: i64) -> Array i32 {
+  state := seed
+  result: Array i32 := Array.with_capacity(count)
+  index := 0
+  while index < count {
+    state = (state * 1103515245_i64 + 12345_i64) % 2147483648_i64
+    result.push(((state .>> 8) % (bound as i64)) as i32)
+    index = index + 1
+  }
+  result
+}
+
+fn entry_keys(entries: Iterator (MapEntry i32 i32)) -> Array i32 {
+  result: Array i32 := Array.new()
+  for entry in entries { result.push(entry.key) }
+  result
+}
+
+fn key_of(entry: ?MapEntry i32 i32) -> ?i32 { entry?.key }
+
+fn evens(count: i32) -> TreeMap i32 i32 {
+  map: TreeMap i32 i32 := TreeMap.new()
+  index := 0
+  while index < count {
+    map.set(index * 2, index)
+    index = index + 1
+  }
+  map
+}
 
 describe("TreeMap") { suite =>
   suite.it("inserts, updates, and retrieves entries") { _ctx =>
@@ -70,5 +147,155 @@ describe("TreeMap") { suite =>
     expect(counts.get(b)).to(eq(7))
     b.set("z", 0)
     expect(counts.contains(b)).to(be_false())
+  }
+
+  suite.it("answers navigation queries on empty and one-entry maps") { _ctx =>
+    map: TreeMap i32 i32 := TreeMap.new()
+    expect(key_of(map.first())).to(eq(nil))
+    expect(key_of(map.last())).to(eq(nil))
+    expect(key_of(map.pop_first())).to(eq(nil))
+    expect(key_of(map.pop_last())).to(eq(nil))
+    expect(key_of(map.floor(3))).to(eq(nil))
+    expect(key_of(map.ceiling(3))).to(eq(nil))
+    expect(entry_keys(map.between(0, 10)).len()).to(eq(0))
+    expect(map.remove(3)).to(eq(nil))
+    map.set(5, 50)
+    expect(key_of(map.floor(5))).to(eq(5))
+    expect(key_of(map.floor(4))).to(eq(nil))
+    expect(key_of(map.lower(5))).to(eq(nil))
+    expect(key_of(map.ceiling(5))).to(eq(5))
+    expect(key_of(map.higher(5))).to(eq(nil))
+    expect(key_of(map.higher(4))).to(eq(5))
+    expect(key_of(map.pop_last())).to(eq(5))
+    expect(map.is_empty()).to(be_truthy())
+  }
+
+  suite.it("finds floor, ceiling, lower and higher across many nodes") { _ctx =>
+    map := evens(2000)
+    expect(check_tree(map) > 0).to(be_truthy())
+    expect(key_of(map.floor(1001))).to(eq(1000))
+    expect(key_of(map.floor(1000))).to(eq(1000))
+    expect(key_of(map.lower(1000))).to(eq(998))
+    expect(key_of(map.ceiling(1001))).to(eq(1002))
+    expect(key_of(map.ceiling(1002))).to(eq(1002))
+    expect(key_of(map.higher(1002))).to(eq(1004))
+    expect(key_of(map.floor(-1))).to(eq(nil))
+    expect(key_of(map.lower(0))).to(eq(nil))
+    expect(key_of(map.ceiling(3999))).to(eq(nil))
+    expect(key_of(map.higher(3998))).to(eq(nil))
+    expect(key_of(map.floor(100000))).to(eq(3998))
+    expect(key_of(map.ceiling(-5))).to(eq(0))
+    probe := 1
+    while probe < 3998 {
+      expect(key_of(map.floor(probe))).to(eq(probe - 1))
+      expect(key_of(map.higher(probe))).to(eq(probe + 1))
+      probe = probe + 66
+    }
+  }
+
+  suite.it("iterates key ranges, half-open and inclusive") { _ctx =>
+    map := evens(500)
+    expect(entry_keys(map.between(10, 20)) == [10, 12, 14, 16, 18]).to(be_truthy())
+    expect(entry_keys(map.between(11, 19)) == [12, 14, 16, 18]).to(be_truthy())
+    expect(entry_keys(map.between_inclusive(10, 20)) == [10, 12, 14, 16, 18, 20]).to(be_truthy())
+    expect(entry_keys(map.between(20, 10)).len()).to(eq(0))
+    expect(entry_keys(map.between(5000, 6000)).len()).to(eq(0))
+    expect(entry_keys(map.starting_at(990)) == [990, 992, 994, 996, 998]).to(be_truthy())
+    expect(entry_keys(map.between(-100, 1000)).len()).to(eq(500))
+    wide := entry_keys(map.between(100, 900))
+    expect(wide.len()).to(eq(400))
+    expect(wide.get(0)).to(eq(100))
+    expect(wide.get(399)).to(eq(898))
+    keys: Array i32 := Array.new()
+    for key in map.keys() { keys.push(key) }
+    expect(keys.len()).to(eq(500))
+    total := 0
+    for value in map.values() { total = total + value }
+    expect(total).to(eq(124750))
+    through_iterator := entry_keys(map.iterator())
+    expect(through_iterator == keys).to(be_truthy())
+  }
+
+  suite.it("pops entries from both ends in order") { _ctx =>
+    map := evens(100)
+    expect(key_of(map.pop_first())).to(eq(0))
+    expect(key_of(map.pop_last())).to(eq(198))
+    expect(map.len()).to(eq(98))
+    previous := 0
+    while !map.is_empty() {
+      key := key_of(map.pop_first())!!
+      expect(key > previous).to(be_truthy())
+      previous = key
+    }
+    expect(previous).to(eq(196))
+    expect(check_tree(map) > 0).to(be_truthy())
+  }
+
+  suite.it("stays balanced and correct under random inserts and removals") { _ctx =>
+    map: TreeMap i32 i32 := TreeMap.new()
+    present: Array bool := Array.with_capacity(3000)
+    index := 0
+    while index < 3000 {
+      present.push(false)
+      index = index + 1
+    }
+    expected_len := 0
+    for key in shuffled_keys(4000, 3000, 7_i64) {
+      if !present.read_slot(key) { expected_len = expected_len + 1 }
+      present.write_slot(key, true)
+      map.set(key, key * 10)
+    }
+    expect(check_tree(map)).to(eq(3))
+    expect(map.len()).to(eq(expected_len))
+    for key in shuffled_keys(5000, 3000, 11_i64) {
+      removed := map.remove(key)
+      if present.read_slot(key) {
+        expect(removed).to(eq(key * 10))
+        expected_len = expected_len - 1
+      } else {
+        expect(removed).to(eq(nil))
+      }
+      present.write_slot(key, false)
+    }
+    expect(check_tree(map) > 0).to(be_truthy())
+    expect(map.len()).to(eq(expected_len))
+    model: Array i32 := Array.new()
+    key := 0
+    while key < 3000 {
+      if present.read_slot(key) { model.push(key) }
+      expect(map.contains(key)).to(eq(present.read_slot(key)))
+      key = key + 1
+    }
+    expect(entry_keys(map.iterator()) == model).to(be_truthy())
+    for remaining in model { map.remove(remaining) }
+    expect(check_tree(map) > 0).to(be_truthy())
+    expect(map.len()).to(eq(0))
+    expect(entry_keys(map.iterator()).len()).to(eq(0))
+  }
+
+  suite.it("clones independently and prints in key order") { _ctx =>
+    map := evens(300)
+    copy := map.clone()
+    copy.set(1, 1)
+    copy.remove(0)
+    expect(map.contains(1)).to(be_false())
+    expect(map.contains(0)).to(be_truthy())
+    expect(copy.len()).to(eq(300))
+    expect(check_tree(copy) > 0).to(be_truthy())
+    small: TreeMap i32 String := TreeMap.new()
+    expect(small.to_string()).to(eq("{}"))
+    small.set(2, "b")
+    small.set(1, "a")
+    expect(small.to_string()).to(eq("{1: a, 2: b}"))
+    expect(`${small}`).to(eq("{1: a, 2: b}"))
+  }
+
+  suite.it("builds through Default and Extend") { _ctx =>
+    entries := [MapEntry { key: 3, value: 30 }, MapEntry { key: 1, value: 10 }, MapEntry { key: 3, value: 31 }]
+    map: TreeMap i32 i32 := TreeMap.from(entries)
+    expect(map.len()).to(eq(2))
+    expect(map.get(3)).to(eq(31))
+    collected: TreeMap i32 i32 := entries.lazy().collect()
+    expect(collected == map).to(be_truthy())
   }
 }

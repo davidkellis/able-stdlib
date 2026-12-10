@@ -6,6 +6,13 @@ import able.collections.array
 import able.collections.tree_set.{TreeSet}
 import able.collections.hash_map.{HashMap}
 import able.collections.list.{List}
+import able.core.iteration.{Iterator}
+
+fn collect(values: Iterator i32) -> Array i32 {
+  result: Array i32 := Array.new()
+  for value in values { result.push(value) }
+  result
+}
 
 describe("TreeSet") { suite =>
   suite.it("inserts unique values and iterates in order") { _ctx =>
@@ -46,5 +53,78 @@ describe("TreeSet") { suite =>
     counts.set(a, 7)
     expect(counts.get(TreeSet.from([2, 3, 1]))).to(eq(7))
     expect(counts.contains(TreeSet.from([1, 2]))).to(be_false())
+  }
+
+  suite.it("navigates, pops and iterates ranges") { _ctx =>
+    set: TreeSet i32 := TreeSet.new()
+    expect(set.first()).to(eq(nil))
+    expect(set.pop_first()).to(eq(nil))
+    expect(set.floor(4)).to(eq(nil))
+    index := 0
+    while index < 1000 {
+      set.add(index * 3)
+      index = index + 1
+    }
+    expect(set.floor(10)).to(eq(9))
+    expect(set.lower(9)).to(eq(6))
+    expect(set.ceiling(10)).to(eq(12))
+    expect(set.higher(12)).to(eq(15))
+    expect(set.higher(2997)).to(eq(nil))
+    expect(set.lower(0)).to(eq(nil))
+    expect(collect(set.between(10, 22)) == [12, 15, 18, 21]).to(be_truthy())
+    expect(collect(set.between_inclusive(12, 21)) == [12, 15, 18, 21]).to(be_truthy())
+    expect(collect(set.starting_at(2990)) == [2991, 2994, 2997]).to(be_truthy())
+    expect(set.pop_first()).to(eq(0))
+    expect(set.pop_last()).to(eq(2997))
+    expect(set.len()).to(eq(998))
+    expect(set.first()).to(eq(3))
+    expect(set.last()).to(eq(2994))
+  }
+
+  suite.it("keeps order under many adds and removes") { _ctx =>
+    set: TreeSet i32 := TreeSet.new()
+    index := 0
+    while index < 3000 {
+      expect(set.add((index * 7919) % 3000)).to(be_truthy())
+      index = index + 1
+    }
+    expect(set.add(5)).to(be_false())
+    index = 0
+    while index < 3000 {
+      if index % 3 != 0 { expect(set.remove(index)).to(be_truthy()) }
+      index = index + 1
+    }
+    expect(set.remove(1)).to(be_false())
+    expect(set.len()).to(eq(1000))
+    previous := -3
+    count := 0
+    for value in set {
+      expect(value).to(eq(previous + 3))
+      previous = value
+      count = count + 1
+    }
+    expect(count).to(eq(1000))
+    expect(collect(set.iterator()).len()).to(eq(1000))
+  }
+
+  suite.it("supports set algebra, Enumerable and Display") { _ctx =>
+    a: TreeSet i32 := TreeSet.from([1, 2, 3, 4])
+    b: TreeSet i32 := TreeSet.from([3, 4, 5])
+    expect(collect(a.union(b).iterator()) == [1, 2, 3, 4, 5]).to(be_truthy())
+    expect(collect(a.intersection(b).iterator()) == [3, 4]).to(be_truthy())
+    expect(collect(a.difference(b).iterator()) == [1, 2]).to(be_truthy())
+    expect(collect(a.symmetric_difference(b).iterator()) == [1, 2, 5]).to(be_truthy())
+    expect(TreeSet.from([3, 4]).is_subset(a)).to(be_truthy())
+    expect(a.is_superset(b)).to(be_false())
+    doubled := a.map { value => value * 2 }
+    expect(collect(doubled.iterator()) == [2, 4, 6, 8]).to(be_truthy())
+    odd := a.filter { value => value % 2 == 1 }
+    expect(odd.len()).to(eq(2))
+    duplicate: TreeSet i32 := a.clone()
+    duplicate.add(9)
+    expect(a.contains(9)).to(be_false())
+    expect(a.to_string()).to(eq("{1, 2, 3, 4}"))
+    empty: TreeSet i32 := TreeSet.new()
+    expect(empty.to_string()).to(eq("{}"))
   }
 }

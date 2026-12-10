@@ -1,159 +1,202 @@
 package tree_set
-import able.collections.tree_map.*
-import able.kernel.{Array, KernelHasher, Eq, Hash, Hasher}
+import able.collections.tree_map.{TreeMap}
+import able.collections.map.{MapEntry}
+import able.kernel.{Array, Eq, Hash, Hasher}
 import able.collections.array
 import able.collections.set.{Set}
 import able.core.iteration.{Iterable, Iterator, Enumerable}
-import able.core.interfaces.{Ord, Clone, Default, Extend}
-
-## A mutable set ordered by value. Iteration visits values in ascending order.
-struct TreeSet T where T: Ord {
-  map: TreeMap T bool
+import able.core.interfaces.{Ord, Clone, Default, Extend, Display}
+import able.collections.sorted_tree.{
+  SortedKeys, sorted_cursor, sorted_cursor_at, sorted_each_key, sorted_keys_equal,
+  sorted_hash_keys, sorted_keys_text
 }
 
-methods TreeSet T where T: Ord + Clone {
+## A mutable set ordered by value: a TreeMap of the values (a B+tree).
+## Iteration visits values in ascending order. Values need `Ord`; two values
+## are the same when `cmp` says Equal. `add`, `remove` and `contains` are
+## O(log n); iterating is O(1) per value. Changing the set while iterating
+## it leaves the iteration's results unspecified.
+struct TreeSet T where T: Ord {
+  map: TreeMap T void
+}
+
+methods TreeSet T where T: Ord {
+  ## An empty set. O(1).
   fn new() -> TreeSet T {
-    map: TreeMap T bool := TreeMap.new()
+    map: TreeMap T void := TreeMap.new()
     TreeSet { map: map }
   }
 
-  ## A set of the distinct `items`.
+  ## A set of the distinct `items`. O(n log n).
   fn from(items: Iterable T) -> TreeSet T {
     result: TreeSet T := TreeSet.new()
     for item in items { result.add(item) }
     result
   }
 
+  ## The number of values. O(1).
   fn len(self: Self) -> i32 { self.map.len() }
 
+  ## O(1).
   fn is_empty(self: Self) -> bool { self.map.is_empty() }
 
-  ## Adds the value; true when it was not already present.
+  ## Adds the value; true when it was not already present. A value already
+  ## present is kept. O(log n).
   fn add(self: Self, value: T) -> bool {
-    existed := self.map.contains(value)
-    self.map.set(value, true)
-    !existed
+    before := self.map.len()
+    self.map.set(value, void)
+    self.map.len() != before
   }
 
-  ## Removes the value; true when it was present.
-  fn remove(self: Self, value: T) -> bool { self.map.remove(value) != nil }
+  ## Removes the value; true when it was present. O(log n).
+  fn remove(self: Self, value: T) -> bool {
+    before := self.map.len()
+    self.map.remove(value)
+    self.map.len() != before
+  }
 
   ## O(log n).
   fn contains(self: Self, value: T) -> bool { self.map.contains(value) }
 
-  ## The smallest value.
-  fn first(self: Self) -> ?T {
-    self.map.first() match {
-      case nil => nil,
-      case entry => entry.key
-    }
+  ## The smallest value. O(log n).
+  fn first(self: Self) -> ?T { self.map.first()?.key }
+
+  ## The largest value. O(log n).
+  fn last(self: Self) -> ?T { self.map.last()?.key }
+
+  ## Removes and returns the smallest value. O(log n).
+  fn pop_first(self: Self) -> ?T { self.map.pop_first()?.key }
+
+  ## Removes and returns the largest value. O(log n).
+  fn pop_last(self: Self) -> ?T { self.map.pop_last()?.key }
+
+  ## The largest value at most `value`. O(log n).
+  fn floor(self: Self, value: T) -> ?T { self.map.floor(value)?.key }
+
+  ## The smallest value at least `value`. O(log n).
+  fn ceiling(self: Self, value: T) -> ?T { self.map.ceiling(value)?.key }
+
+  ## The largest value less than `value`. O(log n).
+  fn lower(self: Self, value: T) -> ?T { self.map.lower(value)?.key }
+
+  ## The smallest value greater than `value`. O(log n).
+  fn higher(self: Self, value: T) -> ?T { self.map.higher(value)?.key }
+
+  ## The values from `from` up to but not including `until`, in order,
+  ## lazily. O(log n) to start, then O(1) per value.
+  fn between(self: Self, from: T, until: T) -> (Iterator T) {
+    SortedKeys { cursor: sorted_cursor_at(self.map.root, from, false).stop_at(until, false) }
   }
 
-  ## The largest value.
-  fn last(self: Self) -> ?T {
-    self.map.last() match {
-      case nil => nil,
-      case entry => entry.key
-    }
+  ## The values from `from` to `to`, both included, in order, lazily.
+  ## O(log n) to start, then O(1) per value.
+  fn between_inclusive(self: Self, from: T, to: T) -> (Iterator T) {
+    SortedKeys { cursor: sorted_cursor_at(self.map.root, from, false).stop_at(to, true) }
   }
 
+  ## The values at least `from`, in order, lazily. O(log n) to start, then
+  ## O(1) per value.
+  fn starting_at(self: Self, from: T) -> (Iterator T) {
+    SortedKeys { cursor: sorted_cursor_at(self.map.root, from, false) }
+  }
+
+  ## Removes every value. O(1).
   fn clear(self: Self) -> void { self.map.clear() }
 
-  ## Values in either set.
+  ## Values in either set. O(m log(n + m)) for m values in `other`.
   fn union(self: Self, other: TreeSet T) -> TreeSet T {
     result := self.clone()
     for value in other { result.add(value) }
     result
   }
 
-  ## Values in both sets.
+  ## Values in both sets. O(n log m).
   fn intersection(self: Self, other: TreeSet T) -> TreeSet T {
     result: TreeSet T := TreeSet.new()
     for value in self { if other.contains(value) { result.add(value) } }
     result
   }
 
-  ## Values in this set but not in `other`.
+  ## Values in this set but not in `other`. O(n log m).
   fn difference(self: Self, other: TreeSet T) -> TreeSet T {
     result: TreeSet T := TreeSet.new()
     for value in self { if !other.contains(value) { result.add(value) } }
     result
   }
 
-  ## Values in exactly one of the sets.
+  ## Values in exactly one of the sets. O((n + m) log(n + m)).
   fn symmetric_difference(self: Self, other: TreeSet T) -> TreeSet T {
     result := self.difference(other)
     for value in other { if !self.contains(value) { result.add(value) } }
     result
   }
 
-  ## True when every value is also in `other`.
+  ## True when every value is also in `other`. O(n log m).
   fn is_subset(self: Self, other: TreeSet T) -> bool {
     self.all { value => other.contains(value) }
   }
 
-  ## True when every value of `other` is also in this set.
+  ## True when every value of `other` is also in this set. O(m log n).
   fn is_superset(self: Self, other: TreeSet T) -> bool { other.is_subset(self) }
 }
 
-impl Set T for TreeSet T where T: Ord + Clone {
+impl Set T for TreeSet T where T: Ord {
   fn add(self: Self, value: T) -> bool {
-    existed := self.map.contains(value)
-    self.map.set(value, true)
-    !existed
+    before := self.map.len()
+    self.map.set(value, void)
+    self.map.len() != before
   }
-  fn remove(self: Self, value: T) -> bool { self.map.remove(value) != nil }
+  fn remove(self: Self, value: T) -> bool {
+    before := self.map.len()
+    self.map.remove(value)
+    self.map.len() != before
+  }
   fn contains(self: Self, value: T) -> bool { self.map.contains(value) }
   fn len(self: Self) -> i32 { self.map.len() }
   fn clear(self: Self) -> void { self.map.clear() }
 }
 
-impl Default for TreeSet T where T: Ord + Clone {
+impl Default for TreeSet T where T: Ord {
   fn default() -> TreeSet T { TreeSet.new() }
 }
 
-impl Extend T for TreeSet T where T: Ord + Clone {
+impl Extend T for TreeSet T where T: Ord {
+  ## Adds the value in place and returns the set. O(log n).
   fn extend(self: Self, value: T) -> Self {
     self.add(value)
     self
   }
 }
 
-impl Clone for TreeSet T where T: Ord + Clone {
+## A set with its own nodes; the values are shared. O(n).
+impl Clone for TreeSet T where T: Ord {
   fn clone(self: Self) -> TreeSet T { TreeSet { map: self.map.clone() } }
 }
 
-impl Iterable T for TreeSet T where T: Ord + Clone {
-  fn each(self: Self, visit: T -> void) -> void {
-    for entry in self.map { visit(entry.key) }
-  }
+impl Iterable T for TreeSet T where T: Ord {
+  ## O(n).
+  fn each(self: Self, visit: T -> void) -> void { sorted_each_key(self.map.root, visit) }
 
-  fn iterator(self: Self) -> (Iterator T) { self.map.keys() }
+  ## O(1) per value.
+  fn iterator(self: Self) -> (Iterator T) { SortedKeys { cursor: sorted_cursor(self.map.root) } }
 }
 
-impl Enumerable A for TreeSet where A: Ord + Clone {}
+impl Enumerable A for TreeSet where A: Ord {}
 
 ## Sets are equal when they hold the same values. Membership is decided by
-## the ordering, as contains does, so the values need not be Eq. The bounds
-## match the methods' so no further evidence specializes the set's code.
-impl Eq for TreeSet T where T: Ord + Clone {
+## the ordering, as contains does, so the values need not be Eq. O(n).
+impl Eq for TreeSet T where T: Ord {
   fn eq(self: Self, other: Self) -> bool {
-    if self.len() != other.len() { return false }
-    for value in self { if !other.contains(value) { return false } }
-    true
+    self.len() == other.len() && sorted_keys_equal(self.map.root, other.map.root)
   }
 }
 
-## Value hashes are combined with XOR, as the hash-based sets do.
-impl Hash for TreeSet T where T: Ord + Clone + Hash {
-  fn hash(self: Self, hasher: Hasher) -> void {
-    combined: u64 := 0_u64
-    for value in self {
-      element := KernelHasher.new()
-      value.hash(element)
-      combined = combined .^ element.finish()
-    }
-    hasher.write_i32(self.len())
-    hasher.write_u64(combined)
-  }
+## Value hashes are combined with XOR, as the hash-based sets do. O(n).
+impl Hash for TreeSet T where T: Ord + Hash {
+  fn hash(self: Self, hasher: Hasher) -> void { sorted_hash_keys(self.map.root, self.map.len(), hasher) }
+}
+
+## `{v, ...}` in ascending order. O(n).
+impl Display for TreeSet T where T: Ord + Display {
+  fn to_string(self: Self) -> String { sorted_keys_text(self.map.root) }
 }
