@@ -626,6 +626,9 @@ function ableJsonDomValue(value) {
 }
 }
 
+## Returned by `parse` for malformed text and by `stringify` for NaN or
+## infinite numbers, and by the typed accessors for a missing or mistyped
+## value.
 struct JsonError {
   message: String
 }
