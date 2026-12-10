@@ -25,6 +25,7 @@ final class AbleJson {
     int[] codes;
     String[] strings;
     double[] numbers;
+    long[] integers;
   }
 
   private static final ThreadLocal<Object[]> LAST = new ThreadLocal<>();
@@ -229,8 +230,9 @@ final class AbleJson {
       return (char) value;
     }
 
-    private Double number() {
+    private Object number() {
       int start = index;
+      boolean integral = true;
       if (text.charAt(index) == '-') {
         index++;
       }
@@ -240,12 +242,14 @@ final class AbleJson {
         throw fail("invalid number");
       }
       if (index < text.length() && text.charAt(index) == '.') {
+        integral = false;
         index++;
         if (!digits()) {
           throw fail("invalid number");
         }
       }
       if (index < text.length() && (text.charAt(index) == 'e' || text.charAt(index) == 'E')) {
+        integral = false;
         index++;
         if (index < text.length() && (text.charAt(index) == '+' || text.charAt(index) == '-')) {
           index++;
@@ -254,7 +258,19 @@ final class AbleJson {
           throw fail("invalid number");
         }
       }
-      return Double.valueOf(Double.parseDouble(text.substring(start, index)));
+      String literal = text.substring(start, index);
+      if (integral && literal.length() <= 20) {
+        try {
+          return Long.valueOf(Long.parseLong(literal));
+        } catch (NumberFormatException outOfRange) {
+          // Falls back to a double below.
+        }
+      }
+      double value = Double.parseDouble(literal);
+      if (Double.isInfinite(value)) {
+        throw fail("JSON number " + literal + " is out of range");
+      }
+      return Double.valueOf(value);
     }
 
     private boolean digits() {
@@ -268,11 +284,13 @@ final class AbleJson {
 
   // Value codes: 0 null, 1 true, 2 false, 3 number, 4 string, 5 array and
   // 6 object (each followed by its count; an object entry's key is the next
-  // string). Strings and numbers are taken in order from their own arrays.
+  // string), 7 integer. Strings, numbers and integers are taken in order
+  // from their own arrays.
   private static Dom encode(Object root) {
     java.util.ArrayList<Integer> codes = new java.util.ArrayList<>();
     java.util.ArrayList<String> strings = new java.util.ArrayList<>();
     java.util.ArrayList<Double> numbers = new java.util.ArrayList<>();
+    java.util.ArrayList<Long> integers = new java.util.ArrayList<>();
     java.util.ArrayDeque<Object> pending = new java.util.ArrayDeque<>();
     pending.push(root);
     while (!pending.isEmpty()) {
@@ -286,6 +304,9 @@ final class AbleJson {
       } else if (value instanceof Double) {
         codes.add(3);
         numbers.add((Double) value);
+      } else if (value instanceof Long) {
+        codes.add(7);
+        integers.add((Long) value);
       } else if (value instanceof String) {
         codes.add(4);
         strings.add((String) value);
@@ -316,6 +337,10 @@ final class AbleJson {
     dom.numbers = new double[numbers.size()];
     for (int i = 0; i < dom.numbers.length; i++) {
       dom.numbers[i] = numbers.get(i);
+    }
+    dom.integers = new long[integers.size()];
+    for (int i = 0; i < dom.integers.length; i++) {
+      dom.integers[i] = integers.get(i);
     }
     return dom;
   }
@@ -368,10 +393,10 @@ final class AbleJson {
         if (value == null) {
           continue;
         }
-        if (!(value instanceof Double)) {
+        if (!(value instanceof Number)) {
           throw new IllegalArgumentException("field \"" + fieldNames[i] + "\" is not a number");
         }
-        sums[i] += (Double) value;
+        sums[i] += ((Number) value).doubleValue();
       }
     }
     for (int i = 0; i < sums.length; i++) {
@@ -392,7 +417,11 @@ extern java fn java_json_strings(text: String) -> Array String {
 }
 
 extern java fn java_json_numbers(text: String) -> Array f64 {
-  return AbleJson.release(text).numbers;
+  return AbleJson.dom(text).numbers;
+}
+
+extern java fn java_json_integers(text: String) -> Array i64 {
+  return AbleJson.release(text).integers;
 }
 
 extern java fn java_f64_field_means(text: String, array_key: String, field_names: Array String) -> !Array f64 {
@@ -405,9 +434,11 @@ struct JsonDomReader {
   codes: Array i32,
   texts: Array String,
   values: Array f64,
+  integers: Array i64,
   code_at: i32,
   text_at: i32,
-  value_at: i32
+  value_at: i32,
+  integer_at: i32
 }
 
 methods JsonDomReader {
@@ -429,6 +460,12 @@ methods JsonDomReader {
     value
   }
 
+  fn take_integer(self: Self) -> i64 {
+    value := self.integers.read_slot(self.integer_at)
+    self.integer_at = self.integer_at + 1
+    value
+  }
+
   fn next(self: Self) -> JsonValue {
     code := self.take_code()
     if code == 0 { return JsonNull {} }
@@ -436,6 +473,7 @@ methods JsonDomReader {
     if code == 2 { return JsonBool { bool_value: false } }
     if code == 3 { return JsonNumber { number_value: self.take_value() } }
     if code == 4 { return JsonString { string_value: self.take_text() } }
+    if code == 7 { return JsonInteger { integer_value: self.take_integer() } }
     count := self.take_code()
     if code == 5 {
       items: Array JsonValue := Array.with_capacity(count)
@@ -457,12 +495,23 @@ methods JsonDomReader {
   }
 }
 
+## JVM body of `parse` (see json.able): the Java parser above, rebuilt
+## into a JsonValue tree in Able. O(n).
 fn parse(text: String) -> JsonError | JsonValue {
   codes := java_json_codes(text) match {
     case error: Error => { return JsonError { message: error.message() } },
     case found: Array i32 => found
   }
-  reader := JsonDomReader { codes, texts: java_json_strings(text), values: java_json_numbers(text), code_at: 0, text_at: 0, value_at: 0 }
+  reader := JsonDomReader {
+    codes,
+    texts: java_json_strings(text),
+    values: java_json_numbers(text),
+    integers: java_json_integers(text),
+    code_at: 0,
+    text_at: 0,
+    value_at: 0,
+    integer_at: 0
+  }
   reader.next()
 }
 

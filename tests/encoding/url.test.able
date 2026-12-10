@@ -1,0 +1,39 @@
+package url_specs
+
+import able.spec.*
+import able.encoding.url
+import able.encoding.base64.{DecodeError}
+
+fn shown(result: DecodeError | String) -> String {
+  result match {
+    case error: DecodeError => `error: ${error.message}`,
+    case text: String => text
+  }
+}
+
+describe("able.encoding.url") { suite =>
+  suite.it("percent-encodes everything but unreserved characters") { _ctx =>
+    expect(url.encode("AZaz09-._~")).to(eq("AZaz09-._~"))
+    expect(url.encode("a b/c?d=é&+")).to(eq("a%20b%2Fc%3Fd%3D%C3%A9%26%2B"))
+    expect(url.encode("")).to(eq(""))
+    expect(url.encode_query("a b+c&d")).to(eq("a+b%2Bc%26d"))
+  }
+
+  suite.it("decodes escapes") { _ctx =>
+    expect(shown(url.decode("a%20b%2fc%3F+"))).to(eq("a b/c?+"))
+    expect(shown(url.decode("%C3%A9t%c3%a9"))).to(eq("été"))
+    expect(shown(url.decode_query("a+b%2Bc%26d"))).to(eq("a b+c&d"))
+    expect(shown(url.decode("100%"))).to(eq("error: invalid percent escape at offset 3"))
+    expect(shown(url.decode("%2"))).to(eq("error: invalid percent escape at offset 0"))
+    expect(shown(url.decode("é%zz"))).to(eq("error: invalid percent escape at offset 2"))
+    expect(shown(url.decode("%FF"))).to(eq("error: decoded bytes are not valid UTF-8"))
+  }
+
+  suite.it("round-trips text") { _ctx =>
+    samples := ["", "plain", "spaces and+plus", "100% ~tilde~", "ünïcødé ✓ 😀", "a/b?c=d&e=f#g"]
+    for sample in samples {
+      expect(shown(url.decode(url.encode(sample)))).to(eq(sample))
+      expect(shown(url.decode_query(url.encode_query(sample)))).to(eq(sample))
+    }
+  }
+}

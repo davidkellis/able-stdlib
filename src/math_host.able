@@ -1,0 +1,130 @@
+package math
+
+## Host bodies for the float functions in math.able. Go runtimes call Go's
+## `math` package; the JVM calls java.lang.StrictMath (fdlibm), which gives
+## the same bits on every JVM and CPU. The two hosts agree exactly on
+## floor, ceil, round, trunc, abs, min, max, copysign, fma, expm1 and ln_1p.
+## The transcendental functions can differ in the last bits; see the module
+## comment in math.able.
+
+prelude go {
+import gomath "math"
+}
+
+prelude java {
+final class AbleMath {
+  private AbleMath() {}
+
+  // Go's math.Round: halves round away from zero.
+  static double round(double x) {
+    if (Double.isNaN(x) || Double.isInfinite(x)) return x;
+    double magnitude = Math.abs(x);
+    double whole = Math.floor(magnitude);
+    if (magnitude - whole >= 0.5) whole += 1.0;
+    return Math.copySign(whole, x);
+  }
+
+  // Go's math.Log2: exact for powers of two.
+  static double log2(double x) {
+    if (Double.isNaN(x) || x <= 0.0 || Double.isInfinite(x)) return StrictMath.log(x) / StrictMath.log(2.0);
+    int exponent = Math.getExponent(x);
+    double fraction;
+    if (exponent == Double.MIN_EXPONENT - 1) {
+      double scaled = x * 0x1p54;
+      exponent = Math.getExponent(scaled) - 54;
+      fraction = scaled / Math.scalb(1.0, Math.getExponent(scaled));
+    } else {
+      fraction = x / Math.scalb(1.0, exponent);
+    }
+    // fraction is in [1, 2); Go's frexp form is fraction/2 in [0.5, 1).
+    double half = fraction * 0.5;
+    int frexp = exponent + 1;
+    if (half == 0.5) return (double) (frexp - 1);
+    return StrictMath.log(half) * (1.0 / 0.6931471805599453) + (double) frexp;
+  }
+}
+}
+
+extern go fn host_sin(value: f64) -> f64 { return gomath.Sin(value) }
+extern java fn host_sin(value: f64) -> f64 { return StrictMath.sin(value); }
+
+extern go fn host_cos(value: f64) -> f64 { return gomath.Cos(value) }
+extern java fn host_cos(value: f64) -> f64 { return StrictMath.cos(value); }
+
+extern go fn host_tan(value: f64) -> f64 { return gomath.Tan(value) }
+extern java fn host_tan(value: f64) -> f64 { return StrictMath.tan(value); }
+
+extern go fn host_asin(value: f64) -> f64 { return gomath.Asin(value) }
+extern java fn host_asin(value: f64) -> f64 { return StrictMath.asin(value); }
+
+extern go fn host_acos(value: f64) -> f64 { return gomath.Acos(value) }
+extern java fn host_acos(value: f64) -> f64 { return StrictMath.acos(value); }
+
+extern go fn host_atan(value: f64) -> f64 { return gomath.Atan(value) }
+extern java fn host_atan(value: f64) -> f64 { return StrictMath.atan(value); }
+
+extern go fn host_atan2(y: f64, x: f64) -> f64 { return gomath.Atan2(y, x) }
+extern java fn host_atan2(y: f64, x: f64) -> f64 { return StrictMath.atan2(y, x); }
+
+extern go fn host_sinh(value: f64) -> f64 { return gomath.Sinh(value) }
+extern java fn host_sinh(value: f64) -> f64 { return StrictMath.sinh(value); }
+
+extern go fn host_cosh(value: f64) -> f64 { return gomath.Cosh(value) }
+extern java fn host_cosh(value: f64) -> f64 { return StrictMath.cosh(value); }
+
+extern go fn host_tanh(value: f64) -> f64 { return gomath.Tanh(value) }
+extern java fn host_tanh(value: f64) -> f64 { return StrictMath.tanh(value); }
+
+extern go fn host_exp(value: f64) -> f64 { return gomath.Exp(value) }
+extern java fn host_exp(value: f64) -> f64 { return StrictMath.exp(value); }
+
+extern go fn host_exp2(value: f64) -> f64 { return gomath.Exp2(value) }
+extern java fn host_exp2(value: f64) -> f64 { return StrictMath.pow(2.0, value); }
+
+extern go fn host_expm1(value: f64) -> f64 { return gomath.Expm1(value) }
+extern java fn host_expm1(value: f64) -> f64 { return StrictMath.expm1(value); }
+
+extern go fn host_ln(value: f64) -> f64 { return gomath.Log(value) }
+extern java fn host_ln(value: f64) -> f64 { return StrictMath.log(value); }
+
+extern go fn host_ln_1p(value: f64) -> f64 { return gomath.Log1p(value) }
+extern java fn host_ln_1p(value: f64) -> f64 { return StrictMath.log1p(value); }
+
+extern go fn host_log2(value: f64) -> f64 { return gomath.Log2(value) }
+extern java fn host_log2(value: f64) -> f64 { return AbleMath.log2(value); }
+
+extern go fn host_log10(value: f64) -> f64 { return gomath.Log10(value) }
+extern java fn host_log10(value: f64) -> f64 { return StrictMath.log10(value); }
+
+extern go fn host_pow(base: f64, exponent: f64) -> f64 { return gomath.Pow(base, exponent) }
+extern java fn host_pow(base: f64, exponent: f64) -> f64 { return StrictMath.pow(base, exponent); }
+
+extern go fn host_cbrt(value: f64) -> f64 { return gomath.Cbrt(value) }
+extern java fn host_cbrt(value: f64) -> f64 { return StrictMath.cbrt(value); }
+
+extern go fn host_floor(value: f64) -> f64 { return gomath.Floor(value) }
+extern java fn host_floor(value: f64) -> f64 { return Math.floor(value); }
+
+extern go fn host_ceil(value: f64) -> f64 { return gomath.Ceil(value) }
+extern java fn host_ceil(value: f64) -> f64 { return Math.ceil(value); }
+
+extern go fn host_round(value: f64) -> f64 { return gomath.Round(value) }
+extern java fn host_round(value: f64) -> f64 { return AbleMath.round(value); }
+
+extern go fn host_trunc(value: f64) -> f64 { return gomath.Trunc(value) }
+extern java fn host_trunc(value: f64) -> f64 { return value < 0.0 ? Math.ceil(value) : Math.floor(value); }
+
+extern go fn host_abs(value: f64) -> f64 { return gomath.Abs(value) }
+extern java fn host_abs(value: f64) -> f64 { return Math.abs(value); }
+
+extern go fn host_min(a: f64, b: f64) -> f64 { return gomath.Min(a, b) }
+extern java fn host_min(a: f64, b: f64) -> f64 { return Math.min(a, b); }
+
+extern go fn host_max(a: f64, b: f64) -> f64 { return gomath.Max(a, b) }
+extern java fn host_max(a: f64, b: f64) -> f64 { return Math.max(a, b); }
+
+extern go fn host_copysign(magnitude: f64, sign: f64) -> f64 { return gomath.Copysign(magnitude, sign) }
+extern java fn host_copysign(magnitude: f64, sign: f64) -> f64 { return Math.copySign(magnitude, sign); }
+
+extern go fn host_fma(a: f64, b: f64, c: f64) -> f64 { return gomath.FMA(a, b, c) }
+extern java fn host_fma(a: f64, b: f64, c: f64) -> f64 { return Math.fma(a, b, c); }

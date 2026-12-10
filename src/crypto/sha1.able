@@ -1,0 +1,72 @@
+package sha1
+
+## SHA-1 digests (20 bytes) of byte arrays and strings, from the host
+## library (Go crypto/sha1, Java MessageDigest). Every function is O(n) in
+## the input length. Hex text is lowercase. For keyed digests see
+## able.crypto.hmac.
+
+import able.kernel.{Array}
+
+prelude go {
+import (
+  gosha1 "crypto/sha1"
+  gohex "encoding/hex"
+)
+}
+
+prelude java {
+final class AbleSha1 {
+  private AbleSha1() {}
+
+  static byte[] digest(byte[] input) {
+    try {
+      return java.security.MessageDigest.getInstance("SHA-1").digest(input);
+    } catch (java.security.NoSuchAlgorithmException error) {
+      throw new IllegalStateException(error);
+    }
+  }
+}
+}
+
+## The 20-byte SHA-1 digest of `bytes`.
+extern go fn digest(bytes: Array u8) -> Array u8 {
+  bytes = able_borrowed_bytes(bytes)
+  sum := gosha1.Sum(bytes)
+  return sum[:]
+}
+
+extern java fn digest(bytes: Array u8) -> Array u8 {
+  return AbleSha1.digest(bytes);
+}
+
+## The SHA-1 digest of the UTF-8 bytes of `value`.
+extern go fn digest_string(value: String) -> Array u8 {
+  sum := gosha1.Sum([]byte(value))
+  return sum[:]
+}
+
+extern java fn digest_string(value: String) -> Array u8 {
+  return AbleSha1.digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+}
+
+## The SHA-1 digest of `bytes` as lowercase hex.
+extern go fn hex(bytes: Array u8) -> String {
+  bytes = able_borrowed_bytes(bytes)
+  sum := gosha1.Sum(bytes)
+  return gohex.EncodeToString(sum[:])
+}
+
+extern java fn hex(bytes: Array u8) -> String {
+  return java.util.HexFormat.of().formatHex(AbleSha1.digest(bytes));
+}
+
+## The SHA-1 digest of the UTF-8 bytes of `value` as lowercase hex
+## (`hex_string("hello")` is "aaf4c61ddcc5e8a2...").
+extern go fn hex_string(value: String) -> String {
+  sum := gosha1.Sum([]byte(value))
+  return gohex.EncodeToString(sum[:])
+}
+
+extern java fn hex_string(value: String) -> String {
+  return java.util.HexFormat.of().formatHex(AbleSha1.digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+}

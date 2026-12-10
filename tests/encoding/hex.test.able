@@ -1,0 +1,41 @@
+package hex_specs
+
+import able.spec.*
+import able.encoding.hex
+import able.encoding.base64.{DecodeError}
+import able.kernel.{Array, __able_String_from_builtin}
+
+fn shown(result: DecodeError | Array u8) -> String {
+  result match {
+    case error: DecodeError => `error: ${error.message}`,
+    case bytes: Array u8 => hex.encode(bytes)
+  }
+}
+
+describe("able.encoding.hex") { suite =>
+  suite.it("encodes bytes and strings") { _ctx =>
+    all: Array u8 := Array.with_capacity(256)
+    i := 0
+    while i < 256 {
+      all.push(i as u8)
+      i = i + 1
+    }
+    text := hex.encode(all)
+    expect(text.len_bytes()).to(eq(512_u64))
+    expect(hex.encode(__able_String_from_builtin("hi\u{0}"))).to(eq("686900"))
+    expect(hex.encode_upper(__able_String_from_builtin("\u{ff}"))).to(eq("C3BF"))
+    expect(hex.encode_string("é")).to(eq("c3a9"))
+    empty: Array u8 := Array.new()
+    expect(hex.encode(empty)).to(eq(""))
+    expect(hex.decode(text) == all).to(be_truthy())
+  }
+
+  suite.it("decodes either case and reports errors") { _ctx =>
+    expect(shown(hex.decode("00fFAb"))).to(eq("00ffab"))
+    expect(shown(hex.decode(""))).to(eq(""))
+    expect(shown(hex.decode("abc"))).to(eq("error: odd length hex string"))
+    expect(shown(hex.decode("0g"))).to(eq("error: invalid hex digit at offset 1"))
+    expect(shown(hex.decode("zz00"))).to(eq("error: invalid hex digit at offset 0"))
+    expect(shown(hex.decode("00é"))).to(eq("error: invalid hex digit at offset 2"))
+  }
+}

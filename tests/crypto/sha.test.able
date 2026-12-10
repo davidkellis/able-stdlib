@@ -1,0 +1,47 @@
+package sha_specs
+
+import able.spec.*
+import able.crypto.sha1
+import able.crypto.sha256
+import able.crypto.sha512
+import able.encoding.hex
+import able.kernel.{Array, __able_String_from_builtin}
+
+fn repeated(byte: u8, count: i32) -> Array u8 {
+  bytes: Array u8 := Array.with_capacity(count)
+  i := 0
+  while i < count {
+    bytes.push(byte)
+    i = i + 1
+  }
+  bytes
+}
+
+describe("able.crypto sha") { suite =>
+  suite.it("hashes the empty input") { _ctx =>
+    empty: Array u8 := Array.new()
+    expect(sha256.hex(empty)).to(eq("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"))
+    expect(sha1.hex(empty)).to(eq("da39a3ee5e6b4b0d3255bfef95601890afd80709"))
+    expect(sha512.hex_string("")).to(eq("cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e"))
+  }
+
+  suite.it("matches the FIPS 180 'abc' vectors") { _ctx =>
+    expect(sha256.hex_string("abc")).to(eq("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"))
+    expect(sha1.hex_string("abc")).to(eq("a9993e364706816aba3e25717850c26c9cd0d89d"))
+    expect(sha512.hex_string("abc")).to(eq("ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"))
+  }
+
+  suite.it("returns raw digests of the right size") { _ctx =>
+    expect(sha256.digest_string("abc").len()).to(eq(32))
+    expect(sha1.digest_string("abc").len()).to(eq(20))
+    expect(sha512.digest_string("abc").len()).to(eq(64))
+    expect(hex.encode(sha256.digest(__able_String_from_builtin("abc")))).to(eq(sha256.hex_string("abc")))
+    expect(sha256.digest_string("é") == sha256.digest(__able_String_from_builtin("é"))).to(be_truthy())
+  }
+
+  suite.it("hashes large inputs") { _ctx =>
+    many := repeated(97_u8, 100000)
+    expect(sha256.hex(many)).to(eq("6d1cf22d7cc09b085dfc25ee1a1f3ae0265804c607bc2074ad253bcc82fd81ee"))
+    expect(sha1.hex(many)).to(eq("c4d4b30851182fc4eb8675494d42fd7f17e29c93"))
+  }
+}

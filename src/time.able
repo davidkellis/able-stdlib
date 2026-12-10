@@ -1,0 +1,357 @@
+package time
+
+## Clocks, durations and sleeping.
+##
+## - `Duration` is a signed span of time with nanosecond resolution, held in
+##   an i64 (about ±292 years).
+## - `Instant` reads the monotonic clock. Use it to measure elapsed time; it
+##   never jumps backwards and has no relation to the calendar.
+## - `SystemTime` reads the wall clock as nanoseconds since the Unix epoch
+##   (1970-01-01T00:00:00Z), covering 1677-09-21 to 2262-04-11. It can jump
+##   when the system clock is adjusted.
+## - `DateTime` (time_date.able) is a UTC calendar breakdown with ISO 8601
+##   formatting and parsing. Time zones other than fixed UTC offsets in parsed
+##   text are not supported.
+##
+## Arithmetic on durations and times raises `OverflowError` when the result
+## leaves the i64 nanosecond range. Every operation here is O(1).
+
+import able.core.errors.{OverflowError}
+import able.core.interfaces.{Error}
+
+prelude go {
+import gotime "time"
+
+var ableTimeOrigin = gotime.Now()
+}
+
+prelude java {
+final class AbleTime {
+  private AbleTime() {}
+
+  static long wallNanos() {
+    java.time.Instant now = java.time.Instant.now();
+    return Math.addExact(Math.multiplyExact(now.getEpochSecond(), 1_000_000_000L), (long) now.getNano());
+  }
+
+  // A virtual thread unmounts while sleeping, so other tasks keep running.
+  // Cancellation interrupts the task: keep the flag and return early.
+  static void sleep(long nanos) {
+    if (nanos <= 0) return;
+    try {
+      Thread.sleep(java.time.Duration.ofNanos(nanos));
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+    }
+  }
+}
+}
+
+extern go fn host_monotonic_nanos() -> i64 { return int64(gotime.Since(ableTimeOrigin)) }
+extern java fn host_monotonic_nanos() -> i64 { return System.nanoTime(); }
+
+extern go fn host_wall_nanos() -> i64 { return gotime.Now().UnixNano() }
+extern java fn host_wall_nanos() -> i64 { return AbleTime.wallNanos(); }
+
+extern go fn host_sleep_nanos(nanos: i64) -> void {
+  if nanos > 0 {
+    gotime.Sleep(gotime.Duration(nanos))
+  }
+}
+extern java fn host_sleep_nanos(nanos: i64) -> void { AbleTime.sleep(nanos); }
+
+## Nanoseconds in a microsecond, millisecond, second, minute and hour.
+NANOS_PER_MICRO: i64 := 1_000_i64
+NANOS_PER_MILLI: i64 := 1_000_000_i64
+NANOS_PER_SECOND: i64 := 1_000_000_000_i64
+NANOS_PER_MINUTE: i64 := 60_000_000_000_i64
+NANOS_PER_HOUR: i64 := 3_600_000_000_000_i64
+
+## Raised by time constructors and returned by parsers for invalid input.
+struct TimeError {
+  message: String
+}
+
+impl Error for TimeError {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+## `value / divisor` rounded toward zero (Able's `//` rounds toward -∞ for a
+## positive divisor).
+fn div_trunc(value: i64, divisor: i64) -> i64 {
+  quotient := value // divisor
+  if value < 0 && quotient * divisor != value { quotient + 1 } else { quotient }
+}
+
+## A signed span of time in nanoseconds. Equal, ordered and hashable by
+## length. `+`, `-` and unary `-` combine durations; `*` and `/` scale them
+## by an i64.
+## Display prints Go-style text: "1h2m3.5s", "1.5ms", "0s".
+struct Duration {
+  nanos: i64
+}
+
+derive Eq, Ord, Hash for Duration
+
+methods Duration {
+  ## The empty duration.
+  fn zero() -> Duration { Duration { nanos: 0 } }
+
+  ## `nanos` nanoseconds.
+  fn from_nanos(nanos: i64) -> Duration { Duration { nanos } }
+  ## `micros` microseconds. Raises `OverflowError` beyond ±292 years.
+  fn from_micros(micros: i64) -> Duration { Duration { nanos: micros * NANOS_PER_MICRO } }
+  ## `millis` milliseconds. Raises `OverflowError` beyond ±292 years.
+  fn from_millis(millis: i64) -> Duration { Duration { nanos: millis * NANOS_PER_MILLI } }
+  ## `secs` seconds. Raises `OverflowError` beyond ±292 years.
+  fn from_secs(secs: i64) -> Duration { Duration { nanos: secs * NANOS_PER_SECOND } }
+  ## `mins` minutes. Raises `OverflowError` beyond ±292 years.
+  fn from_mins(mins: i64) -> Duration { Duration { nanos: mins * NANOS_PER_MINUTE } }
+  ## `hours` hours. Raises `OverflowError` beyond ±292 years.
+  fn from_hours(hours: i64) -> Duration { Duration { nanos: hours * NANOS_PER_HOUR } }
+
+  ## `secs` seconds, rounded to the nearest nanosecond. Raises `TimeError`
+  ## for NaN, infinities and values beyond ±292 years.
+  fn from_secs_f64(secs: f64) -> Duration {
+    nanos := secs * 1e9
+    if !(nanos > -9.223372036854775e18 && nanos < 9.223372036854775e18) {
+      raise TimeError { message: `duration out of range: ${secs} seconds` }
+    }
+    rounded := if nanos < 0.0 { nanos - 0.5 } else { nanos + 0.5 }
+    Duration { nanos: rounded as i64 }
+  }
+
+  ## Whole nanoseconds.
+  fn as_nanos(self: Self) -> i64 { self.nanos }
+  ## Whole microseconds, truncated toward zero.
+  fn as_micros(self: Self) -> i64 { div_trunc(self.nanos, NANOS_PER_MICRO) }
+  ## Whole milliseconds, truncated toward zero.
+  fn as_millis(self: Self) -> i64 { div_trunc(self.nanos, NANOS_PER_MILLI) }
+  ## Whole seconds, truncated toward zero.
+  fn as_secs(self: Self) -> i64 { div_trunc(self.nanos, NANOS_PER_SECOND) }
+  ## Seconds as a float.
+  fn as_secs_f64(self: Self) -> f64 {
+    whole := div_trunc(self.nanos, NANOS_PER_SECOND)
+    (whole as f64) + ((self.nanos - whole * NANOS_PER_SECOND) as f64) / 1e9
+  }
+  ## Milliseconds as a float.
+  fn as_millis_f64(self: Self) -> f64 { self.as_secs_f64() * 1000.0 }
+  ## The nanoseconds past the whole seconds, with the sign of the duration
+  ## (in -999_999_999..=999_999_999).
+  fn subsec_nanos(self: Self) -> i64 { self.nanos - self.as_secs() * NANOS_PER_SECOND }
+
+  ## True for the empty duration.
+  fn is_zero(self: Self) -> bool { self.nanos == 0 }
+  ## True for a duration below zero.
+  fn is_negative(self: Self) -> bool { self.nanos < 0 }
+  ## The duration without its sign. Raises `OverflowError` for the most
+  ## negative duration.
+  fn abs(self: Self) -> Duration {
+    if self.nanos < 0 { Duration { nanos: -self.nanos } } else { self }
+  }
+
+  ## The sum, or nil when it leaves the i64 nanosecond range.
+  fn checked_add(self: Self, other: Duration) -> ?Duration {
+    fit_nanos((self.nanos as i128) + (other.nanos as i128))
+  }
+
+  ## The difference, or nil when it leaves the i64 nanosecond range.
+  fn checked_sub(self: Self, other: Duration) -> ?Duration {
+    fit_nanos((self.nanos as i128) - (other.nanos as i128))
+  }
+}
+
+## The Duration for `nanos`, or nil outside the i64 range. (The i64
+## intrinsics checked_add/checked_sub would resolve to the Duration methods
+## of the same name here on the Go runtimes.)
+fn fit_nanos(nanos: i128) -> ?Duration {
+  if nanos < (((-9223372036854775807_i64) - 1) as i128) || nanos > (9223372036854775807_i64 as i128) {
+    return nil
+  }
+  Duration { nanos: nanos as i64 }
+}
+
+impl Add Duration Duration for Duration {
+  fn add(self: Self, rhs: Duration) -> Duration { Duration { nanos: self.nanos + rhs.nanos } }
+}
+
+impl Sub Duration Duration for Duration {
+  fn sub(self: Self, rhs: Duration) -> Duration { Duration { nanos: self.nanos - rhs.nanos } }
+}
+
+impl Neg Duration for Duration {
+  fn neg(self: Self) -> Duration { Duration { nanos: -self.nanos } }
+}
+
+## `duration * n` needs an i64 operand (`d * 3_i64`); `d.mul(3)` adopts the
+## literal.
+impl Mul i64 Duration for Duration {
+  fn mul(self: Self, rhs: i64) -> Duration { Duration { nanos: self.nanos * rhs } }
+}
+
+## Division truncates toward zero and raises `DivisionByZeroError` for 0.
+## Like `*`, it needs an i64 operand (`d / 4_i64` or `d.div(4)`).
+impl Div i64 Duration for Duration {
+  fn div(self: Self, rhs: i64) -> Duration { Duration { nanos: divide_nanos(self.nanos, rhs) } }
+}
+
+fn divide_nanos(nanos: i64, divisor: i64) -> i64 {
+  if divisor == 0 { return nanos // divisor }
+  if nanos == (-9223372036854775807_i64) - 1 && divisor == -1 {
+    raise OverflowError { operation: "integer overflow" }
+  }
+  quotient := div_trunc(nanos, if divisor < 0 { -divisor } else { divisor })
+  if divisor < 0 { -quotient } else { quotient }
+}
+
+impl Display for Duration {
+  fn to_string(self: Self) -> String { format_duration(self.nanos) }
+}
+
+## Go's Duration.String layout.
+fn format_duration(nanos: i64) -> String {
+  if nanos == 0 { return "0s" }
+  if nanos == (-9223372036854775807_i64) - 1 { return "-2562047h47m16.854775808s" }
+  negative := nanos < 0
+  amount := if negative { -nanos } else { nanos }
+  sign := if negative { "-" } else { "" }
+  if amount < NANOS_PER_SECOND {
+    if amount < NANOS_PER_MICRO { return `${sign}${amount}ns` }
+    if amount < NANOS_PER_MILLI { return `${sign}${with_fraction(amount, 3)}µs` }
+    return `${sign}${with_fraction(amount, 6)}ms`
+  }
+  seconds := amount // NANOS_PER_SECOND
+  fraction := amount % NANOS_PER_SECOND
+  minutes := seconds // 60
+  hours := minutes // 60
+  secs_text := `${with_fraction(seconds % 60 * NANOS_PER_SECOND + fraction, 9)}s`
+  if hours > 0 { return `${sign}${hours}h${minutes % 60}m${secs_text}` }
+  if minutes > 0 { return `${sign}${minutes}m${secs_text}` }
+  `${sign}${secs_text}`
+}
+
+## `value / 10^digits` written with its fraction, trailing zeros removed.
+fn with_fraction(value: i64, digits: i32) -> String {
+  scale: i64 := 1
+  i := 0
+  while i < digits {
+    scale = scale * 10
+    i = i + 1
+  }
+  whole := value // scale
+  fraction := value % scale
+  if fraction == 0 { return `${whole}` }
+  width := digits
+  while fraction % 10 == 0 {
+    fraction = fraction // 10
+    width = width - 1
+  }
+  `${whole}.${zero_pad(fraction, width)}`
+}
+
+## `value` in decimal, left-padded with zeros to `width` digits.
+## `value` must not be negative.
+fn zero_pad(value: i64, width: i32) -> String {
+  digits := 1
+  limit: i64 := 10
+  while digits < width && value >= limit {
+    digits = digits + 1
+    limit = limit * 10
+  }
+  pad := ""
+  while digits < width {
+    pad = pad + "0"
+    digits = digits + 1
+  }
+  `${pad}${value}`
+}
+
+## A reading of the monotonic clock, for measuring elapsed time. Instants
+## from one process compare and subtract meaningfully; the value has no
+## calendar meaning. `instant + duration` and `instant - duration` work as
+## operators; `later.duration_since(earlier)` gives the Duration between.
+struct Instant {
+  nanos: i64
+}
+
+derive Eq, Ord, Hash for Instant
+
+methods Instant {
+  ## The current monotonic time. O(1); a host clock read.
+  fn now() -> Instant { Instant { nanos: host_monotonic_nanos() } }
+
+  ## Time since this instant.
+  fn elapsed(self: Self) -> Duration { Duration { nanos: host_monotonic_nanos() - self.nanos } }
+
+  ## Time from `earlier` to this instant; negative when `earlier` is later.
+  fn duration_since(self: Self, earlier: Instant) -> Duration {
+    Duration { nanos: self.nanos - earlier.nanos }
+  }
+}
+
+impl Add Duration Instant for Instant {
+  fn add(self: Self, rhs: Duration) -> Instant { Instant { nanos: self.nanos + rhs.nanos } }
+}
+
+impl Sub Duration Instant for Instant {
+  fn sub(self: Self, rhs: Duration) -> Instant { Instant { nanos: self.nanos - rhs.nanos } }
+}
+
+
+## A wall-clock time: nanoseconds since 1970-01-01T00:00:00Z, ignoring leap
+## seconds. Covers 1677-09-21 to 2262-04-11. Display prints ISO 8601 UTC
+## ("2026-12-10T08:30:00.25Z").
+struct SystemTime {
+  unix_nanos: i64
+}
+
+derive Eq, Ord, Hash for SystemTime
+
+methods SystemTime {
+  ## The current wall-clock time. O(1); a host clock read.
+  fn now() -> SystemTime { SystemTime { unix_nanos: host_wall_nanos() } }
+
+  ## 1970-01-01T00:00:00Z.
+  fn unix_epoch() -> SystemTime { SystemTime { unix_nanos: 0 } }
+
+  ## `secs` seconds after the epoch. Raises `OverflowError` outside the range.
+  fn from_unix_secs(secs: i64) -> SystemTime { SystemTime { unix_nanos: secs * NANOS_PER_SECOND } }
+  ## `millis` milliseconds after the epoch. Raises `OverflowError` outside
+  ## the range.
+  fn from_unix_millis(millis: i64) -> SystemTime { SystemTime { unix_nanos: millis * NANOS_PER_MILLI } }
+  ## `nanos` nanoseconds after the epoch.
+  fn from_unix_nanos(nanos: i64) -> SystemTime { SystemTime { unix_nanos: nanos } }
+
+  ## Whole seconds since the epoch, rounded toward -∞ (so the time 0.5 s
+  ## before the epoch is -1).
+  fn unix_secs(self: Self) -> i64 { self.unix_nanos // NANOS_PER_SECOND }
+  ## Whole milliseconds since the epoch, rounded toward -∞.
+  fn unix_millis(self: Self) -> i64 { self.unix_nanos // NANOS_PER_MILLI }
+  ## Nanoseconds since the epoch.
+  fn unix_nanos(self: Self) -> i64 { self.unix_nanos }
+
+  ## Time from `earlier` to this time; negative when `earlier` is later.
+  fn duration_since(self: Self, earlier: SystemTime) -> Duration {
+    Duration { nanos: self.unix_nanos - earlier.unix_nanos }
+  }
+
+  ## Wall-clock time since this time; negative if the clock moved back.
+  fn elapsed(self: Self) -> Duration { Duration { nanos: host_wall_nanos() - self.unix_nanos } }
+}
+
+impl Add Duration SystemTime for SystemTime {
+  fn add(self: Self, rhs: Duration) -> SystemTime { SystemTime { unix_nanos: self.unix_nanos + rhs.nanos } }
+}
+
+impl Sub Duration SystemTime for SystemTime {
+  fn sub(self: Self, rhs: Duration) -> SystemTime { SystemTime { unix_nanos: self.unix_nanos - rhs.nanos } }
+}
+
+## Blocks the calling task for at least `duration`; returns at once for zero
+## or negative durations. On the JVM only the calling task waits (tasks are
+## virtual threads), and cancelling the task ends the sleep early. On the Go
+## runtimes only the calling task waits under `ABLE_EXECUTOR=goroutine`;
+## the default serial executor does not yet move blocking host calls off
+## its one worker (§12.2.4), so there every task waits for the sleep.
+fn sleep(duration: Duration) -> void { host_sleep_nanos(duration.nanos) }

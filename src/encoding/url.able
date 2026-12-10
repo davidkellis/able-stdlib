@@ -1,0 +1,186 @@
+package url
+
+## Percent-encoding for URL components (RFC 3986). `encode` leaves only the
+## unreserved characters A-Z a-z 0-9 - . _ ~ as they are and writes every
+## other UTF-8 byte as %XX (uppercase hex), so the result is safe in a path
+## segment or a query value. `encode_query` writes spaces as `+`, as HTML
+## forms do (Go's url.QueryEscape). Every function is O(n).
+
+import able.kernel.{Array}
+import able.core.interfaces.{Error}
+import able.encoding.base64.{DecodeError}
+
+prelude go {
+import (
+  "fmt"
+  "strings"
+  "unicode/utf8"
+)
+
+const ableUrlHex = "0123456789ABCDEF"
+
+func ableUrlEncode(text string, plusForSpace bool) string {
+  var out strings.Builder
+  out.Grow(len(text))
+  for i := 0; i < len(text); i++ {
+    c := text[i]
+    switch {
+    case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-', c == '.', c == '_', c == '~':
+      out.WriteByte(c)
+    case c == ' ' && plusForSpace:
+      out.WriteByte('+')
+    default:
+      out.WriteByte('%')
+      out.WriteByte(ableUrlHex[c>>4])
+      out.WriteByte(ableUrlHex[c&15])
+    }
+  }
+  return out.String()
+}
+
+func ableUrlHexValue(c byte) int {
+  switch {
+  case c >= '0' && c <= '9':
+    return int(c - '0')
+  case c >= 'a' && c <= 'f':
+    return int(c-'a') + 10
+  case c >= 'A' && c <= 'F':
+    return int(c-'A') + 10
+  }
+  return -1
+}
+
+func ableUrlDecode(text string, plusForSpace bool) (string, error) {
+  out := make([]byte, 0, len(text))
+  for i := 0; i < len(text); i++ {
+    c := text[i]
+    switch {
+    case c == '%':
+      if i+2 >= len(text) {
+        return "", fmt.Errorf("invalid percent escape at offset %d", i)
+      }
+      hi, lo := ableUrlHexValue(text[i+1]), ableUrlHexValue(text[i+2])
+      if hi < 0 || lo < 0 {
+        return "", fmt.Errorf("invalid percent escape at offset %d", i)
+      }
+      out = append(out, byte(hi<<4|lo))
+      i += 2
+    case c == '+' && plusForSpace:
+      out = append(out, ' ')
+    default:
+      out = append(out, c)
+    }
+  }
+  if !utf8.Valid(out) {
+    return "", fmt.Errorf("decoded bytes are not valid UTF-8")
+  }
+  return string(out), nil
+}
+}
+
+prelude java {
+final class AbleUrl {
+  private AbleUrl() {}
+
+  private static final String HEX = "0123456789ABCDEF";
+
+  static String encode(String text, boolean plusForSpace) {
+    byte[] input = text.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    StringBuilder out = new StringBuilder(input.length);
+    for (byte value : input) {
+      int c = value & 0xff;
+      if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~') {
+        out.append((char) c);
+      } else if (c == ' ' && plusForSpace) {
+        out.append('+');
+      } else {
+        out.append('%').append(HEX.charAt(c >> 4)).append(HEX.charAt(c & 15));
+      }
+    }
+    return out.toString();
+  }
+
+  private static int hexValue(int c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+  }
+
+  // Offsets count UTF-8 bytes, as the Go decoder does.
+  static String decode(String text, boolean plusForSpace) {
+    byte[] input = text.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(input.length);
+    for (int i = 0; i < input.length; i++) {
+      int c = input[i] & 0xff;
+      if (c == '%') {
+        if (i + 2 >= input.length) {
+          throw new IllegalArgumentException("invalid percent escape at offset " + i);
+        }
+        int hi = hexValue(input[i + 1] & 0xff);
+        int lo = hexValue(input[i + 2] & 0xff);
+        if (hi < 0 || lo < 0) throw new IllegalArgumentException("invalid percent escape at offset " + i);
+        out.write(hi << 4 | lo);
+        i += 2;
+      } else if (c == '+' && plusForSpace) {
+        out.write(' ');
+      } else {
+        out.write(c);
+      }
+    }
+    try {
+      return java.nio.charset.StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(out.toByteArray())).toString();
+    } catch (java.nio.charset.CharacterCodingException error) {
+      throw new IllegalArgumentException("decoded bytes are not valid UTF-8");
+    }
+  }
+}
+}
+
+## `value` percent-encoded for use in a URL path segment or query value:
+## "a b/c?" becomes "a%20b%2Fc%3F".
+extern go fn encode(value: String) -> String { return ableUrlEncode(value, false) }
+extern java fn encode(value: String) -> String { return AbleUrl.encode(value, false); }
+
+## `value` encoded as an HTML form value: as `encode`, but spaces become `+`
+## ("a b&c" becomes "a+b%26c").
+extern go fn encode_query(value: String) -> String { return ableUrlEncode(value, true) }
+extern java fn encode_query(value: String) -> String { return AbleUrl.encode(value, true); }
+
+## Reverses `encode`: each %XX (either case) becomes its byte; `+` stays `+`.
+## Returns `DecodeError` for a malformed escape ("invalid percent escape at
+## offset 4", counting UTF-8 bytes) or bytes that are not UTF-8.
+extern go fn decode(value: String) -> DecodeError | String {
+  decoded, err := ableUrlDecode(value, false)
+  if err != nil {
+    return map[string]any{"message": err.Error()}
+  }
+  return decoded
+}
+
+## Reverses `encode_query`: as `decode`, and `+` becomes a space.
+extern go fn decode_query(value: String) -> DecodeError | String {
+  decoded, err := ableUrlDecode(value, true)
+  if err != nil {
+    return map[string]any{"message": err.Error()}
+  }
+  return decoded
+}
+
+## JVM: Java throws and Able maps the failure to DecodeError. (A Go `!T`
+## extern raises its error instead of returning it, so Go returns the
+## DecodeError shape directly.)
+extern java fn java_decode(value: String, plus_for_space: bool) -> !String {
+  return AbleUrl.decode(value, plus_for_space);
+}
+
+fn decode_with(value: String, plus_for_space: bool) -> DecodeError | String {
+  java_decode(value, plus_for_space) match {
+    case error: Error => DecodeError { message: error.message() },
+    case text: String => text
+  }
+}
+
+fn decode(value: String) -> DecodeError | String { decode_with(value, false) }
+
+fn decode_query(value: String) -> DecodeError | String { decode_with(value, true) }

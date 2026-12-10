@@ -1,0 +1,230 @@
+package json
+
+## JSON output. `stringify` flattens a JsonValue into value codes in Able
+## and hands them to a host writer (Go in json.able's prelude, Java below),
+## which escapes strings and formats numbers. Both writers produce the same
+## bytes.
+
+import able.kernel.{Array}
+
+prelude java {
+final class AbleJsonWriter {
+  private static final char LBRACE = 123;
+  private static final char RBRACE = 125;
+  private static final char LBRACKET = 91;
+  private static final char RBRACKET = 93;
+  private static final String HEX = "0123456789abcdef";
+
+  private final int[] codes;
+  private final String[] texts;
+  private final double[] numbers;
+  private final long[] integers;
+  private final String indent;
+  private final StringBuilder out;
+  private int ci;
+  private int ti;
+  private int ni;
+  private int ii;
+
+  private AbleJsonWriter(int[] codes, String[] texts, double[] numbers, long[] integers, String indent) {
+    this.codes = codes;
+    this.texts = texts;
+    this.numbers = numbers;
+    this.integers = integers;
+    this.indent = indent;
+    this.out = new StringBuilder(16 * codes.length + 16);
+  }
+
+  static String write(int[] codes, String[] texts, double[] numbers, long[] integers, String indent) {
+    AbleJsonWriter writer = new AbleJsonWriter(codes, texts, numbers, integers, indent);
+    if (codes.length > 0) writer.value(0);
+    return writer.out.toString();
+  }
+
+  private void newline(int depth) {
+    if (indent.isEmpty()) return;
+    out.append('\n');
+    for (int i = 0; i < depth; i++) out.append(indent);
+  }
+
+  private void value(int depth) {
+    int code = codes[ci++];
+    switch (code) {
+      case 0: out.append("null"); return;
+      case 1: out.append("true"); return;
+      case 2: out.append("false"); return;
+      case 3: appendDouble(out, numbers[ni++]); return;
+      case 7: out.append(integers[ii++]); return;
+      case 4: appendString(out, texts[ti++]); return;
+      default: break;
+    }
+    int count = codes[ci++];
+    boolean object = code == 6;
+    out.append(object ? LBRACE : LBRACKET);
+    if (count == 0) {
+      out.append(object ? RBRACE : RBRACKET);
+      return;
+    }
+    for (int i = 0; i < count; i++) {
+      if (i > 0) out.append(',');
+      newline(depth + 1);
+      if (object) {
+        appendString(out, texts[ti++]);
+        out.append(':');
+        if (!indent.isEmpty()) out.append(' ');
+      }
+      value(depth + 1);
+    }
+    newline(depth);
+    out.append(object ? RBRACE : RBRACKET);
+  }
+
+  // Go encoding/json's layout of the shortest round-trip digits (plain
+  // below 1e21 and from 1e-6, otherwise d.ddde±x), plus ".0" on integral
+  // values, as ableJsonAppendFloat in json.able.
+  static void appendDouble(StringBuilder out, double value) {
+    if (value == 0.0) {
+      out.append(Double.doubleToRawLongBits(value) < 0 ? "-0.0" : "0.0");
+      return;
+    }
+    java.math.BigDecimal decimal = new java.math.BigDecimal(Double.toString(value)).stripTrailingZeros();
+    if (decimal.precision() == 2) {
+      // Double.toString never gives fewer than two digits; Go's shortest
+      // form may have one (5e-324 rather than 4.9e-324).
+      java.math.BigDecimal one = new java.math.BigDecimal(value).round(new java.math.MathContext(1, java.math.RoundingMode.HALF_EVEN));
+      if (Double.parseDouble(one.toString()) == value) decimal = one.stripTrailingZeros();
+    }
+    double magnitude = Math.abs(value);
+    if (magnitude < 1e-6 || magnitude >= 1e21) {
+      String digits = decimal.unscaledValue().abs().toString();
+      int exponent = digits.length() - 1 - decimal.scale();
+      if (value < 0) out.append('-');
+      out.append(digits.charAt(0));
+      if (digits.length() > 1) out.append('.').append(digits, 1, digits.length());
+      out.append('e').append(exponent < 0 ? '-' : '+').append(Math.abs(exponent));
+    } else {
+      String plain = decimal.toPlainString();
+      out.append(plain);
+      if (plain.indexOf('.') < 0) out.append(".0");
+    }
+  }
+
+  static void appendString(StringBuilder out, String text) {
+    out.append('"');
+    int start = 0;
+    int length = text.length();
+    for (int i = 0; i < length; i++) {
+      char c = text.charAt(i);
+      if (c >= 0x20 && c != '"' && c != '\\') continue;
+      out.append(text, start, i);
+      switch (c) {
+        case '"': out.append('\\').append('"'); break;
+        case '\\': out.append('\\').append('\\'); break;
+        case '\n': out.append('\\').append('n'); break;
+        case '\r': out.append('\\').append('r'); break;
+        case '\t': out.append('\\').append('t'); break;
+        case '\b': out.append('\\').append('b'); break;
+        case '\f': out.append('\\').append('f'); break;
+        default:
+          out.append('\\').append('u').append('0').append('0').append(HEX.charAt(c >> 4)).append(HEX.charAt(c & 0xf));
+      }
+      start = i + 1;
+    }
+    out.append(text, start, length);
+    out.append('"');
+  }
+}
+}
+
+extern go fn host_json_write(codes: Array i32, texts: Array String, numbers: Array f64, integers: Array i64, indent: String) -> String {
+  return ableJsonWrite(codes, texts, numbers, integers, indent)
+}
+
+extern java fn host_json_write(codes: Array i32, texts: Array String, numbers: Array f64, integers: Array i64, indent: String) -> String {
+  return AbleJsonWriter.write(codes, texts, numbers, integers, indent);
+}
+
+## Collects a JsonValue tree as value codes plus string, float and integer
+## arrays, the form both host writers read.
+struct JsonFlattener {
+  codes: Array i32,
+  texts: Array String,
+  numbers: Array f64,
+  integers: Array i64,
+  finite: bool
+}
+
+methods JsonFlattener {
+  fn add(self: Self, value: JsonValue) -> void {
+    value match {
+      case _: JsonNull => self.codes.push(0),
+      case JsonBool { bool_value } => self.codes.push(if bool_value { 1 } else { 2 }),
+      case JsonNumber { number_value } => {
+        ## NaN and the infinities are the floats with a non-zero x - x.
+        if number_value - number_value != 0.0 { self.finite = false }
+        self.codes.push(3)
+        self.numbers.push(number_value)
+      },
+      case JsonInteger { integer_value } => {
+        self.codes.push(7)
+        self.integers.push(integer_value)
+      },
+      case JsonString { string_value } => {
+        self.codes.push(4)
+        self.texts.push(string_value)
+      },
+      case JsonArray { array_values } => {
+        count := array_values.len()
+        self.codes.push(5)
+        self.codes.push(count)
+        index := 0
+        while index < count {
+          self.add(array_values.read_slot(index))
+          index = index + 1
+        }
+      },
+      case JsonObject { object_entries } => {
+        count := object_entries.len()
+        self.codes.push(6)
+        self.codes.push(count)
+        index := 0
+        while index < count {
+          entry := object_entries.read_slot(index)
+          self.texts.push(entry.key)
+          self.add(entry.entry_value)
+          index = index + 1
+        }
+      }
+    }
+  }
+}
+
+## Writes `value` as JSON text, putting `indent` before each nested line
+## ("" writes everything on one line with no spaces). Returns `JsonError`
+## for a NaN or infinite number. O(n) in the size of the output.
+fn stringify_indent(value: JsonValue, indent: String) -> JsonError | String {
+  flat := JsonFlattener {
+    codes: Array.new(),
+    texts: Array.new(),
+    numbers: Array.new(),
+    integers: Array.new(),
+    finite: true
+  }
+  flat.add(value)
+  if !flat.finite { return JsonError { message: "JSON cannot represent NaN or infinite numbers" } }
+  host_json_write(flat.codes, flat.texts, flat.numbers, flat.integers, indent)
+}
+
+## Writes `value` as compact JSON: no whitespace, object entries in their
+## stored order, strings escaped as `\"`, `\\`, `\n`, `\r`, `\t`, `\b`, `\f`
+## or `\u00XX` (other characters are copied as UTF-8), integers exactly,
+## and floats in their shortest round-trip form in Go encoding/json's
+## layout (`0.1`, `1e+21`, `1e-7`), except that integral floats keep a
+## `.0` (`100.0`, `-0.0`) so that they parse back as `JsonNumber`. Returns
+## `JsonError` for a NaN or infinite number. O(n).
+fn stringify(value: JsonValue) -> JsonError | String { stringify_indent(value, "") }
+
+## Writes `value` as JSON with two-space indentation, one element or entry
+## per line, and a space after each `:`; empty arrays and objects stay `[]`
+## and `{}`. Otherwise as `stringify`. O(n).
+fn stringify_pretty(value: JsonValue) -> JsonError | String { stringify_indent(value, "  ") }

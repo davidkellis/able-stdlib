@@ -27,7 +27,12 @@ Or, if you don't have a manifest, run `able setup` to install the stdlib globall
 - **numbers** — BigInt, BigUInt, Rational, extended integer types
 - **concurrency** — Future, Channel, Mutex wrappers
 - **io** — streams, filesystem, path helpers
-- **math** — math utilities
+- **math** — float functions (trigonometric, exponential, logarithmic, pow, rounding) on the host math library, constants (`PI`, `E`, `INFINITY`, `NAN`, `EPSILON`), `gcd`/`lcm`/`isqrt`
+- **time** — `Duration`, monotonic `Instant`, wall-clock `SystemTime`, UTC `DateTime` with ISO 8601 formatting/parsing, `sleep`
+- **json** — parse and write JSON (`parse`, `stringify`, `stringify_pretty`); integers stay exact
+- **crypto** — `md5`, `sha1`, `sha256`, `sha512` digests and `hmac`
+- **hash** — `crc32`
+- **encoding** — `base64` (standard and URL-safe), `hex`, `url` percent-encoding
 
 ## Usage
 

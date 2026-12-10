@@ -1,0 +1,222 @@
+package json
+
+## Equality and typed accessors for JSON values.
+
+import able.kernel.{Array}
+
+## Arrays and objects compare through `json_equal`. (A derived PartialEq for
+## these recursive types does not compile on the JVM backend yet.)
+impl PartialEq JsonArray for JsonArray {
+  fn eq(self: Self, other: JsonArray) -> bool { json_values_equal(self.array_values, other.array_values) }
+}
+
+impl PartialEq JsonObjectEntry for JsonObjectEntry {
+  fn eq(self: Self, other: JsonObjectEntry) -> bool {
+    self.key == other.key && json_equal(self.entry_value, other.entry_value)
+  }
+}
+
+impl PartialEq JsonObject for JsonObject {
+  fn eq(self: Self, other: JsonObject) -> bool {
+    count := self.object_entries.len()
+    if count != other.object_entries.len() { return false }
+    index := 0
+    while index < count {
+      if self.object_entries.read_slot(index) != other.object_entries.read_slot(index) { return false }
+      index = index + 1
+    }
+    true
+  }
+}
+
+## Structural equality of two JSON values, as `==` on JsonValue. O(n).
+fn json_equal(left: JsonValue, right: JsonValue) -> bool {
+  left match {
+    case _: JsonNull => right match { case _: JsonNull => true, case _ => false },
+    case a: JsonBool => right match { case b: JsonBool => a.bool_value == b.bool_value, case _ => false },
+    case a: JsonNumber => right match { case b: JsonNumber => a.number_value == b.number_value, case _ => false },
+    case a: JsonInteger => right match { case b: JsonInteger => a.integer_value == b.integer_value, case _ => false },
+    case a: JsonString => right match { case b: JsonString => a.string_value == b.string_value, case _ => false },
+    case a: JsonArray => right match { case b: JsonArray => json_values_equal(a.array_values, b.array_values), case _ => false },
+    case a: JsonObject => right match { case b: JsonObject => a == b, case _ => false }
+  }
+}
+
+fn json_values_equal(left: Array JsonValue, right: Array JsonValue) -> bool {
+  count := left.len()
+  if count != right.len() { return false }
+  index := 0
+  while index < count {
+    if !json_equal(left.read_slot(index), right.read_slot(index)) { return false }
+    index = index + 1
+  }
+  true
+}
+
+## The f64 held by a JSON number of either kind (an integer converts with
+## rounding), or nil.
+fn number_of(value: ?JsonValue) -> ?f64 {
+  value match {
+    case JsonNumber { number_value } => number_value,
+    case JsonInteger { integer_value } => integer_value as f64,
+    case _ => nil
+  }
+}
+
+## The i64 held by a JSON integer, or by a JSON float with an integral value
+## in the i64 range; otherwise nil.
+fn integer_of(value: ?JsonValue) -> ?i64 {
+  value match {
+    case JsonInteger { integer_value } => integer_value,
+    case JsonNumber { number_value } => {
+      if number_value >= -9223372036854775808.0 && number_value < 9223372036854775808.0 {
+        whole := number_value as i64
+        if (whole as f64) == number_value { return whole }
+      }
+      nil
+    },
+    case _ => nil
+  }
+}
+
+methods JsonObject {
+  ## The number of entries. O(1).
+  fn len(self: Self) -> i32 { self.object_entries.len() }
+
+  ## The value for `key`, or nil. O(n) in the number of entries.
+  fn get(self: Self, key: String) -> ?JsonValue {
+    count := self.object_entries.len()
+    i := 0
+    loop {
+      if i >= count { break }
+      entry := self.object_entries.get(i)!
+      if entry.key == key { return entry.entry_value }
+      i = i + 1
+    }
+    nil
+  }
+
+  ## The number for `key` as an f64; integers convert. O(n).
+  fn number(self: Self, key: String) -> JsonError | f64 {
+    value := self.get(key)
+    if value == nil { return missing_key_error(key, "number") }
+    number_of(value) match {
+      case found: f64 => found,
+      case nil => JsonError { message: `field ${key} is not a JSON number` }
+    }
+  }
+
+  ## The integer for `key` as an i64; a float with an integral value is
+  ## accepted. O(n).
+  fn integer(self: Self, key: String) -> JsonError | i64 {
+    value := self.get(key)
+    if value == nil { return missing_key_error(key, "integer") }
+    integer_of(value) match {
+      case found: i64 => found,
+      case nil => JsonError { message: `field ${key} is not a JSON integer` }
+    }
+  }
+
+  ## The string for `key`. O(n).
+  fn string(self: Self, key: String) -> JsonError | String {
+    self.get(key) match {
+      case JsonString { string_value } => string_value,
+      case nil => missing_key_error(key, "string"),
+      case _ => JsonError { message: `field ${key} is not a JSON string` }
+    }
+  }
+
+  ## The bool for `key`. O(n).
+  fn bool(self: Self, key: String) -> JsonError | bool {
+    self.get(key) match {
+      case JsonBool { bool_value } => bool_value,
+      case nil => missing_key_error(key, "bool"),
+      case _ => JsonError { message: `field ${key} is not a JSON bool` }
+    }
+  }
+
+  ## The array for `key`. O(n).
+  fn array(self: Self, key: String) -> JsonError | JsonArray {
+    self.get(key) match {
+      case value: JsonArray => value,
+      case nil => missing_key_error(key, "array"),
+      case _ => JsonError { message: `field ${key} is not a JSON array` }
+    }
+  }
+
+  ## The object for `key`. O(n).
+  fn object(self: Self, key: String) -> JsonError | JsonObject {
+    self.get(key) match {
+      case value: JsonObject => value,
+      case nil => missing_key_error(key, "object"),
+      case _ => JsonError { message: `field ${key} is not a JSON object` }
+    }
+  }
+}
+
+methods JsonArray {
+  ## The number of elements. O(1).
+  fn len(self: Self) -> i32 { self.array_values.len() }
+
+  ## The element at `index`, or nil. O(1).
+  fn get(self: Self, index: i32) -> ?JsonValue {
+    self.array_values.get(index)
+  }
+
+  ## The number at `index` as an f64; integers convert. O(1).
+  fn number(self: Self, index: i32) -> JsonError | f64 {
+    value := self.get(index)
+    if value == nil { return JsonError { message: `missing JSON number at index ${index}` } }
+    number_of(value) match {
+      case found: f64 => found,
+      case nil => type_error("number")
+    }
+  }
+
+  ## The integer at `index` as an i64; a float with an integral value is
+  ## accepted. O(1).
+  fn integer(self: Self, index: i32) -> JsonError | i64 {
+    value := self.get(index)
+    if value == nil { return JsonError { message: `missing JSON integer at index ${index}` } }
+    integer_of(value) match {
+      case found: i64 => found,
+      case nil => type_error("integer")
+    }
+  }
+
+  ## The string at `index`. O(1).
+  fn string(self: Self, index: i32) -> JsonError | String {
+    self.get(index) match {
+      case JsonString { string_value } => string_value,
+      case nil => JsonError { message: `missing JSON string at index ${index}` },
+      case _ => type_error("string")
+    }
+  }
+
+  ## The bool at `index`. O(1).
+  fn bool(self: Self, index: i32) -> JsonError | bool {
+    self.get(index) match {
+      case JsonBool { bool_value } => bool_value,
+      case nil => JsonError { message: `missing JSON bool at index ${index}` },
+      case _ => type_error("bool")
+    }
+  }
+
+  ## The array at `index`. O(1).
+  fn array(self: Self, index: i32) -> JsonError | JsonArray {
+    self.get(index) match {
+      case value: JsonArray => value,
+      case nil => JsonError { message: `missing JSON array at index ${index}` },
+      case _ => type_error("array")
+    }
+  }
+
+  ## The object at `index`. O(1).
+  fn object(self: Self, index: i32) -> JsonError | JsonObject {
+    self.get(index) match {
+      case value: JsonObject => value,
+      case nil => JsonError { message: `missing JSON object at index ${index}` },
+      case _ => type_error("object")
+    }
+  }
+}

@@ -1,6 +1,6 @@
 package base64
 
-import able.kernel.{Array}
+import able.kernel.{Array, __able_String_from_builtin}
 import able.core.interfaces.{Error}
 
 prelude go {
@@ -221,4 +221,50 @@ fn decode_string(value: String) -> DecodeError | String {
     case error: Error => DecodeError { message: error.message() },
     case text: String => text
   }
+}
+
+## `bytes` in the URL-safe base64 alphabet (RFC 4648 §5: `-` and `_` in
+## place of `+` and `/`), with `=` padding. O(n).
+extern go fn encode_url(bytes: Array u8) -> String {
+  bytes = able_borrowed_bytes(bytes)
+  return base64.URLEncoding.EncodeToString(bytes)
+}
+
+extern java fn encode_url(bytes: Array u8) -> String {
+  return java.util.Base64.getUrlEncoder().encodeToString(bytes);
+}
+
+## `bytes` in the URL-safe base64 alphabet without `=` padding, as in JSON
+## Web Tokens. O(n).
+extern go fn encode_url_unpadded(bytes: Array u8) -> String {
+  bytes = able_borrowed_bytes(bytes)
+  return base64.RawURLEncoding.EncodeToString(bytes)
+}
+
+extern java fn encode_url_unpadded(bytes: Array u8) -> String {
+  return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+}
+
+## Decodes URL-safe base64, with or without `=` padding. Returns
+## `DecodeError` for characters outside the alphabet (including `+` and `/`)
+## or a bad length, with the offset of the problem. O(n).
+fn decode_url(value: String) -> DecodeError | Array u8 {
+  bytes := __able_String_from_builtin(value)
+  count := bytes.len()
+  standard: Array u8 := Array.with_capacity(count + 3)
+  padded := false
+  index := 0
+  while index < count {
+    byte := bytes.read_slot(index)
+    if byte == 43 || byte == 47 {
+      return DecodeError { message: `illegal base64 data at input byte ${index}` }
+    }
+    if byte == 61 { padded = true }
+    standard.push(if byte == 45 { 43_u8 } elsif byte == 95 { 47_u8 } else { byte })
+    index = index + 1
+  }
+  if !padded {
+    while standard.len() % 4 != 0 { standard.push(61_u8) }
+  }
+  decode_bytes(standard)
 }
