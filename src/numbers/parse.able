@@ -140,18 +140,22 @@ fn parse_u64(text: String) -> NumberParseError | u64 { parse_u64_radix(text, 10_
 fn parse_u128(text: String) -> NumberParseError | u128 { parse_u128_radix(text, 10_u32) }
 
 fn parse_i8_radix(text: String, radix: u32) -> NumberParseError | i8 {
+  if value: i64 = host_parse_integer(text, radix as i32, -128_i64, 127_i64) { return value as i8 }
   signed_value(parse_magnitude_radix(text, "i8", radix, true, 127_u64, 128_u64)!) as i8
 }
 
 fn parse_i16_radix(text: String, radix: u32) -> NumberParseError | i16 {
+  if value: i64 = host_parse_integer(text, radix as i32, -32768_i64, 32767_i64) { return value as i16 }
   signed_value(parse_magnitude_radix(text, "i16", radix, true, 32767_u64, 32768_u64)!) as i16
 }
 
 fn parse_i32_radix(text: String, radix: u32) -> NumberParseError | i32 {
+  if value: i64 = host_parse_integer(text, radix as i32, -2147483648_i64, 2147483647_i64) { return value as i32 }
   signed_value(parse_magnitude_radix(text, "i32", radix, true, 2147483647_u64, 2147483648_u64)!) as i32
 }
 
 fn parse_i64_radix(text: String, radix: u32) -> NumberParseError | i64 {
+  if value: i64 = host_parse_integer(text, radix as i32, -9223372036854775807_i64 - 1_i64, 9223372036854775807_i64) { return value }
   signed_value(parse_magnitude_radix(text, "i64", radix, true, 9223372036854775807_u64, 9223372036854775808_u64)!)
 }
 
@@ -164,14 +168,17 @@ fn parse_i128_radix(text: String, radix: u32) -> NumberParseError | i128 {
 }
 
 fn parse_u8_radix(text: String, radix: u32) -> NumberParseError | u8 {
+  if value: i64 = host_parse_integer(text, radix as i32, 0_i64, 255_i64) { return value as u8 }
   parse_magnitude_radix(text, "u8", radix, false, 255_u64, 0_u64)!.magnitude as u8
 }
 
 fn parse_u16_radix(text: String, radix: u32) -> NumberParseError | u16 {
+  if value: i64 = host_parse_integer(text, radix as i32, 0_i64, 65535_i64) { return value as u16 }
   parse_magnitude_radix(text, "u16", radix, false, 65535_u64, 0_u64)!.magnitude as u16
 }
 
 fn parse_u32_radix(text: String, radix: u32) -> NumberParseError | u32 {
+  if value: i64 = host_parse_integer(text, radix as i32, 0_i64, 4294967295_i64) { return value as u32 }
   parse_magnitude_radix(text, "u32", radix, false, 4294967295_u64, 0_u64)!.magnitude as u32
 }
 
@@ -181,4 +188,35 @@ fn parse_u64_radix(text: String, radix: u32) -> NumberParseError | u64 {
 
 fn parse_u128_radix(text: String, radix: u32) -> NumberParseError | u128 {
   parse_magnitude_radix_128(text, "u128", radix, false, 340282366920938463463374607431768211455_u128, 0_u128)!.magnitude
+}
+
+## Fast path: the value of well-formed text within [min, max], or nil for
+## anything else (including every error), which the Able parser then reports.
+## Only the JVM supplies a body; elsewhere the Able parser always runs.
+private fn host_parse_integer(text: String, radix: i32, min: i64, max: i64) -> ?i64 { nil }
+
+extern java fn host_parse_integer(text: String, radix: i32, min: i64, max: i64) -> ?i64 {
+  int n = text.length();
+  if (n == 0 || radix < 2 || radix > 36) return null;
+  int i = 0;
+  boolean negative = false;
+  char first = text.charAt(0);
+  if (first == '+' || first == '-') {
+    negative = first == '-';
+    if (n == 1 || (negative && min >= 0)) return null;
+    i = 1;
+  }
+  // Accumulate negatively so Long.MIN_VALUE needs no special case.
+  long limit = negative ? min : -max;
+  long cutoff = limit / radix;
+  long result = 0;
+  for (; i < n; i++) {
+    char c = text.charAt(i);
+    int digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'z' ? c - 'a' + 10 : c >= 'A' && c <= 'Z' ? c - 'A' + 10 : 99;
+    if (digit >= radix || result < cutoff) return null;
+    result *= radix;
+    if (result < limit + digit) return null;
+    result -= digit;
+  }
+  return negative ? result : -result;
 }

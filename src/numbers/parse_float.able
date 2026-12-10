@@ -31,6 +31,7 @@ fn parse_f32(text: String) -> NumberParseError | f32 {
 }
 
 private fn parse_float_text(text: String, kind: String, single: bool) -> NumberParseError | f64 {
+  if fast: f64 = host_parse_float_fast(text, single) { return fast }
   shape := float_text_shape(text)
   if shape == 0 { return NumberParseError { message: `invalid ${kind} literal: "${text}"` } }
   if shape == 2 {
@@ -103,4 +104,36 @@ extern go fn host_parse_float(text: String, single: bool) -> f64 {
 
 extern java fn host_parse_float(text: String, single: bool) -> f64 {
   return single ? (double) Float.parseFloat(text) : Double.parseDouble(text);
+}
+
+## Fast path: the finite value of plain decimal text, or nil for anything
+## else (inf/nan words, malformed text, overflow), which the Able code then
+## handles. Only the JVM supplies a body.
+private fn host_parse_float_fast(text: String, single: bool) -> ?f64 { nil }
+
+extern java fn host_parse_float_fast(text: String, single: bool) -> ?f64 {
+  int n = text.length();
+  int i = 0;
+  if (n > 0 && (text.charAt(0) == '+' || text.charAt(0) == '-')) i = 1;
+  int mantissa = 0;
+  int start = i;
+  while (i < n && text.charAt(i) >= '0' && text.charAt(i) <= '9') i++;
+  mantissa += i - start;
+  if (i < n && text.charAt(i) == '.') {
+    i++;
+    start = i;
+    while (i < n && text.charAt(i) >= '0' && text.charAt(i) <= '9') i++;
+    mantissa += i - start;
+  }
+  if (mantissa == 0) return null;
+  if (i < n && (text.charAt(i) == 'e' || text.charAt(i) == 'E')) {
+    i++;
+    if (i < n && (text.charAt(i) == '+' || text.charAt(i) == '-')) i++;
+    start = i;
+    while (i < n && text.charAt(i) >= '0' && text.charAt(i) <= '9') i++;
+    if (i == start) return null;
+  }
+  if (i != n) return null;
+  double value = single ? (double) Float.parseFloat(text) : Double.parseDouble(text);
+  return Double.isInfinite(value) ? null : value;
 }
