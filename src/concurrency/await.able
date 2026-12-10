@@ -1,6 +1,7 @@
-## Duration unit used by Await helpers (milliseconds).
+import able.time.{Duration}
 import able.kernel.{Awaitable::KernelAwaitable, AwaitWaker::KernelAwaitWaker, AwaitRegistration::KernelAwaitRegistration, __able_await_default, __able_await_sleep_ms}
 
+## Duration unit used by the i64 forms of the Await helpers (milliseconds).
 type Milliseconds = i64;
 
 ## Re-export kernel await primitives under the stdlib namespace.
@@ -22,6 +23,21 @@ methods Await {
   fn sleep<R>(duration: i64, callback: fn() -> R) -> (Awaitable R) {
     Await.sleep_ms(duration, callback)
   }
+
+  ## A timer arm that becomes ready once `duration` has elapsed. Timers have
+  ## millisecond resolution: a positive sub-millisecond remainder rounds up.
+  fn sleep<R>(duration: Duration, callback: fn() -> R) -> (Awaitable R) {
+    __able_await_sleep_ms(duration_to_timer_millis(duration), callback)
+  }
+}
+
+## Whole milliseconds for a timer, rounding a positive remainder up so a
+## timer never fires early; zero and negative durations fire at once.
+private fn duration_to_timer_millis(duration: Duration) -> i64 {
+  nanos := duration.as_nanos()
+  if nanos <= 0 { return 0 }
+  millis := nanos // 1_000_000
+  if millis * 1_000_000 < nanos { millis + 1 } else { millis }
 }
 
 methods i64 {
