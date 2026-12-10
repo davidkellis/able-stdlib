@@ -444,21 +444,35 @@ methods PersistentMap K V where K: Hash + Eq + Clone, V: Clone {
     result
   }
 
+  ## O(1).
   fn len(self: Self) -> i32 { self.count }
 
+  ## O(1).
   fn is_empty(self: Self) -> bool { self.count == 0 }
 
+  ## O(log32 n).
   fn get(self: Self, key: K) -> ?V {
     hash := hash_key(key)
     hamt_get(self.root, hash, key, 0)
   }
 
+  ## O(log32 n).
   fn contains(self: Self, key: K) -> bool {
     hash := hash_key(key)
     hamt_contains(self.root, hash, key, 0)
   }
 
-  ## A new map with `key` set to `value`.
+  ## The value for `key`, or `fallback` when the key is absent.
+  ## O(log32 n).
+  fn get_or(self: Self, key: K, fallback: V) -> V {
+    self.get(key) match {
+      case nil => fallback,
+      case value: V => value
+    }
+  }
+
+  ## A new map with `key` set to `value`. O(log32 n) time and new nodes;
+  ## the rest is shared.
   fn set(self: Self, key: K, value: V) -> PersistentMap K V {
     hash := hash_key(key)
     result := assoc_slot(self.root, hash, key, value, 0)
@@ -466,12 +480,53 @@ methods PersistentMap K V where K: Hash + Eq + Clone, V: Clone {
     PersistentMap { root: result.slot, count: new_count }
   }
 
-  ## A new map without `key`.
+  ## A new map without `key`. O(log32 n).
   fn remove(self: Self, key: K) -> PersistentMap K V {
     hash := hash_key(key)
     result := dissoc_slot(self.root, hash, key, 0)
     new_count := if result.removed { self.count - 1 } else { self.count }
     PersistentMap { root: result.slot, count: new_count }
+  }
+
+  ## A new map with `key` set to `f(current)`, where `current` is nil when
+  ## the key is absent. O(log32 n).
+  fn update(self: Self, key: K, f: ?V -> V) -> PersistentMap K V {
+    self.set(key, f(self.get(key)))
+  }
+
+  ## A new map holding these entries and those of `other`; for a key in
+  ## both, the value is `combine(mine, theirs)`. O(m log32 n) for m entries
+  ## in `other`.
+  fn merge(self: Self, other: Iterable (MapEntry K V), combine: (V, V) -> V) -> PersistentMap K V {
+    result := self
+    for entry in other {
+      result.get(entry.key) match {
+        case nil => { result = result.set(entry.key, entry.value) },
+        case current: V => { result = result.set(entry.key, combine(current, entry.value)) }
+      }
+    }
+    result
+  }
+
+  ## A new map of the entries for which `predicate` is true. O(n log32 n)
+  ## worst case; removes the rejected entries from this map, so the kept
+  ## part stays shared.
+  fn filter(self: Self, predicate: MapEntry K V -> bool) -> PersistentMap K V {
+    result := self
+    hamt_each(self.root, fn(entry: MapEntry K V) -> void {
+      if !predicate(entry) { result = result.remove(entry.key) }
+    })
+    result
+  }
+
+  ## A new map with the same keys and `f` applied to each value.
+  ## O(n log32 n).
+  fn map_values<B>(self: Self, f: V -> B) -> PersistentMap K B where B: Clone {
+    result: PersistentMap K B := PersistentMap.new()
+    hamt_each(self.root, fn(entry: MapEntry K V) -> void {
+      result = result.set(entry.key, f(entry.value))
+    })
+    result
   }
 
   ## The keys, lazily.
@@ -585,59 +640,86 @@ methods PersistentSet T where T: Hash + Eq + Clone {
     result
   }
 
+  ## O(1).
   fn len(self: Self) -> i32 { self.map.len() }
 
+  ## O(1).
   fn is_empty(self: Self) -> bool { self.map.is_empty() }
 
+  ## O(log32 n).
   fn contains(self: Self, value: T) -> bool {
     self.map.contains(value)
   }
 
-  ## A new set that also holds `value`.
+  ## A new set that also holds `value`. O(log32 n).
   fn add(self: Self, value: T) -> PersistentSet T {
     PersistentSet { map: self.map.set(value, nil) }
   }
 
-  ## A new set without `value`.
+  ## A new set without `value`. O(log32 n).
   fn remove(self: Self, value: T) -> PersistentSet T {
     PersistentSet { map: self.map.remove(value) }
   }
 
-  ## Values in either set.
+  ## Values in either set. O(min(n, m) log32 max(n, m)): adds the smaller
+  ## set to the larger, which is shared.
   fn union(self: Self, other: PersistentSet T) -> PersistentSet T {
-    result := self
-    for value in other { result = result.add(value) }
+    larger := if self.len() >= other.len() { self } else { other }
+    smaller := if self.len() >= other.len() { other } else { self }
+    result := larger
+    for value in smaller { result = result.add(value) }
     result
   }
 
-  ## Values in both sets.
+  ## Values in both sets. O(min(n, m) log32 n): probes the larger set with
+  ## each value of the smaller.
   fn intersection(self: Self, other: PersistentSet T) -> PersistentSet T {
+    larger := if self.len() >= other.len() { self } else { other }
+    smaller := if self.len() >= other.len() { other } else { self }
     result: PersistentSet T := PersistentSet.new()
-    for value in self { if other.contains(value) { result = result.add(value) } }
+    for value in smaller { if larger.contains(value) { result = result.add(value) } }
     result
   }
 
-  ## Values in this set but not in `other`.
+  ## Values in this set but not in `other`. O(min(n, m) log32 n) when
+  ## `other` is the smaller set (its values are removed from this one, which
+  ## is shared); O(n log32 n) otherwise.
   fn difference(self: Self, other: PersistentSet T) -> PersistentSet T {
-    result := self
-    for value in other { result = result.remove(value) }
-    result
+    if other.len() <= self.len() {
+      result := self
+      for value in other { result = result.remove(value) }
+      result
+    } else {
+      result: PersistentSet T := PersistentSet.new()
+      for value in self { if !other.contains(value) { result = result.add(value) } }
+      result
+    }
   }
 
-  ## Values in exactly one of the sets.
+  ## Values in exactly one of the sets. O((n + m) log32 (n + m)).
   fn symmetric_difference(self: Self, other: PersistentSet T) -> PersistentSet T {
     result := self.difference(other)
     for value in other { if !self.contains(value) { result = result.add(value) } }
     result
   }
 
-  ## True when every value is also in `other`.
+  ## True when every value is also in `other`. O(n log32 m).
   fn is_subset(self: Self, other: PersistentSet T) -> bool {
+    if self.len() > other.len() { return false }
     self.all { value => other.contains(value) }
   }
 
-  ## True when every value of `other` is also in this set.
+  ## True when every value of `other` is also in this set. O(m log32 n).
   fn is_superset(self: Self, other: PersistentSet T) -> bool { other.is_subset(self) }
+
+  ## True when the sets share no value. O(min(n, m) log32 max(n, m)).
+  fn is_disjoint(self: Self, other: PersistentSet T) -> bool {
+    if self.len() <= other.len() {
+      !self.any { value => other.contains(value) }
+    } else {
+      !other.any { value => self.contains(value) }
+    }
+  }
 }
 
 impl Default for PersistentSet T where T: Hash + Eq + Clone {

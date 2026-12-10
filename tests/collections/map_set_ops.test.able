@@ -1,0 +1,203 @@
+package map_set_ops_specs
+
+import able.spec.*
+import able.collections.array
+import able.collections.hash_map.{HashMap}
+import able.collections.tree_map.{TreeMap}
+import able.collections.hash_set.{HashSet}
+import able.collections.tree_set.{TreeSet}
+import able.collections.bit_set.{BitSet}
+import able.collections.heap.{Heap}
+import able.collections.persistent_map.{PersistentMap, PersistentSet}
+import able.collections.map.{Map, MapEntry}
+import able.collections.set.{Set}
+
+## Counts words through the Map interface, so every map gets it.
+fn tally<M>(counts: M, words: Array String) -> void where M: Map String i32 {
+  for word in words {
+    counts.update(word) { n => (n or { 0 }) + 1 }
+  }
+}
+
+fn related<S>(small: S, big: S, other: S) -> String where S: Set i32 {
+  `${small.is_subset(big)} ${big.is_superset(small)} ${small.is_disjoint(other)} ${big.is_disjoint(other)}`
+}
+
+fn sorted_values(set: HashSet i32) -> String {
+  values := set.to_array()
+  values.sort()
+  values.join(",")
+}
+
+fn sorted_persistent(set: PersistentSet i32) -> String {
+  values := set.to_array()
+  values.sort()
+  values.join(",")
+}
+
+describe("Map operations") { suite =>
+  suite.it("update, get_or and get_or_insert_with on HashMap") { _ctx =>
+    counts: HashMap String i32 := HashMap.new()
+    tally(counts, ["a", "b", "a", "c", "a"])
+    expect(counts.get("a")).to(eq(3))
+    expect(counts.get_or("b", 0)).to(eq(1))
+    expect(counts.get_or("zz", -1)).to(eq(-1))
+    expect(counts.get_or_insert_with("q") { => 42 }).to(eq(42))
+    expect(counts.get_or_insert_with("q") { => 43 }).to(eq(42))
+    expect(counts.update("q") { n => (n or { 0 }) * 2 }).to(eq(84))
+  }
+
+  suite.it("the same through TreeMap") { _ctx =>
+    counts: TreeMap String i32 := TreeMap.new()
+    tally(counts, ["b", "a", "b"])
+    expect(counts.keys().to_array().join(",")).to(eq("a,b"))
+    expect(counts.get_or("b", 0)).to(eq(2))
+  }
+
+  suite.it("retain and merge") { _ctx =>
+    m: HashMap String i32 := HashMap.new()
+    i := 0
+    while i < 1000 {
+      m.set(`k${i}`, i)
+      i = i + 1
+    }
+    m.retain { e => e.value % 10 == 0 }
+    expect(m.len()).to(eq(100))
+    expect(m.contains("k10")).to(be_truthy())
+    expect(m.contains("k11")).to(be_false())
+    other := HashMap.from([MapEntry { key: "k10", value: 5 }, MapEntry { key: "new", value: 7 }])
+    m.merge(other) { mine, theirs => mine + theirs }
+    expect(m.get("k10")).to(eq(15))
+    expect(m.get("new")).to(eq(7))
+    expect(m.len()).to(eq(101))
+    t: TreeMap i32 String := TreeMap.new()
+    t.set(1, "a")
+    t.set(2, "b")
+    t.retain { e => e.key > 1 }
+    expect(t.keys().to_array().join(",")).to(eq("2"))
+    empty: HashMap String i32 := HashMap.new()
+    empty.retain { _e => false }
+    expect(empty.len()).to(eq(0))
+  }
+
+  suite.it("PersistentMap update, merge, filter and map_values keep old versions") { _ctx =>
+    base := PersistentMap.from([MapEntry { key: "a", value: 1 }, MapEntry { key: "b", value: 2 }])
+    bumped := base.update("a") { n => (n or { 0 }) + 10 }
+    added := base.update("c") { n => (n or { 0 }) + 1 }
+    expect(bumped.get("a")).to(eq(11))
+    expect(base.get("a")).to(eq(1))
+    expect(added.get("c")).to(eq(1))
+    expect(base.len()).to(eq(2))
+    merged := base.merge([MapEntry { key: "b", value: 5 }, MapEntry { key: "d", value: 4 }]) { x, y => x * y }
+    expect(merged.get("b")).to(eq(10))
+    expect(merged.get("d")).to(eq(4))
+    expect(base.get("b")).to(eq(2))
+    kept := merged.filter { e => e.value > 3 }
+    expect(kept.len()).to(eq(2))
+    expect(merged.len()).to(eq(3))
+    scaled := base.map_values { v => v * 100 }
+    expect(scaled.get("b")).to(eq(200))
+    expect(base.get_or("zz", 0)).to(eq(0))
+  }
+}
+
+describe("Set algebra") { suite =>
+  suite.it("HashSet") { _ctx =>
+    a := HashSet.from([1, 2, 3, 4])
+    b := HashSet.from([3, 4, 5])
+    expect(sorted_values(a.union(b))).to(eq("1,2,3,4,5"))
+    expect(sorted_values(b.union(a))).to(eq("1,2,3,4,5"))
+    expect(sorted_values(a.intersection(b))).to(eq("3,4"))
+    expect(sorted_values(b.intersection(a))).to(eq("3,4"))
+    expect(sorted_values(a.difference(b))).to(eq("1,2"))
+    expect(sorted_values(b.difference(a))).to(eq("5"))
+    expect(sorted_values(a.symmetric_difference(b))).to(eq("1,2,5"))
+    expect(a.len()).to(eq(4))
+    expect(related(HashSet.from([3, 4]), a, HashSet.from([9]))).to(eq("true true true true"))
+    expect(a.is_disjoint(b)).to(be_false())
+    empty: HashSet i32 := HashSet.new()
+    expect(empty.is_subset(a)).to(be_truthy())
+    expect(a.union(empty).len()).to(eq(4))
+    expect(a.intersection(empty).len()).to(eq(0))
+  }
+
+  suite.it("HashSet at scale") { _ctx =>
+    evens: HashSet i32 := HashSet.new()
+    threes: HashSet i32 := HashSet.new()
+    i := 0
+    while i < 6000 {
+      if i % 2 == 0 { evens.add(i) }
+      if i % 3 == 0 { threes.add(i) }
+      i = i + 1
+    }
+    expect(evens.intersection(threes).len()).to(eq(1000))
+    expect(evens.union(threes).len()).to(eq(4000))
+    expect(evens.difference(threes).len()).to(eq(2000))
+    expect(evens.symmetric_difference(threes).len()).to(eq(3000))
+    expect(evens.add(0)).to(be_false())
+    expect(evens.add(1)).to(be_truthy())
+  }
+
+  suite.it("PersistentSet keeps its operands") { _ctx =>
+    a := PersistentSet.from([1, 2, 3, 4])
+    b := PersistentSet.from([3, 4, 5])
+    expect(sorted_persistent(a.union(b))).to(eq("1,2,3,4,5"))
+    expect(sorted_persistent(b.union(a))).to(eq("1,2,3,4,5"))
+    expect(sorted_persistent(a.intersection(b))).to(eq("3,4"))
+    expect(sorted_persistent(a.difference(b))).to(eq("1,2"))
+    expect(sorted_persistent(b.difference(a))).to(eq("5"))
+    expect(sorted_persistent(PersistentSet.from([1]).difference(a))).to(eq(""))
+    expect(sorted_persistent(a.symmetric_difference(b))).to(eq("1,2,5"))
+    expect(a.is_disjoint(b)).to(be_false())
+    expect(a.is_disjoint(PersistentSet.from([9, 10]))).to(be_truthy())
+    expect(PersistentSet.from([3]).is_subset(b)).to(be_truthy())
+    expect(a.len()).to(eq(4))
+    expect(b.len()).to(eq(3))
+  }
+
+  suite.it("BitSet works a word at a time") { _ctx =>
+    a := BitSet.from([1, 3, 5, 64, 130])
+    b := BitSet.from([3, 64, 200])
+    expect(a.union(b).to_array().join(",")).to(eq("1,3,5,64,130,200"))
+    expect(b.union(a).to_array().join(",")).to(eq("1,3,5,64,130,200"))
+    expect(a.intersection(b).to_array().join(",")).to(eq("3,64"))
+    expect(a.difference(b).to_array().join(",")).to(eq("1,5,130"))
+    expect(b.difference(a).to_array().join(",")).to(eq("200"))
+    expect(a.symmetric_difference(b).to_array().join(",")).to(eq("1,5,130,200"))
+    expect(related(BitSet.from([3, 64]), a, BitSet.from([2, 4, 300]))).to(eq("true true true true"))
+    expect(b.is_subset(a)).to(be_false())
+    expect(a.is_disjoint(b)).to(be_false())
+    expect(BitSet.new().is_subset(a)).to(be_truthy())
+    expect(a.len()).to(eq(5))
+  }
+
+  suite.it("TreeSet through the Set interface") { _ctx =>
+    expect(related(TreeSet.from([1]), TreeSet.from([1, 2]), TreeSet.from([7]))).to(eq("true true true true"))
+  }
+}
+
+describe("Heap.from") { suite =>
+  suite.it("builds bottom-up and pops in order") { _ctx =>
+    values: Array i32 := []
+    i := 0
+    while i < 3000 {
+      values.push((i * 7919) % 3001)
+      i = i + 1
+    }
+    heap := Heap.from(values)
+    expect(heap.len()).to(eq(3000))
+    out: Array i32 := []
+    loop {
+      heap.pop() match {
+        case nil => { break },
+        case value: i32 => { out.push(value) }
+      }
+    }
+    expect(out.is_sorted()).to(be_truthy())
+    expect(out.len()).to(eq(3000))
+    single := Heap.from([5])
+    expect(single.peek()).to(eq(5))
+    empty: Array i32 := []
+    expect(Heap.from(empty).pop()).to(eq(nil))
+  }
+}

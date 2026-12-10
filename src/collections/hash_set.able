@@ -6,7 +6,9 @@ import able.collections.set.{Set}
 import able.core.interfaces.{Clone, Default, Extend, Hash, Eq}
 import able.core.iteration.{Iterable, Iterator, IteratorEnd, Enumerable}
 
-## A mutable set of Hash + Eq values. Iteration order is unspecified.
+## A mutable hash set of Hash + Eq values. Iteration order is unspecified.
+## `add`, `remove` and `contains` are O(1) expected (amortized for `add`,
+## which may grow the table).
 struct HashSet T where T: Hash + Eq {
   map: HashMap T bool
 }
@@ -35,7 +37,7 @@ methods HashSet T where T: Hash + Eq {
     HashSet { map: HashMap.with_capacity(capacity) }
   }
 
-  ## A set of the distinct `items`.
+  ## A set of the distinct `items`. O(n) expected.
   fn from(items: Iterable T) -> HashSet T {
     result: HashSet T := HashSet.new()
     for item in items { result.add(item) }
@@ -44,9 +46,9 @@ methods HashSet T where T: Hash + Eq {
 
   ## Adds the value; true when it was not already present. O(1) expected.
   fn add(self: Self, value: T) -> bool {
-    existed := self.map.contains(value)
+    before := self.map.len()
     self.map.set(value, true)
-    !existed
+    self.map.len() > before
   }
 
   ## Removes the value; true when it was present. O(1) expected.
@@ -54,34 +56,49 @@ methods HashSet T where T: Hash + Eq {
 
   ## O(1) expected.
   fn contains(self: Self, value: T) -> bool { self.map.contains(value) }
+  ## O(1).
   fn len(self: Self) -> i32 { self.map.len() }
+  ## O(capacity).
   fn clear(self: Self) -> void { self.map.clear() }
+  ## O(1).
   fn is_empty(self: Self) -> bool { self.map.len() == 0 }
 
-  ## Values in either set.
+  ## Values in either set, as a new set. O(n + m) expected: copies the
+  ## larger set and adds the smaller one.
   fn union(self: Self, other: HashSet T) -> HashSet T {
-    result := self.clone()
-    visit_keys(other.map, fn(value: T) -> void { result.add(value) })
-    result
+    if self.len() >= other.len() {
+      result := self.clone()
+      visit_keys(other.map, fn(value: T) -> void { result.add(value) })
+      result
+    } else {
+      result := other.clone()
+      visit_keys(self.map, fn(value: T) -> void { result.add(value) })
+      result
+    }
   }
 
-  ## Values in both sets.
+  ## Values in both sets, as a new set. O(min(n, m)) expected: probes the
+  ## larger set with each value of the smaller.
   fn intersection(self: Self, other: HashSet T) -> HashSet T {
-    result := HashSet.new()
-    visit_keys(self.map, fn(value: T) -> void {
-      if other.contains(value) { result.add(value) }
+    smaller := if self.len() <= other.len() { self } else { other }
+    larger := if self.len() <= other.len() { other } else { self }
+    result: HashSet T := HashSet.new()
+    visit_keys(smaller.map, fn(value: T) -> void {
+      if larger.contains(value) { result.add(value) }
     })
     result
   }
 
-  ## Values in this set but not in `other`.
+  ## Values in this set but not in `other`, as a new set. O(n) expected.
   fn difference(self: Self, other: HashSet T) -> HashSet T {
-    result := self.clone()
-    visit_keys(other.map, fn(value: T) -> void { result.remove(value) })
+    result: HashSet T := HashSet.new()
+    visit_keys(self.map, fn(value: T) -> void {
+      if !other.contains(value) { result.add(value) }
+    })
     result
   }
 
-  ## Values in exactly one of the sets.
+  ## Values in exactly one of the sets, as a new set. O(n + m) expected.
   fn symmetric_difference(self: Self, other: HashSet T) -> HashSet T {
     result := HashSet.new()
     visit_keys(self.map, fn(value: T) -> void {
@@ -93,6 +110,8 @@ methods HashSet T where T: Hash + Eq {
     result
   }
 
+  ## A new set of `f` applied to each value; equal results merge. O(n)
+  ## expected.
   fn map<B>(self: Self, f: T -> B) -> HashSet B where B: Hash + Eq {
     result: HashSet B := HashSet.new()
     self.each(fn(value: T) -> void {
@@ -101,6 +120,7 @@ methods HashSet T where T: Hash + Eq {
     result
   }
 
+  ## A new set of the values for which `predicate` is true. O(n) expected.
   fn filter(self: Self, predicate: T -> bool) -> HashSet T {
     result: HashSet T := HashSet.new()
     self.each(fn(value: T) -> void {
@@ -109,7 +129,7 @@ methods HashSet T where T: Hash + Eq {
     result
   }
 
-  ## True when every value is also in `other`.
+  ## True when every value is also in `other`. O(n) expected.
   fn is_subset(self: Self, other: HashSet T) -> bool {
     if self.len() > other.len() { return false }
     ok := true
@@ -119,16 +139,18 @@ methods HashSet T where T: Hash + Eq {
     ok
   }
 
-  ## True when every value of `other` is also in this set.
+  ## True when every value of `other` is also in this set. O(m) expected.
   fn is_superset(self: Self, other: HashSet T) -> bool {
     other.is_subset(self)
   }
 
-  ## True when the sets share no value.
+  ## True when the sets share no value. O(min(n, m)) expected.
   fn is_disjoint(self: Self, other: HashSet T) -> bool {
+    smaller := if self.len() <= other.len() { self } else { other }
+    larger := if self.len() <= other.len() { other } else { self }
     ok := true
-    visit_keys(self.map, fn(value: T) -> void {
-      if other.contains(value) { ok = false }
+    visit_keys(smaller.map, fn(value: T) -> void {
+      if ok && larger.contains(value) { ok = false }
     })
     ok
   }
@@ -151,9 +173,9 @@ impl Clone for HashSet T where T: Hash + Eq {
 
 impl Set T for HashSet T where T: Hash + Eq {
   fn add(self: Self, value: T) -> bool {
-    existed := self.map.contains(value)
+    before := self.map.len()
     self.map.set(value, true)
-    !existed
+    self.map.len() > before
   }
 
   fn remove(self: Self, value: T) -> bool { self.map.remove(value) != nil }

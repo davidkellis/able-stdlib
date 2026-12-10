@@ -4,37 +4,51 @@ import able.collections.array
 import able.core.interfaces.{Ord, Less, Greater, Default, Extend}
 import able.core.iteration.{Iterable}
 
-## A mutable binary min-heap: `pop` and `peek` give the smallest value.
-## `push` and `pop` are O(log n), `peek` O(1).
+## A mutable binary min-heap on an Array: `pop` and `peek` give the smallest
+## value. `push` is O(log n) (amortized: the array may grow), `pop` O(log n),
+## `peek` and `len` O(1), `from` O(n). Iteration is not offered; pop
+## repeatedly for sorted order. Requires Ord.
 struct Heap T where T: Ord {
   data: Array T
 }
 
 methods Heap T where T: Ord {
+  ## O(1).
   fn new() -> Heap T {
     Heap { data: Array.new() }
   }
 
-  ## A heap of `items`.
+  ## A heap of `items`, built bottom-up in O(n).
   fn from(items: Iterable T) -> Heap T {
-    result: Heap T := Heap.new()
-    for item in items { result.push(item) }
+    data: Array T := Array.new()
+    for item in items { data.push(item) }
+    result := Heap { data: data }
+    index := (data.len() // 2) - 1
+    while index >= 0 {
+      result.bubble_down(index)
+      index = index - 1
+    }
     result
   }
 
+  ## O(1).
   fn len(self: Self) -> i32 { self.data.len() }
 
+  ## O(1).
   fn is_empty(self: Self) -> bool { self.data.len() == 0 }
 
+  ## The smallest value. O(1).
   fn peek(self: Self) -> ?T {
     self.data.get(0)
   }
 
+  ## Amortized O(log n).
   fn push(self: Self, value: T) -> void {
     self.data.push(value)
     self.bubble_up(self.data.len() - 1)
   }
 
+  ## Removes and returns the smallest value. O(log n).
   fn pop(self: Self) -> ?T {
     if self.data.len() == 0 { return nil }
     result := self.data.get(0)
