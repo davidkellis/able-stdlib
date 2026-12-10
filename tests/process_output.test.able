@@ -1,0 +1,88 @@
+package process_output_specs
+
+import able.spec.*
+import able.collections.array
+import able.io
+import able.io.{IOError, InvalidInput, NotFound}
+import able.kernel.{Array}
+import able.os
+import able.os.{EnvVar}
+import able.process
+import able.process.{Output, ProcessEnv, ProcessSpec}
+
+fn env_has(name: String) -> bool {
+  found := false
+  for entry in os.env_vars() { if entry.name == name { found = true } }
+  found
+}
+
+describe("able.process output capture") { suite =>
+  suite.it("captures stdout, stderr and the exit status") { _ctx =>
+    result := process.run("sh", ["-c", "printf out; printf err >&2; exit 3"])!
+    expect(result.stdout_text()!).to(eq("out"))
+    expect(result.stderr_text()!).to(eq("err"))
+    expect(result.status.code).to(eq(3))
+    expect(result.success()).to(be_false())
+    expect(process.run("true", [])!.success()).to(be_truthy())
+  }
+
+  suite.it("feeds input on stdin") { _ctx =>
+    piped := process.output(ProcessSpec.new("cat", nil), io.string_to_bytes("one\ntwo\n"))!
+    expect(piped.stdout_text()!).to(eq("one\ntwo\n"))
+    empty := process.output(ProcessSpec.new("cat", nil), nil)!
+    expect(empty.stdout.len()).to(eq(0))
+  }
+
+  suite.it("drains large stdout and stderr without deadlock") { _ctx =>
+    script := "i=0; while [ $i -lt 4000 ]; do echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; echo yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy >&2; i=$((i+1)); done"
+    result := process.run("sh", ["-c", script])!
+    expect(result.stdout.len()).to(eq(4000 * 64))
+    expect(result.stderr.len()).to(eq(4000 * 64))
+  }
+
+  suite.it("passes a large input through a filter") { _ctx =>
+    input: Array u8 := Array.new()
+    i := 0
+    while i < 300000 {
+      input.push(97_u8)
+      i = i + 1
+    }
+    result := process.output(ProcessSpec.new("wc", ["-c"]), input)!
+    expect(result.stdout_text()!.contains("300000")).to(be_truthy())
+  }
+
+  suite.it("applies cwd and env") { _ctx =>
+    spec := ProcessSpec.new("sh", ["-c", "printf \"%s %s\" \"$PWD\" \"$ABLE_OUTPUT_TEST\""])
+      .with_cwd("/")
+      .with_env([ProcessEnv.new("ABLE_OUTPUT_TEST", "set"), ProcessEnv.new("PATH", os.env("PATH") or { "/usr/bin:/bin" })])
+    expect(process.output(spec, nil)!.stdout_text()!).to(eq("/ set"))
+  }
+
+  suite.it("returns NotFound for a missing program") { _ctx =>
+    missing := process.run("able-no-such-program-xyz", []) match {
+      case IOError { kind: NotFound } => true,
+      case _ => false
+    }
+    expect(missing).to(be_truthy())
+  }
+}
+
+describe("able.os environment") { suite =>
+  suite.it("lists, sets and unsets variables") { _ctx =>
+    os.set_env("ABLE_ENV_LIST_TEST", "a=b")
+    expect(env_has("ABLE_ENV_LIST_TEST")).to(be_truthy())
+    for entry in os.env_vars() {
+      if entry.name == "ABLE_ENV_LIST_TEST" { expect(entry.value).to(eq("a=b")) }
+    }
+    child := process.run("sh", ["-c", "printf %s \"${ABLE_ENV_LIST_TEST-unset}\""])!
+    expect(child.stdout_text()!).to(eq("a=b"))
+    os.unset_env("ABLE_ENV_LIST_TEST")!
+    expect(os.env("ABLE_ENV_LIST_TEST") == nil).to(be_truthy())
+    expect(env_has("ABLE_ENV_LIST_TEST")).to(be_false())
+    after := process.run("sh", ["-c", "printf %s \"${ABLE_ENV_LIST_TEST-unset}\""])!
+    expect(after.stdout_text()!).to(eq("unset"))
+    os.unset_env("ABLE_ENV_LIST_TEST")!
+    bad := os.unset_env("A=B") match { case IOError { kind: InvalidInput } => true, case _ => false }
+    expect(bad).to(be_truthy())
+  }
+}

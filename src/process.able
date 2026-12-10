@@ -6,6 +6,7 @@ import able.io.{IOError, unwrap, unwrap_void, io_error_from_host, io_java_error,
 prelude go {
 import (
   "errors"
+  "io"
   "os"
   "os/exec"
   "strconv"
@@ -19,6 +20,14 @@ func processErrorKind(err error) string {
     return "Other"
   }
   switch {
+  case errors.Is(err, exec.ErrNotFound):
+    return "NotFound"
+  case errors.Is(err, syscall.EISDIR):
+    return "IsADirectory"
+  case errors.Is(err, syscall.ENOTDIR):
+    return "NotADirectory"
+  case errors.Is(err, syscall.ENOTEMPTY):
+    return "DirectoryNotEmpty"
   case os.IsPermission(err) || errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) || strings.Contains(strings.ToLower(err.Error()), "permission denied"):
     return "PermissionDenied"
   case errors.Is(err, os.ErrNotExist):

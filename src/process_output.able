@@ -1,0 +1,130 @@
+package process
+
+import able.kernel.{Array}
+import able.core.interfaces.{Error}
+import able.io.{IOError, decode_utf8, io_java_error}
+
+## What `output` and `run` collected from a finished child process.
+struct Output {
+  status: ProcessStatus,
+  stdout: Array u8,
+  stderr: Array u8
+}
+
+methods Output {
+  ## True when the child exited with code 0 and no signal.
+  fn success(self: Self) -> bool { self.status.success() }
+
+  ## Standard output as UTF-8 text. StringEncodingError for invalid UTF-8.
+  fn stdout_text(self: Self) -> !String { decode_utf8(self.stdout) }
+
+  ## Standard error as UTF-8 text. StringEncodingError for invalid UTF-8.
+  fn stderr_text(self: Self) -> !String { decode_utf8(self.stderr) }
+}
+
+## Runs `command` with `args` (looked up on PATH), waits for it, and returns
+## its exit status and everything it wrote. Its stdin is empty. A command
+## that cannot be started is an IOError (NotFound for a missing program); a
+## non-zero exit is not an error: check `success()`.
+fn run(command: String, args: Array String) -> IOError | Output {
+  output(ProcessSpec.new(command, args), nil)
+}
+
+## Starts `spec`, writes `input` to its stdin and closes it, waits, and
+## returns the status with all of stdout and stderr. `spec.cwd` and
+## `spec.env` apply. Output is always captured, so `spec.stdout` and
+## `spec.stderr` are ignored. With `input` nil the child reads `spec.stdin`
+## when that is set, and an empty stdin otherwise. Stdin, stdout and stderr
+## are serviced concurrently by host threads, so a child that writes a lot
+## while reading cannot deadlock. Memory: O(output size).
+fn output(spec: ProcessSpec, input: ?Array u8) -> IOError | Output {
+  owns_stdin := input match { case nil => spec.stdin == nil, case _ => true }
+  bytes: Array u8 := input match { case nil => Array.new(), case data: Array u8 => data }
+  stdin_handle: ?IoHandle := if owns_stdin { nil } else { spec.stdin }
+  handle := process_spawn(ProcessSpec { ...spec, stdin: stdin_handle, stdout: nil, stderr: nil })!
+  collected := process_collect(handle, bytes, owns_stdin)
+  ## Always reap the child, even when collecting failed.
+  status := process_wait(handle)!
+  streams := collected!
+  Output { status, stdout: streams.read_slot(0), stderr: streams.read_slot(1) }
+}
+
+extern go fn process_collect(handle: ProcHandle, input: Array u8, owns_stdin: bool) -> IOError | Array (Array u8) {
+  proc, ok := handle.(*processHandle)
+  if !ok || proc == nil {
+    return processErrorFrom(errors.New("invalid ProcHandle"), nil)
+  }
+  var group sync.WaitGroup
+  var stderrData []byte
+  var stderrErr error
+  group.Add(1)
+  go func() {
+    defer group.Done()
+    stderrData, stderrErr = io.ReadAll(proc.stderr)
+  }()
+  if owns_stdin {
+    data := append([]byte(nil), input...)
+    group.Add(1)
+    go func() {
+      defer group.Done()
+      // A child that exits without reading its input is not an error.
+      if len(data) > 0 {
+        _, _ = proc.stdin.Write(data)
+      }
+      _ = proc.stdin.Close()
+    }()
+  }
+  stdoutData, stdoutErr := io.ReadAll(proc.stdout)
+  group.Wait()
+  _ = proc.stdout.Close()
+  _ = proc.stderr.Close()
+  if stdoutErr != nil {
+    return processErrorFrom(stdoutErr, nil)
+  }
+  if stderrErr != nil {
+    return processErrorFrom(stderrErr, nil)
+  }
+  if stdoutData == nil {
+    stdoutData = []byte{}
+  }
+  if stderrData == nil {
+    stderrData = []byte{}
+  }
+  return [][]byte{stdoutData, stderrData}
+}
+
+extern java fn process_java_collect(handle: ProcHandle, input: Array u8, owns_stdin: bool) -> !Array (Array u8) {
+  try {
+    NativeProcess process = NativeProcess.handle(handle);
+    java.io.InputStream out = (java.io.InputStream) process.stdout;
+    java.io.InputStream err = (java.io.InputStream) process.stderr;
+    byte[][] errors = new byte[1][];
+    Exception[] failure = new Exception[1];
+    Thread reader = Thread.ofPlatform().daemon(true).start(() -> {
+      try { errors[0] = err.readAllBytes(); } catch (Exception problem) { failure[0] = problem; }
+    });
+    Thread writer = null;
+    if (owns_stdin) {
+      java.io.OutputStream in = (java.io.OutputStream) process.stdin;
+      writer = Thread.ofPlatform().daemon(true).start(() -> {
+        // A child that exits without reading its input is not an error.
+        try { if (input.length > 0) in.write(input); } catch (Exception ignored) {}
+        try { in.close(); } catch (Exception ignored) {}
+      });
+    }
+    byte[] output = out.readAllBytes();
+    reader.join();
+    if (writer != null) writer.join();
+    out.close();
+    err.close();
+    if (failure[0] != null) throw failure[0];
+    return new byte[][]{output, errors[0]};
+  } catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
+}
+
+fn process_collect(handle: ProcHandle, input: Array u8, owns_stdin: bool) -> IOError | Array (Array u8) {
+  process_java_collect(handle, input, owns_stdin) match {
+    case error: Error => io_java_error(error.message()),
+    case streams: Array (Array u8) => streams
+  }
+}

@@ -1,12 +1,14 @@
 package os
 
 import able.kernel.{Array, __able_os_args, __able_os_exit}
-import able.io.{IOError, unwrap, unwrap_void, io_error_from_host}
+import able.collections.array
+import able.io.{IOError, unwrap, unwrap_void, io_error_from_host, string_to_bytes, bytes_to_string}
 
 prelude go {
 import (
   "errors"
   "os"
+  "sort"
   "strings"
   "syscall"
 )
@@ -16,6 +18,12 @@ func osErrorKind(err error) string {
     return "Other"
   }
   switch {
+  case errors.Is(err, syscall.EISDIR):
+    return "IsADirectory"
+  case errors.Is(err, syscall.ENOTDIR):
+    return "NotADirectory"
+  case errors.Is(err, syscall.ENOTEMPTY):
+    return "DirectoryNotEmpty"
   case os.IsPermission(err) || errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) || strings.Contains(strings.ToLower(err.Error()), "permission denied"):
     return "PermissionDenied"
   case errors.Is(err, os.ErrNotExist):
@@ -102,6 +110,43 @@ fn set_env(name: String, value: String) -> void {
   unwrap_void(os_set_env(name, value))
 }
 
+## One environment variable.
+struct EnvVar {
+  name: String,
+  value: String
+}
+
+## Removes an environment variable for this process and the children it
+## starts afterwards. Removing an unset variable succeeds. An empty name or one
+## containing "=" or NUL is InvalidInput.
+fn unset_env(name: String) -> IOError | void {
+  os_unset_env(name)
+}
+
+## Every environment variable, sorted by name. O(n log n) in the number of
+## variables.
+fn env_vars() -> Array EnvVar {
+  pairs := os_env_pairs()
+  vars: Array EnvVar := Array.with_capacity(pairs.len())
+  for pair in pairs {
+    split := split_env_pair(pair)
+    if split.name != "" { vars.push(split) }
+  }
+  vars
+}
+
+fn split_env_pair(pair: String) -> EnvVar {
+  bytes := string_to_bytes(pair)
+  idx := 0
+  while idx < bytes.len() {
+    if bytes.read_slot(idx) == 61_u8 {
+      return EnvVar { name: bytes_to_string(bytes.slice(0, idx)!!), value: bytes_to_string(bytes.slice(idx + 1, bytes.len())!!) }
+    }
+    idx = idx + 1
+  }
+  EnvVar { name: pair, value: "" }
+}
+
 fn try_cwd() -> IOError | String {
   os_cwd()
 }
@@ -152,6 +197,22 @@ extern go fn os_set_env(name: String, value: String) -> IOError | void {
     return osErrorFrom(err, &name)
   }
   return nil
+}
+
+extern go fn os_unset_env(name: String) -> IOError | void {
+  if name == "" || strings.ContainsAny(name, "=\x00") {
+    return map[string]any{"kind": "InvalidInput", "message": "invalid environment variable", "path": name}
+  }
+  if err := os.Unsetenv(name); err != nil {
+    return osErrorFrom(err, &name)
+  }
+  return nil
+}
+
+extern go fn os_env_pairs() -> Array String {
+  pairs := os.Environ()
+  sort.Strings(pairs)
+  return pairs
 }
 
 extern typescript fn os_cwd() -> IOError | String {
@@ -222,6 +283,20 @@ extern java fn os_temp_dir() -> String {
 
 extern java fn os_java_set_env(name: String, value: String) -> Array String {
   return able.prog.ProcessState.setEnvironment(name, value);
+}
+
+extern java fn os_java_unset_env(name: String) -> Array String {
+  return able.prog.ProcessState.unsetEnvironment(name);
+}
+
+extern java fn os_env_pairs() -> Array String {
+  return able.prog.ProcessState.environmentPairs();
+}
+
+fn os_unset_env(name: String) -> IOError | void {
+  status := os_java_unset_env(name)
+  if status.read_slot(0) == "" { return void }
+  io_error_from_host(status.read_slot(0), status.read_slot(1), name)
 }
 
 extern java fn os_java_cwd() -> Array String {
