@@ -1,0 +1,154 @@
+## Helpers for groups of tasks.
+
+import able.core.interfaces.{Error}
+import able.kernel.{Array, Channel::KernelChannel}
+
+## Waits for every future and returns their values in order, or the first
+## error by position once all have finished. O(n) plus the waiting.
+fn join_all<T>(futures: Array (Future T)) -> !Array T {
+  values: Array T := Array.with_capacity(futures.len())
+  failure: ?Error := nil
+  idx := 0
+  while idx < futures.len() {
+    futures.read_slot(idx).value() match {
+      case error: Error => { if failure == nil { failure = error } },
+      case value: T => values.push(value)
+    }
+    idx = idx + 1
+  }
+  failure match {
+    case error: Error => error,
+    case nil => values
+  }
+}
+
+## Waits until the first of `futures` finishes and returns its position and
+## outcome. Raises if `futures` is empty. Costs one watcher task per future;
+## watchers of the losers live until their futures finish. O(n).
+fn first_finished<T>(futures: Array (Future T)) -> FirstFinished T {
+  if futures.len() == 0 { raise EmptyTaskList {} }
+  finished: KernelChannel i32 := KernelChannel.new(futures.len())
+  idx := 0
+  while idx < futures.len() {
+    position := idx
+    future := futures.read_slot(position)
+    spawn do {
+      future.value()
+      finished.send(position)
+    }
+    idx = idx + 1
+  }
+  winner := (spawn do { finished.receive() }).value() match {
+    case position: i32 => position,
+    case _ => 0
+  }
+  FirstFinished { index: winner, outcome: futures.read_slot(winner).value() }
+}
+
+## The future that `first_finished` saw finish first.
+struct FirstFinished T {
+  index: i32,
+  outcome: !T
+}
+
+## Raised by `first_finished` when given no futures.
+struct EmptyTaskList {}
+
+impl Error for EmptyTaskList {
+  fn message(self: Self) -> String { "no tasks to wait for" }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+## Applies `transform` to every item using at most `workers` tasks and
+## returns the results in input order. Workers claim fixed-size chunks of
+## indices from a shared atomic counter, so uneven items balance across
+## workers, and each result is written once to its own slot (no locks, no
+## channels). Work is O(n) calls to `transform`, plus O(workers) task
+## spawns and O(n / chunk) atomic claims. If `transform` raises, workers
+## stop claiming new chunks and, once all have stopped, the error of the
+## lowest-numbered failed worker is raised unchanged. `workers` below 1 counts as 1.
+fn parallel_map<T, U>(items: Array T, workers: i32, transform: fn(T) -> U) -> Array U {
+  count := items.len()
+  if count == 0 { return Array.new() }
+  task_count := if workers < 1 { 1 } elsif workers > count { count } else { workers }
+  chunk := parallel_chunk_size(count, task_count)
+  chunk_count := (count + chunk - 1) // chunk
+  slots: Array (Array U) := Array.with_capacity(chunk_count)
+  idx := 0
+  while idx < chunk_count {
+    slots.push(Array.new())
+    idx = idx + 1
+  }
+  next_chunk := AtomicI64.new(0)
+  failures: Array WorkerFailure := Array.with_capacity(task_count)
+  failed := AtomicBool.new(false)
+  tasks: Array (Future void) := Array.with_capacity(task_count)
+  idx = 0
+  while idx < task_count {
+    failure := WorkerFailure { error: nil }
+    failures.push(failure)
+    tasks.push(spawn do {
+      do {
+        loop {
+          if failed.load() { break }
+          claimed := next_chunk.fetch_add(1) as i32
+          if claimed >= chunk_count { break }
+          start := claimed * chunk
+          stop := if start + chunk > count { count } else { start + chunk }
+          part: Array U := Array.with_capacity(stop - start)
+          position := start
+          while position < stop {
+            part.push(transform(items.read_slot(position)))
+            position = position + 1
+          }
+          slots.write_slot(claimed, part)
+        }
+      } rescue {
+        case error: Error => {
+          failure.error = error
+          failed.store(true)
+        }
+      }
+      void
+    })
+    idx = idx + 1
+  }
+  joined := join_all(tasks)
+  idx = 0
+  while idx < task_count {
+    failures.read_slot(idx).error match {
+      case error: Error => { raise error },
+      case nil => {}
+    }
+    idx = idx + 1
+  }
+  joined match {
+    case error: Error => { raise error },
+    case _ => {}
+  }
+  results: Array U := Array.with_capacity(count)
+  idx = 0
+  while idx < chunk_count {
+    part := slots.read_slot(idx)
+    position := 0
+    while position < part.len() {
+      results.push(part.read_slot(position))
+      position = position + 1
+    }
+    idx = idx + 1
+  }
+  results
+}
+
+## One parallel_map worker's first error; written only by that worker and
+## read after it has been joined.
+private struct WorkerFailure {
+  error: ?Error
+}
+
+## Aims for about eight chunks per worker so a slow chunk does not leave
+## other workers idle, without claiming per item.
+private fn parallel_chunk_size(count: i32, workers: i32) -> i32 {
+  size := count // (workers * 8)
+  if size < 1 { 1 } else { size }
+}
