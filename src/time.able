@@ -60,6 +60,7 @@ extern go fn host_sleep_nanos(nanos: i64) -> void {
 }
 extern java fn host_sleep_nanos(nanos: i64) -> void { AbleTime.sleep(nanos); }
 
+## Nanoseconds in a microsecond, millisecond, second, minute and hour.
 NANOS_PER_MICRO: i64 := 1_000_i64
 NANOS_PER_MILLI: i64 := 1_000_000_i64
 NANOS_PER_SECOND: i64 := 1_000_000_000_i64

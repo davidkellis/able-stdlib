@@ -10,6 +10,7 @@ package time
 
 import able.kernel.{Array, __able_String_from_builtin}
 
+## Seconds in a day (no leap seconds).
 SECS_PER_DAY: i64 := 86_400_i64
 
 ## A UTC calendar date and time of day. Equal, ordered (chronologically) and
@@ -194,6 +195,7 @@ fn parse_system_time(text: String) -> TimeError | SystemTime {
   }
 }
 
+## Cursor over the UTF-8 bytes of the text `parse_iso8601` reads.
 struct IsoParser {
   bytes: Array u8,
   at: i32,
