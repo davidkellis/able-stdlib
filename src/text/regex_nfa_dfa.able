@@ -1,0 +1,407 @@
+package regex
+
+import able.kernel.{Array}
+import able.collections.hash_map.{HashMap}
+import able.text.automata.{NFA}
+
+## A lazily built DFA over the capture-free fast path's thread sets, private
+## to one search. The fast path keeps, for each live NFA state, the earliest
+## start that reaches it. Grouping live states by that start gives an ordered
+## list of disjoint groups (earliest start first); the groups alone, without
+## the start offsets, decide everything a step does: which states a scalar
+## leads to, which groups survive, which group accepts first. A DFA state is
+## such a group list, and the search carries the start offset of each group
+## beside it. A step on an ASCII scalar is a table lookup once seen; other
+## scalars compute the step and look its target up by key.
+##
+## The cache is reset when it reaches `max_states`, so memory stays bounded
+## and a pathological pattern costs about what the fast path costs.
+struct RegexDfa {
+  contexts: i32,
+  stride: i32,
+  max_states: i32,
+  groups: Array (Array (Array i32)),
+  group_count: Array i32,
+  accept_group: Array i32,
+  ## `moves[s * stride + code * contexts + context]` is the target of state
+  ## `s` on ASCII scalar `code` when the next position has `context`, or -1
+  ## when not computed yet; `move_survivors` at the same index is -1 when
+  ## every group survives, else an index into `survivor_lists`.
+  moves: Array i32,
+  move_survivors: Array i32,
+  survivor_lists: Array (Array i32),
+  ## `adds[s * contexts + context]`: state `s` after starting a thread at a
+  ## position with `context`, or -1.
+  adds: Array i32,
+  ids: HashMap String i32,
+  claim: Array i32,
+  stamp: i32,
+  ## Bumped on every reset; state ids from before a reset are stale.
+  epoch: i32
+}
+
+## The result of one step: the next groups, and for each the index of the
+## group it came from (`survivors`), or -1 for a group the step created.
+struct RegexDfaStep {
+  groups: Array (Array i32),
+  survivors: Array i32
+}
+
+## Searches over fewer scalars than this use the fast path directly; the DFA
+## pays for itself on longer texts.
+fn regex_dfa_min_scalars() -> i32 { 256 }
+
+## Table entries (per table) a DFA may hold before it is reset.
+REGEX_DFA_TABLE_BUDGET := 1000000
+
+fn regex_dfa_new(plan: RegexFastPlan, state_count: i32) -> RegexDfa {
+  contexts := plan.contexts
+  stride := 128 * contexts
+  max_states := REGEX_DFA_TABLE_BUDGET // stride
+  if max_states < 16 { max_states = 16 }
+  dfa := RegexDfa {
+    contexts,
+    stride,
+    max_states,
+    groups: Array.new(),
+    group_count: Array.new(),
+    accept_group: Array.new(),
+    moves: Array.new(),
+    move_survivors: Array.new(),
+    survivor_lists: Array.new(),
+    adds: Array.new(),
+    ids: HashMap.new(),
+    claim: regex_fast_filled_i32(state_count, -1),
+    stamp: 0,
+    epoch: 0
+  }
+  regex_dfa_intern(dfa, plan, Array.new())
+  dfa
+}
+
+fn regex_dfa_reset(dfa: RegexDfa) -> void {
+  dfa.groups = Array.new()
+  dfa.group_count = Array.new()
+  dfa.accept_group = Array.new()
+  dfa.moves = Array.new()
+  dfa.move_survivors = Array.new()
+  dfa.survivor_lists = Array.new()
+  dfa.adds = Array.new()
+  dfa.ids = HashMap.new()
+  dfa.epoch = dfa.epoch + 1
+}
+
+fn regex_dfa_key(groups: Array (Array i32)) -> String {
+  parts: Array String := Array.new()
+  idx := 0
+  while idx < groups.len() {
+    group := groups.read_slot(idx)
+    states: Array String := Array.with_capacity(group.len())
+    member := 0
+    while member < group.len() {
+      states.push(`${group.read_slot(member)}`)
+      member = member + 1
+    }
+    parts.push(states.join(","))
+    idx = idx + 1
+  }
+  parts.join("|")
+}
+
+## The id of the state with these groups (each sorted), adding it when new.
+## Adding to a full cache resets it first, which bumps `epoch`.
+fn regex_dfa_intern(dfa: RegexDfa, plan: RegexFastPlan, groups: Array (Array i32)) -> i32 {
+  key := regex_dfa_key(groups)
+  dfa.ids.get(key) match {
+    case known: i32 => { return known },
+    case nil => {}
+  }
+  if dfa.groups.len() >= dfa.max_states {
+    regex_dfa_reset(dfa)
+    if groups.len() > 0 { regex_dfa_intern(dfa, plan, Array.new()) }
+  }
+  id := dfa.groups.len()
+  dfa.ids.set(key, id)
+  dfa.groups.push(groups)
+  dfa.group_count.push(groups.len())
+  first_accepting := -1
+  idx := 0
+  while idx < groups.len() && first_accepting < 0 {
+    group := groups.read_slot(idx)
+    member := 0
+    while member < group.len() {
+      if plan.accepting.read_slot(group.read_slot(member)) {
+        first_accepting = idx
+        break
+      }
+      member = member + 1
+    }
+    idx = idx + 1
+  }
+  dfa.accept_group.push(first_accepting)
+  idx = 0
+  while idx < dfa.stride {
+    dfa.moves.push(-1)
+    dfa.move_survivors.push(-1)
+    idx = idx + 1
+  }
+  idx = 0
+  while idx < dfa.contexts {
+    dfa.adds.push(-1)
+    idx = idx + 1
+  }
+  id
+}
+
+fn regex_dfa_sort(values: Array i32) -> void {
+  idx := 1
+  while idx < values.len() {
+    value := values.read_slot(idx)
+    slot := idx - 1
+    while slot >= 0 && values.read_slot(slot) > value {
+      values.write_slot(slot + 1, values.read_slot(slot))
+      slot = slot - 1
+    }
+    values.write_slot(slot + 1, value)
+    idx = idx + 1
+  }
+}
+
+fn regex_dfa_next_stamp(dfa: RegexDfa) -> i32 {
+  if dfa.stamp >= 1000000000 {
+    idx := 0
+    while idx < dfa.claim.len() {
+      dfa.claim.write_slot(idx, -1)
+      idx = idx + 1
+    }
+    dfa.stamp = 0
+  }
+  dfa.stamp = dfa.stamp + 1
+  dfa.stamp
+}
+
+## Appends the closure of `state` in `context` to `out`, skipping states an
+## earlier group (or this one) already claimed under `stamp`.
+fn regex_dfa_claim_closure(dfa: RegexDfa, plan: RegexFastPlan, out: Array i32, state: i32, context: i32, stamp: i32) -> void {
+  key := context * dfa.claim.len() + state
+  idx := plan.closure_offsets.read_slot(key)
+  end := plan.closure_offsets.read_slot(key + 1)
+  while idx < end {
+    current := plan.closure_states.read_slot(idx)
+    if dfa.claim.read_slot(current) != stamp {
+      dfa.claim.write_slot(current, stamp)
+      out.push(current)
+    }
+    idx = idx + 1
+  }
+}
+
+## Consumes `value` (scalar `code`) from every group, with zero-width edges
+## taken in the next position's `context`. Earlier groups claim states first,
+## as the earliest start wins in the fast path.
+fn regex_dfa_step_move(dfa: RegexDfa, plan: RegexFastPlan, nfa: NFA, groups: Array (Array i32), value: char, code: i32, context: i32) -> RegexDfaStep {
+  stamp := regex_dfa_next_stamp(dfa)
+  out: Array (Array i32) := Array.new()
+  survivors: Array i32 := Array.new()
+  idx := 0
+  while idx < groups.len() {
+    group := groups.read_slot(idx)
+    reached: Array i32 := Array.new()
+    member := 0
+    while member < group.len() {
+      state := group.read_slot(member)
+      edge := plan.move_offsets.read_slot(state)
+      edge_end := plan.move_offsets.read_slot(state + 1)
+      while edge < edge_end {
+        consumes := if code < 128 {
+          plan.move_ascii.read_slot(edge * 128 + code)
+        } else {
+          regex_nfa_symbol_consumes(nfa.transitions.read_slot(plan.move_transition.read_slot(edge)).symbol, value)
+        }
+        if consumes { regex_dfa_claim_closure(dfa, plan, reached, plan.move_to.read_slot(edge), context, stamp) }
+        edge = edge + 1
+      }
+      member = member + 1
+    }
+    if reached.len() > 0 {
+      regex_dfa_sort(reached)
+      out.push(reached)
+      survivors.push(idx)
+    }
+    idx = idx + 1
+  }
+  RegexDfaStep { groups: out, survivors }
+}
+
+## Starts a thread at the start state in `context`: its closure, less the
+## states earlier groups hold, becomes a new last group when not empty.
+fn regex_dfa_step_add(dfa: RegexDfa, plan: RegexFastPlan, nfa: NFA, groups: Array (Array i32), context: i32) -> Array (Array i32) {
+  stamp := regex_dfa_next_stamp(dfa)
+  idx := 0
+  while idx < groups.len() {
+    group := groups.read_slot(idx)
+    member := 0
+    while member < group.len() {
+      dfa.claim.write_slot(group.read_slot(member), stamp)
+      member = member + 1
+    }
+    idx = idx + 1
+  }
+  started: Array i32 := Array.new()
+  regex_dfa_claim_closure(dfa, plan, started, nfa.start_state, context, stamp)
+  if started.len() == 0 { return groups }
+  regex_dfa_sort(started)
+  out: Array (Array i32) := Array.with_capacity(groups.len() + 1)
+  idx = 0
+  while idx < groups.len() {
+    out.push(groups.read_slot(idx))
+    idx = idx + 1
+  }
+  out.push(started)
+  out
+}
+
+## Whether `survivors` keeps every one of `count` groups in place.
+fn regex_dfa_identity(survivors: Array i32, count: i32) -> bool {
+  if survivors.len() != count { return false }
+  idx := 0
+  while idx < count {
+    if survivors.read_slot(idx) != idx { return false }
+    idx = idx + 1
+  }
+  true
+}
+
+## The fast path's search driven by the DFA; same result as `regex_fast_find`.
+fn regex_dfa_find(search: RegexSearch, dfa: RegexDfa, plan: RegexFastPlan, nfa: NFA, start: i32) -> ?RegexNFAMatch {
+  values := search.values
+  count := values.len()
+  idx := regex_search_start_index(search, start)
+  input_end := search.input_end
+  starts := search.dfa_starts
+  used := 0
+  ## Id 0 is always the state without groups, also after a reset.
+  state := 0
+  found := false
+  best_start := 0
+  best_end := 0
+  best_idx := 0
+  ## The context of the position after a step, kept for the next add.
+  known_context_idx := -1
+  known_context := 0
+
+  loop {
+    if plan.skip && used == 0 {
+      loop {
+        if idx >= count { break }
+        code := regex_char_codepoint(values.read_slot(idx).value)
+        if code >= 128 || plan.first_ascii.read_slot(code) { break }
+        idx = idx + 1
+      }
+    }
+    boundary := input_end
+    if idx < count { boundary = values.read_slot(idx).start }
+    if !found {
+      context := if known_context_idx == idx { known_context } else { regex_fast_context(plan, values, idx, boundary, input_end) }
+      slot := state * dfa.contexts + context
+      next := dfa.adds.read_slot(slot)
+      if next < 0 {
+        epoch := dfa.epoch
+        next = regex_dfa_intern(dfa, plan, regex_dfa_step_add(dfa, plan, nfa, dfa.groups.read_slot(state), context))
+        if dfa.epoch == epoch { dfa.adds.write_slot(slot, next) }
+      }
+      if dfa.group_count.read_slot(next) > used {
+        if used < starts.len() { starts.write_slot(used, boundary) } else { starts.push(boundary) }
+        used = used + 1
+      }
+      state = next
+      accept := dfa.accept_group.read_slot(state)
+      if accept >= 0 {
+        accepted := starts.read_slot(accept)
+        if !found || accepted < best_start {
+          found = true
+          best_start = accepted
+          best_end = boundary
+          best_idx = idx
+        }
+      }
+    }
+
+    if idx >= count { break }
+    value := values.read_slot(idx)
+    code := regex_char_codepoint(value.value)
+    next_context := regex_fast_context(plan, values, idx + 1, value.end, input_end)
+    known_context_idx = idx + 1
+    known_context = next_context
+    survivors := -1
+    next := -1
+    if code < 128 {
+      slot := state * dfa.stride + code * dfa.contexts + next_context
+      next = dfa.moves.read_slot(slot)
+      if next >= 0 {
+        survivors = dfa.move_survivors.read_slot(slot)
+      } else {
+        epoch := dfa.epoch
+        step := regex_dfa_step_move(dfa, plan, nfa, dfa.groups.read_slot(state), value.value, code, next_context)
+        next = regex_dfa_intern(dfa, plan, step.groups)
+        if !regex_dfa_identity(step.survivors, used) {
+          dfa.survivor_lists.push(step.survivors)
+          survivors = dfa.survivor_lists.len() - 1
+        }
+        if dfa.epoch == epoch {
+          dfa.moves.write_slot(slot, next)
+          dfa.move_survivors.write_slot(slot, survivors)
+        }
+      }
+    } else {
+      step := regex_dfa_step_move(dfa, plan, nfa, dfa.groups.read_slot(state), value.value, code, next_context)
+      next = regex_dfa_intern(dfa, plan, step.groups)
+      if !regex_dfa_identity(step.survivors, used) {
+        dfa.survivor_lists.push(step.survivors)
+        survivors = dfa.survivor_lists.len() - 1
+      }
+    }
+    if survivors >= 0 {
+      kept := dfa.survivor_lists.read_slot(survivors)
+      slot := 0
+      while slot < kept.len() {
+        starts.write_slot(slot, starts.read_slot(kept.read_slot(slot)))
+        slot = slot + 1
+      }
+      used = kept.len()
+    }
+    state = next
+
+    accept := dfa.accept_group.read_slot(state)
+    if accept >= 0 {
+      accepted := starts.read_slot(accept)
+      if !found || accepted < best_start {
+        found = true
+        best_start = accepted
+        best_end = value.end
+        best_idx = idx + 1
+      } elsif accepted == best_start {
+        best_end = value.end
+        best_idx = idx + 1
+      }
+    }
+    if found {
+      alive := false
+      slot := 0
+      while slot < used {
+        if starts.read_slot(slot) == best_start { alive = true }
+        slot = slot + 1
+      }
+      if !alive { break }
+    }
+    idx = idx + 1
+  }
+
+  if !found { return nil }
+  search.cursor_byte = best_end
+  search.cursor_idx = best_idx
+  RegexNFAMatch {
+    span: RegexByteSpan { start: best_start, end: best_end },
+    captures: regex_nfa_clone_captures(search.initial_captures)
+  }
+}

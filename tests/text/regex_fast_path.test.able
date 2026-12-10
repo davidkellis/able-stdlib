@@ -1,15 +1,18 @@
 package regex_fast_path_specs
 
 import able.spec.*
-import able.kernel.{Array}
+import able.kernel.{Array, __able_String_from_builtin}
 import able.core.interfaces.{Error}
-import able.text.regex.{Regex, RegexOptions, RegexNFAMatch, regex_search_new, regex_search_find, regex_search_find_general}
+import able.text.regex.{Regex, RegexOptions, RegexNFAMatch, RegexCodePoint, regex_codepoints, regex_codepoints_of, regex_search_new, regex_search_find, regex_search_find_general}
 
-## Every match from every start offset, as "start-end" or "-", using either
-## the capture-free fast path or the general engine.
-fn all_matches(regex: Regex, haystack: String, general: bool) -> String {
+## Every match from every start offset, as "start-end" or "-".
+## `engine` 0 is the general engine, 1 the fast path's thread lists, 2 its
+## lazily built DFA.
+fn all_matches(regex: Regex, haystack: String, engine: i32) -> String {
   program := regex.program
   search := regex_search_new(program.nfa, program.capture_count, haystack)
+  search.dfa_min_scalars = if engine == 2 { 0 } else { 1000000000 }
+  general := engine == 0
   out: Array String := Array.new()
   offset := 0
   while offset <= search.input_end {
@@ -47,9 +50,11 @@ fn agrees_with(pattern: String, chosen: RegexOptions, haystacks: Array String) -
       idx := 0
       while idx < haystacks.len() {
         haystack := haystacks.read_slot(idx)
-        fast := all_matches(regex, haystack, false)
-        general := all_matches(regex, haystack, true)
+        general := all_matches(regex, haystack, 0)
+        fast := all_matches(regex, haystack, 1)
         if fast != general { return `${pattern} on "${haystack}": fast ${fast} general ${general}` }
+        dfa := all_matches(regex, haystack, 2)
+        if dfa != general { return `${pattern} on "${haystack}": dfa ${dfa} general ${general}` }
         idx = idx + 1
       }
       "ok"
@@ -73,7 +78,33 @@ fn texts() -> Array String {
   ]
 }
 
+fn describe_scalars(values: Array RegexCodePoint) -> String {
+  parts: Array String := Array.new()
+  idx := 0
+  while idx < values.len() {
+    value := values.read_slot(idx)
+    parts.push(`${value.value}@${value.start}-${value.end}`)
+    idx = idx + 1
+  }
+  parts.join(" ")
+}
+
+fn decodes_alike(text: String) -> bool {
+  describe_scalars(regex_codepoints_of(text, __able_String_from_builtin(text))) == describe_scalars(regex_codepoints(text))
+}
+
 describe("Regex capture-free fast path") { suite =>
+  suite.it("decodes the haystack like String.chars") { _ctx =>
+    texts().each(fn(text: String) -> void { expect(decodes_alike(text)).to(be_truthy()) })
+    expect(decodes_alike("\u{7F}\u{80}\u{7FF}\u{800}\u{FFFF}\u{10000}\u{10FFFF}")).to(be_truthy())
+  }
+
+  suite.it("agrees on texts long enough for the DFA") { _ctx =>
+    long := texts().join(" ").repeat(12)
+    expect(agrees_with("\\b\\w+\\b", RegexOptions.default(), [long])).to(eq("ok"))
+    expect(agrees_with("[a-c]+|\\d+", RegexOptions.default(), [long])).to(eq("ok"))
+  }
+
   suite.it("agrees with the general engine on literals, classes and repeats") { _ctx =>
     expect(agrees("\\d+", texts())).to(eq("ok"))
     expect(agrees("\\w+", texts())).to(eq("ok"))

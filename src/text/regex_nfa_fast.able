@@ -30,6 +30,8 @@ struct RegexFastPlan {
   line_start_weight: i32,
   line_end_weight: i32,
   word_weight: i32,
+  ## Number of assertion contexts: 2 to the number of kinds in use.
+  contexts: i32,
   ## Closure of state `s` in context `c` is
   ## `closure_states[closure_offsets[k] .. closure_offsets[k + 1]]` for
   ## `k = c * state_count + s`.
@@ -106,6 +108,7 @@ fn regex_fast_disabled() -> RegexFastPlan {
     line_start_weight: 0,
     line_end_weight: 0,
     word_weight: 0,
+    contexts: 1,
     closure_offsets: Array.new(),
     closure_states: Array.new(),
     first_ascii: Array.new(),
@@ -239,6 +242,7 @@ fn regex_fast_plan(nfa: NFA, offsets: Array i32, indices: Array i32) -> RegexFas
     line_start_weight,
     line_end_weight,
     word_weight,
+    contexts,
     closure_offsets: Array.with_capacity(contexts * states + 1),
     closure_states: Array.new(),
     first_ascii: regex_fast_filled_bools(128),
