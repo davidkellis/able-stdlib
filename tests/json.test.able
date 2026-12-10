@@ -60,3 +60,129 @@ describe("able.json") { suite =>
     }
   }
 }
+
+fn text_of(result: JsonError | String) -> String {
+  result match {
+    case error: JsonError => `error: ${error.message}`,
+    case text: String => text
+  }
+}
+
+fn reparsed(text: String) -> JsonValue {
+  parse(text) match {
+    case error: JsonError => { raise error },
+    case value: JsonValue => value
+  }
+}
+
+fn entry(key: String, value: JsonValue) -> JsonObjectEntry {
+  JsonObjectEntry { key, entry_value: value }
+}
+
+fn sample_document() -> JsonValue {
+  JsonObject { object_entries: [
+    entry("flag", JsonBool { bool_value: false }),
+    entry("items", JsonArray { array_values: [
+      JsonInteger { integer_value: -3 },
+      JsonNumber { number_value: 2.5 },
+      JsonString { string_value: "tab\there" },
+      JsonNull {}
+    ] }),
+    entry("nested", JsonObject { object_entries: [entry("empty", JsonArray { array_values: [] })] })
+  ] }
+}
+
+describe("able.json output") { suite =>
+  suite.it("writes compact JSON") { _ctx =>
+    expect(text_of(stringify(sample_document()))).to(eq("{\"flag\":false,\"items\":[-3,2.5,\"tab\\there\",null],\"nested\":{\"empty\":[]}}"))
+    expect(text_of(stringify(JsonNull {}))).to(eq("null"))
+    expect(text_of(stringify(JsonArray { array_values: [] }))).to(eq("[]"))
+    expect(text_of(stringify(JsonObject { object_entries: [] }))).to(eq("{}"))
+  }
+
+  suite.it("writes indented JSON") { _ctx =>
+    expected := "{\n  \"flag\": false,\n  \"items\": [\n    -3,\n    2.5,\n    \"tab\\there\",\n    null\n  ],\n  \"nested\": {\n    \"empty\": []\n  }\n}"
+    expect(text_of(stringify_pretty(sample_document()))).to(eq(expected))
+    expect(text_of(stringify_indent(JsonArray { array_values: [JsonBool { bool_value: true }] }, "\t"))).to(eq("[\n\ttrue\n]"))
+  }
+
+  suite.it("escapes strings") { _ctx =>
+    value := JsonString { string_value: "q\"b\\s/\n\r\t\u{8}\u{c}\u{1}\u{1f}\u{7f}é😀" }
+    expect(text_of(stringify(value))).to(eq("\"q\\\"b\\\\s/\\n\\r\\t\\b\\f\\u0001\\u001f\u{7f}é😀\""))
+    expect(reparsed(text_of(stringify(value))) == value).to(be_truthy())
+  }
+
+  suite.it("formats numbers") { _ctx =>
+    expect(text_of(stringify(JsonInteger { integer_value: 9007199254740993_i64 }))).to(eq("9007199254740993"))
+    expect(text_of(stringify(JsonInteger { integer_value: (-9223372036854775807_i64) - 1 }))).to(eq("-9223372036854775808"))
+    expect(text_of(stringify(JsonNumber { number_value: 0.1 }))).to(eq("0.1"))
+    expect(text_of(stringify(JsonNumber { number_value: 100.0 }))).to(eq("100.0"))
+    expect(text_of(stringify(JsonNumber { number_value: -0.0 }))).to(eq("-0.0"))
+    expect(text_of(stringify(JsonNumber { number_value: 1e21 }))).to(eq("1e+21"))
+    expect(text_of(stringify(JsonNumber { number_value: 123456789012345680000.0 }))).to(eq("123456789012345680000.0"))
+    expect(text_of(stringify(JsonNumber { number_value: 0.000001 }))).to(eq("0.000001"))
+    expect(text_of(stringify(JsonNumber { number_value: 1e-7 }))).to(eq("1e-7"))
+    expect(text_of(stringify(JsonNumber { number_value: -2.5e-10 }))).to(eq("-2.5e-10"))
+    expect(text_of(stringify(JsonNumber { number_value: 5e-324 }))).to(eq("5e-324"))
+    expect(text_of(stringify(JsonNumber { number_value: 1.7976931348623157e308 }))).to(eq("1.7976931348623157e+308"))
+    expect(text_of(stringify(JsonNumber { number_value: 0.1 + 0.2 }))).to(eq("0.30000000000000004"))
+    expect(text_of(stringify(JsonNumber { number_value: 0.0 / 0.0 }))).to(eq("error: JSON cannot represent NaN or infinite numbers"))
+    expect(text_of(stringify(JsonArray { array_values: [JsonNumber { number_value: 1.0 / 0.0 }] }))).to(eq("error: JSON cannot represent NaN or infinite numbers"))
+  }
+
+  suite.it("keeps 64-bit integers exact when parsing") { _ctx =>
+    parse("{\"big\":9007199254740993,\"min\":-9223372036854775808,\"over\":9223372036854775808,\"f\":2.0,\"e\":1e2}") match {
+      case obj: JsonObject => {
+        expect(obj.integer("big") match { case n: i64 => n, case _: JsonError => 0_i64 }).to(eq(9007199254740993_i64))
+        expect(obj.integer("min") match { case n: i64 => n, case _: JsonError => 0_i64 }).to(eq((-9223372036854775807_i64) - 1))
+        expect(obj.get("over") match { case JsonNumber { number_value } => number_value, case _ => 0.0 }).to(eq(9223372036854775808.0))
+        expect(obj.integer("over") match { case _: i64 => "int", case _: JsonError => "error" }).to(eq("error"))
+        expect(obj.integer("f") match { case n: i64 => n, case _: JsonError => 0_i64 }).to(eq(2_i64))
+        expect(obj.integer("e") match { case n: i64 => n, case _: JsonError => 0_i64 }).to(eq(100_i64))
+        expect(obj.number("big") match { case n: f64 => n, case _: JsonError => 0.0 }).to(eq(9007199254740992.0))
+        expect(obj.get("f") match { case _: JsonNumber => "float", case _ => "other" }).to(eq("float"))
+        expect(obj.get("big") match { case _: JsonInteger => "integer", case _ => "other" }).to(eq("integer"))
+      },
+      case _ => { raise "expected a JSON object" }
+    }
+    parse("[1e400]") match {
+      case _: JsonError => expect(true).to(be_truthy()),
+      case _ => { raise "expected an out-of-range error" }
+    }
+  }
+
+  suite.it("reads array elements by type") { _ctx =>
+    parse("[\"s\",true,[1],{\"k\":2},7]") match {
+      case items: JsonArray => {
+        expect(items.string(0) match { case s: String => s, case _: JsonError => "" }).to(eq("s"))
+        expect(items.bool(1) match { case b: bool => b, case _: JsonError => false }).to(eq(true))
+        expect(items.array(2) match { case a: JsonArray => a.len(), case _: JsonError => -1 }).to(eq(1))
+        expect(items.object(3) match { case o: JsonObject => o.len(), case _: JsonError => -1 }).to(eq(1))
+        expect(items.integer(4) match { case n: i64 => n, case _: JsonError => 0_i64 }).to(eq(7_i64))
+        expect(items.string(1) match { case _: String => "string", case _: JsonError => "error" }).to(eq("error"))
+        expect(items.integer(9) match { case _: i64 => "int", case _: JsonError => "error" }).to(eq("error"))
+      },
+      case _ => { raise "expected a JSON array" }
+    }
+  }
+
+  suite.it("round-trips documents") { _ctx =>
+    doc := sample_document()
+    expect(reparsed(text_of(stringify(doc))) == doc).to(be_truthy())
+    expect(reparsed(text_of(stringify_pretty(doc))) == doc).to(be_truthy())
+    numbers: Array JsonValue := Array.new()
+    value := 1.0
+    i := 0
+    while i < 200 {
+      numbers.push(JsonNumber { number_value: value })
+      numbers.push(JsonNumber { number_value: -value / 3.0 })
+      numbers.push(JsonInteger { integer_value: (i as i64) * 46116860184273879_i64 })
+      value = value * 7.3
+      i = i + 1
+    }
+    all := JsonArray { array_values: numbers }
+    expect(reparsed(text_of(stringify(all))) == all).to(be_truthy())
+    text := "{\"a\":[1,2.5,\"x\",{\"b\":null}],\"c\":true,\"d\":-0.0}"
+    expect(text_of(stringify(reparsed(text)))).to(eq(text))
+  }
+}

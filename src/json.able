@@ -9,6 +9,7 @@ import (
   gojson "encoding/json"
   "fmt"
   "io"
+  "math"
   "sort"
   "strconv"
   "strings"
@@ -361,6 +362,15 @@ func ableJsonDomValue(value any) any {
     return "JsonNull"
   case bool:
     return map[string]any{"bool_value": v}
+  case gojson.Number:
+    text := string(v)
+    if !strings.ContainsAny(text, ".eE") {
+      if n, err := strconv.ParseInt(text, 10, 64); err == nil {
+        return map[string]any{"integer_value": n}
+      }
+    }
+    f, _ := strconv.ParseFloat(text, 64)
+    return map[string]any{"number_value": f}
   case float64:
     return map[string]any{"number_value": v}
   case string:
@@ -390,10 +400,42 @@ func ableJsonDomValue(value any) any {
   }
 }
 
+func ableJsonCheckNumbers(value any) error {
+  switch v := value.(type) {
+  case gojson.Number:
+    text := string(v)
+    if !strings.ContainsAny(text, ".eE") {
+      if _, err := strconv.ParseInt(text, 10, 64); err == nil {
+        return nil
+      }
+    }
+    if _, err := strconv.ParseFloat(text, 64); err != nil {
+      return fmt.Errorf("JSON number %s is out of range", text)
+    }
+  case []any:
+    for _, elem := range v {
+      if err := ableJsonCheckNumbers(elem); err != nil {
+        return err
+      }
+    }
+  case map[string]any:
+    for _, elem := range v {
+      if err := ableJsonCheckNumbers(elem); err != nil {
+        return err
+      }
+    }
+  }
+  return nil
+}
+
 func ableJsonParse(text string) any {
   dec := gojson.NewDecoder(strings.NewReader(text))
+  dec.UseNumber()
   var root any
   if err := dec.Decode(&root); err != nil {
+    return ableJsonError(err.Error())
+  }
+  if err := ableJsonCheckNumbers(root); err != nil {
     return ableJsonError(err.Error())
   }
   var trailing any
@@ -404,6 +446,150 @@ func ableJsonParse(text string) any {
     return ableJsonError(err.Error())
   }
   return ableJsonDomValue(root)
+}
+
+// ableJsonWriter writes the flat value codes built by json_write.able:
+// 0 null, 1 true, 2 false, 3 number, 4 string, 5 array and 6 object (each
+// followed by its count; an object entry's key is the next string),
+// 7 integer. The JVM writer in json_write.able produces the same bytes.
+type ableJsonWriter struct {
+  codes    []int32
+  texts    []string
+  numbers  []float64
+  integers []int64
+  ci, ti, ni, ii int
+  indent string
+  out    []byte
+}
+
+func ableJsonWrite(codes []int32, texts []string, numbers []float64, integers []int64, indent string) string {
+  w := &ableJsonWriter{codes: codes, texts: texts, numbers: numbers, integers: integers, indent: indent}
+  w.out = make([]byte, 0, 16*len(codes)+16)
+  if len(codes) > 0 {
+    w.value(0)
+  }
+  return string(w.out)
+}
+
+func (w *ableJsonWriter) newline(depth int) {
+  if w.indent == "" {
+    return
+  }
+  w.out = append(w.out, '\n')
+  for i := 0; i < depth; i++ {
+    w.out = append(w.out, w.indent...)
+  }
+}
+
+func (w *ableJsonWriter) value(depth int) {
+  code := w.codes[w.ci]
+  w.ci++
+  switch code {
+  case 0:
+    w.out = append(w.out, "null"...)
+  case 1:
+    w.out = append(w.out, "true"...)
+  case 2:
+    w.out = append(w.out, "false"...)
+  case 3:
+    w.out = ableJsonAppendFloat(w.out, w.numbers[w.ni])
+    w.ni++
+  case 7:
+    w.out = strconv.AppendInt(w.out, w.integers[w.ii], 10)
+    w.ii++
+  case 4:
+    w.out = ableJsonAppendString(w.out, w.texts[w.ti])
+    w.ti++
+  case 5, 6:
+    count := int(w.codes[w.ci])
+    w.ci++
+    open, close := ableJsonLeftBracket, ableJsonRightBracket
+    if code == 6 {
+      open, close = ableJsonLeftBrace, ableJsonRightBrace
+    }
+    w.out = append(w.out, open)
+    if count == 0 {
+      w.out = append(w.out, close)
+      return
+    }
+    for i := 0; i < count; i++ {
+      if i > 0 {
+        w.out = append(w.out, ',')
+      }
+      w.newline(depth + 1)
+      if code == 6 {
+        w.out = ableJsonAppendString(w.out, w.texts[w.ti])
+        w.ti++
+        w.out = append(w.out, ':')
+        if w.indent != "" {
+          w.out = append(w.out, ' ')
+        }
+      }
+      w.value(depth + 1)
+    }
+    w.newline(depth)
+    w.out = append(w.out, close)
+  }
+}
+
+// encoding/json's float layout (shortest digits, exponent form below 1e-6
+// and from 1e21, "e-7" rather than "e-07"), plus ".0" on integral values
+// so that they parse back as floats.
+func ableJsonAppendFloat(b []byte, f float64) []byte {
+  abs := math.Abs(f)
+  format := byte('f')
+  if abs != 0 && (abs < 1e-6 || abs >= 1e21) {
+    format = 'e'
+  }
+  start := len(b)
+  b = strconv.AppendFloat(b, f, format, -1, 64)
+  if format == 'f' && !strings.Contains(string(b[start:]), ".") {
+    b = append(b, '.', '0')
+  }
+  if format == 'e' {
+    n := len(b)
+    if n >= 4 && b[n-4] == 'e' && b[n-3] == '-' && b[n-2] == '0' {
+      b[n-2] = b[n-1]
+      b = b[:n-1]
+    }
+  }
+  return b
+}
+
+const ableJsonHex = "0123456789abcdef"
+
+// Escapes '"', '\\' and control characters; everything else is copied.
+func ableJsonAppendString(b []byte, s string) []byte {
+  b = append(b, '"')
+  start := 0
+  for i := 0; i < len(s); i++ {
+    c := s[i]
+    if c >= 0x20 && c != '"' && c != '\\' {
+      continue
+    }
+    b = append(b, s[start:i]...)
+    switch c {
+    case '"':
+      b = append(b, '\\', '"')
+    case '\\':
+      b = append(b, '\\', '\\')
+    case '\n':
+      b = append(b, '\\', 'n')
+    case '\r':
+      b = append(b, '\\', 'r')
+    case '\t':
+      b = append(b, '\\', 't')
+    case '\b':
+      b = append(b, '\\', 'b')
+    case '\f':
+      b = append(b, '\\', 'f')
+    default:
+      b = append(b, '\\', 'u', '0', '0', ableJsonHex[c>>4], ableJsonHex[c&0xf])
+    }
+    start = i + 1
+  }
+  b = append(b, s[start:]...)
+  return append(b, '"')
 }
 }
 
@@ -420,7 +606,7 @@ function ableJsonDomValue(value) {
     return { bool_value: value };
   }
   if (typeof value === "number") {
-    return { number_value: value };
+    return Number.isSafeInteger(value) ? { integer_value: value } : { number_value: value };
   }
   if (typeof value === "string") {
     return { string_value: value };
@@ -449,18 +635,40 @@ impl Error for JsonError {
   fn cause(self: Self) -> ?Error { nil }
 }
 
+## JSON `null`.
 struct JsonNull {}
+## JSON `true` or `false`.
 struct JsonBool { bool_value: bool }
+## A JSON number with a fraction or exponent, or an integer outside the i64
+## range, as an f64.
 struct JsonNumber { number_value: f64 }
+## A JSON number written as an integer that fits an i64, kept exactly
+## (`9007199254740993` does not round to a float).
+struct JsonInteger { integer_value: i64 }
+## A JSON string.
 struct JsonString { string_value: String }
+## A JSON array; elements in order.
 struct JsonArray { array_values: Array JsonValue }
+## One member of a JSON object.
 struct JsonObjectEntry { key: String, entry_value: JsonValue }
+## A JSON object; entries in order. `parse` sorts keys and keeps the last
+## value of a repeated key; `stringify` writes entries in their stored order.
 struct JsonObject { object_entries: Array JsonObjectEntry }
 
+derive Eq, Hash for JsonBool
+derive PartialEq for JsonNumber
+derive Eq, Hash for JsonInteger
+derive Eq, Hash for JsonString
+
+## A JSON document: parse text with `parse`, build values with the member
+## structs, and write them with `stringify`. Values compare with `==`
+## (structurally; objects compare entries in order, and `JsonInteger 1` is
+## not equal to `JsonNumber 1.0`).
 union JsonValue =
   JsonNull |
   JsonBool |
   JsonNumber |
+  JsonInteger |
   JsonString |
   JsonArray |
   JsonObject
@@ -473,6 +681,10 @@ fn missing_key_error(key: String, expected: String) -> JsonError {
   JsonError { message: `missing JSON ${expected} field ${key}` }
 }
 
+## Parses one JSON document (RFC 8259). Integers that fit an i64 become
+## `JsonInteger`; other numbers become `JsonNumber`; a number beyond the f64
+## range is an error. Object keys come back sorted, and a repeated key keeps
+## its last value. Returns `JsonError` for malformed text. O(n).
 extern typescript fn parse(text: String) -> JsonError | JsonValue {
   try {
     return ableJsonDomValue(JSON.parse(text ?? ""));
@@ -517,82 +729,4 @@ extern typescript fn f64_field_means(text: String, array_key: String, field_name
 
 extern go fn f64_field_means(text: String, array_key: String, field_names: Array String) -> JsonError | Array f64 {
   return ableJsonF64FieldMeans(text, array_key, field_names)
-}
-
-methods JsonObject {
-  fn get(self: Self, key: String) -> ?JsonValue {
-    count := self.object_entries.len()
-    i := 0
-    loop {
-      if i >= count { break }
-      entry := self.object_entries.get(i)!
-      if entry.key == key { return entry.entry_value }
-      i = i + 1
-    }
-    nil
-  }
-
-  fn number(self: Self, key: String) -> JsonError | f64 {
-    self.get(key) match {
-      case JsonNumber { number_value } => number_value,
-      case nil => missing_key_error(key, "number"),
-      case _ => JsonError { message: `field ${key} is not a JSON number` }
-    }
-  }
-
-  fn string(self: Self, key: String) -> JsonError | String {
-    self.get(key) match {
-      case JsonString { string_value } => string_value,
-      case nil => missing_key_error(key, "string"),
-      case _ => JsonError { message: `field ${key} is not a JSON string` }
-    }
-  }
-
-  fn bool(self: Self, key: String) -> JsonError | bool {
-    self.get(key) match {
-      case JsonBool { bool_value } => bool_value,
-      case nil => missing_key_error(key, "bool"),
-      case _ => JsonError { message: `field ${key} is not a JSON bool` }
-    }
-  }
-
-  fn array(self: Self, key: String) -> JsonError | JsonArray {
-    self.get(key) match {
-      case value: JsonArray => value,
-      case nil => missing_key_error(key, "array"),
-      case _ => JsonError { message: `field ${key} is not a JSON array` }
-    }
-  }
-
-  fn object(self: Self, key: String) -> JsonError | JsonObject {
-    self.get(key) match {
-      case value: JsonObject => value,
-      case nil => missing_key_error(key, "object"),
-      case _ => JsonError { message: `field ${key} is not a JSON object` }
-    }
-  }
-}
-
-methods JsonArray {
-  fn len(self: Self) -> i32 { self.array_values.len() }
-
-  fn get(self: Self, index: i32) -> ?JsonValue {
-    self.array_values.get(index)
-  }
-
-  fn number(self: Self, index: i32) -> JsonError | f64 {
-    self.get(index) match {
-      case JsonNumber { number_value } => number_value,
-      case nil => JsonError { message: `missing JSON number at index ${index}` },
-      case _ => type_error("number")
-    }
-  }
-
-  fn object(self: Self, index: i32) -> JsonError | JsonObject {
-    self.get(index) match {
-      case value: JsonObject => value,
-      case nil => JsonError { message: `missing JSON object at index ${index}` },
-      case _ => type_error("object")
-    }
-  }
 }
