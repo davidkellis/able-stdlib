@@ -1,6 +1,6 @@
 package regex
 
-import able.kernel.{Array, __able_char_to_codepoint, __able_char_simple_fold_next, __able_String_from_builtin}
+import able.kernel.{Array, __able_char_from_codepoint, __able_char_to_codepoint, __able_char_simple_fold_next, __able_String_from_builtin}
 import able.core.iteration.{IteratorEnd}
 import able.text.automata.{is_ascii_word_char, NFA, NFAEpsilon, NFAStartAnchor, NFAEndAnchor, NFALineStartAnchor, NFALineEndAnchor, NFAWordBoundary, NFAGroupStart, NFAGroupEnd, NFAChar, NFASimpleFoldChar, NFAAny, NFACharRange, NFACharSet, NFASimpleFoldCharSet}
 import able.text.automata_dsl.{AutomataExpr, AutomataCharRange, AutomataDSL}
@@ -51,6 +51,54 @@ fn regex_codepoints(value: String) -> Array RegexCodePoint {
         result.push(RegexCodePoint { value: ch, start: offset, end: offset + width })
         offset = offset + width
       }
+    }
+  }
+  result
+}
+
+## `regex_codepoints` decoded straight from `bytes`, the UTF-8 encoding of
+## `value`: the same scalars and offsets for well-formed UTF-8. Malformed
+## input goes through `regex_codepoints`, so it is reported the same way.
+fn regex_codepoints_of(value: String, bytes: Array u8) -> Array RegexCodePoint {
+  count := bytes.len()
+  result: Array RegexCodePoint := Array.with_capacity(count)
+  idx := 0
+  while idx < count {
+    lead := bytes.read_slot(idx) as i32
+    if lead < 0x80 {
+      result.push(RegexCodePoint { value: __able_char_from_codepoint(lead), start: idx, end: idx + 1 })
+      idx = idx + 1
+    } else {
+      width := 0
+      code := 0
+      low := 0x80
+      high := 0xBF
+      if lead >= 0xC2 && lead <= 0xDF {
+        width = 2
+        code = lead - 0xC0
+      } elsif lead >= 0xE0 && lead <= 0xEF {
+        width = 3
+        code = lead - 0xE0
+        if lead == 0xE0 { low = 0xA0 }
+        if lead == 0xED { high = 0x9F }
+      } elsif lead >= 0xF0 && lead <= 0xF4 {
+        width = 4
+        code = lead - 0xF0
+        if lead == 0xF0 { low = 0x90 }
+        if lead == 0xF4 { high = 0x8F }
+      }
+      if width == 0 || idx + width > count { return regex_codepoints(value) }
+      part := 1
+      while part < width {
+        next := bytes.read_slot(idx + part) as i32
+        if next < low || next > high { return regex_codepoints(value) }
+        low = 0x80
+        high = 0xBF
+        code = code * 64 + (next - 0x80)
+        part = part + 1
+      }
+      result.push(RegexCodePoint { value: __able_char_from_codepoint(code), start: idx, end: idx + width })
+      idx = idx + width
     }
   }
   result
@@ -505,21 +553,47 @@ struct RegexSearch {
   threads: RegexNFAThreads,
   spare_threads: RegexNFAThreads,
   scratch: RegexNFAThreads,
-  initial_captures: Array RegexCaptureTag
+  initial_captures: Array RegexCaptureTag,
+  fast_threads: RegexFastThreads,
+  fast_spare: RegexFastThreads,
+  ## Built on the first search over at least `dfa_min_scalars` scalars.
+  dfa: ?RegexDfa,
+  dfa_starts: Array i32,
+  dfa_min_scalars: i32,
+  ## Where the last match ended, as a byte offset and a scalar index, so the
+  ## next search of find_all, replace or split resumes without a lookup.
+  cursor_byte: i32,
+  cursor_idx: i32
 }
 
 fn regex_search_new(nfa: NFA, capture_count: i32, haystack: String) -> RegexSearch {
-  values := regex_codepoints(haystack)
+  bytes := __able_String_from_builtin(haystack)
+  values := regex_codepoints_of(haystack, bytes)
   RegexSearch {
     haystack,
-    bytes: __able_String_from_builtin(haystack),
+    bytes,
     values,
     input_end: regex_codepoints_end(values),
     threads: regex_nfa_threads_new(nfa.state_count),
     spare_threads: regex_nfa_threads_new(nfa.state_count),
     scratch: regex_nfa_threads_new(4),
-    initial_captures: regex_nfa_new_captures(capture_count)
+    initial_captures: regex_nfa_new_captures(capture_count),
+    fast_threads: regex_fast_threads_new(nfa.state_count),
+    fast_spare: regex_fast_threads_new(nfa.state_count),
+    dfa: nil,
+    dfa_starts: Array.new(),
+    dfa_min_scalars: regex_dfa_min_scalars(),
+    cursor_byte: 0,
+    cursor_idx: 0
   }
+}
+
+## Index of the first scalar ending after byte `start` (see
+## `regex_input_start_index`); O(1) when `start` is where the last match
+## ended, O(log n) otherwise.
+fn regex_search_start_index(search: RegexSearch, start: i32) -> i32 {
+  if start == search.cursor_byte { return search.cursor_idx }
+  regex_input_start_index(search.values, start)
 }
 
 ## Byte offset just past the scalar that starts at or contains `offset`.
@@ -535,6 +609,23 @@ fn find_nfa_span(nfa: NFA, index: RegexNFAIndex, haystack: String, start: i32, c
 
 ## Leftmost-longest match starting at or after byte `start`.
 fn regex_search_find(search: RegexSearch, nfa: NFA, index: RegexNFAIndex, start: i32) -> ?RegexNFAMatch {
+  if index.fast.enabled {
+    if search.values.len() < search.dfa_min_scalars { return regex_fast_find(search, index.fast, nfa, start) }
+    dfa := search.dfa match {
+      case existing: RegexDfa => existing,
+      case nil => {
+        created := regex_dfa_new(index.fast, nfa.state_count)
+        search.dfa = created
+        created
+      }
+    }
+    return regex_dfa_find(search, dfa, index.fast, nfa, start)
+  }
+  regex_search_find_general(search, nfa, index, start)
+}
+
+## The general engine behind `regex_search_find`: tracks captures per thread.
+fn regex_search_find_general(search: RegexSearch, nfa: NFA, index: RegexNFAIndex, start: i32) -> ?RegexNFAMatch {
   values := search.values
   idx := regex_input_start_index(values, start)
   input_end := search.input_end

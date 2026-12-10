@@ -7,7 +7,8 @@ import able.kernel.{Array}
 ## Public NFA snapshots remain mutable and deliberately do not retain this cache.
 struct RegexNFAIndex {
   transition_offsets: Array i32,
-  transition_indices: Array i32
+  transition_indices: Array i32,
+  fast: RegexFastPlan
 }
 
 fn regex_nfa_transition_index(nfa: NFA) -> RegexNFAIndex {
@@ -58,5 +59,9 @@ fn regex_nfa_transition_index(nfa: NFA) -> RegexNFAIndex {
     cursors.write_slot(source, slot + 1)
     idx = idx + 1
   }
-  RegexNFAIndex { transition_offsets: offsets, transition_indices: indices }
+  RegexNFAIndex {
+    transition_offsets: offsets,
+    transition_indices: indices,
+    fast: regex_fast_plan(nfa, offsets, indices)
+  }
 }

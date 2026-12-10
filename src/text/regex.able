@@ -106,6 +106,13 @@ struct RegexHandle {
   capture_infos: Array RegexCaptureInfo
 }
 
+## A compiled regular expression. Searches find the leftmost match, longest
+## at that start, scanning UTF-8 text by scalar. A search over n scalars with
+## an m-state program costs O(n * m) in general; patterns without capture
+## groups run a flat thread set and, on texts of 256 scalars or more, a
+## lazily built DFA that makes each scalar a table lookup once its state has
+## been seen (bounded memory; it rebuilds when full). Immutable after
+## compilation, so one Regex may be shared between tasks.
 struct Regex {
   pattern: String,
   options: RegexOptions,
@@ -367,6 +374,8 @@ methods Regex {
     }
   }
 
+  ## The leftmost-longest match in `haystack`, or nil. O(n) to decode the
+  ## text plus the search cost (see `Regex`).
   fn match(self: Self, haystack: String) -> ?Match {
     search := regex_search_new(self.program.nfa, self.program.capture_count, haystack)
     regex_search_find(search, self.program.nfa, self.program.transition_index, 0) match {
@@ -375,6 +384,9 @@ methods Regex {
     }
   }
 
+  ## Successive non-overlapping matches, each resuming where the last ended.
+  ## Decodes `haystack` once, O(n); the whole iteration scans each scalar
+  ## about once for typical patterns (see `Regex` for the general bound).
   fn find_all(self: Self, haystack: String) -> RegexIter {
     search := regex_search_new(self.program.nfa, self.program.capture_count, haystack)
     RegexIter { haystack, regex: self, offset: 0, done: false, search }
