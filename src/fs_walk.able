@@ -1,0 +1,326 @@
+package fs
+
+import able.kernel.{Array}
+import able.collections.array
+import able.core.iteration.{Iterator, IteratorEnd}
+import able.io.{IOError, InvalidInput}
+import able.io.path.{Path}
+import able.text.string.{String}
+
+## A lazy, depth-first walk below a directory, as an Iterator DirEntry.
+## Entries come in pre-order: a directory before its contents, and names
+## sorted within each directory. The root itself is not yielded. Symbolic
+## links are yielded (with `is_symlink`) but never followed, so cycles cannot
+## occur.
+##
+## Each directory is listed with one `read_dir` when the walk first descends
+## into it, so memory holds one listing per level of the current path, not
+## the whole tree. Walking n entries costs O(n) plus one listing per
+## directory.
+##
+## A directory that cannot be listed raises its IOError from `next()`, after
+## which the walk continues with the next entry; call `ignore_errors()` to
+## skip such directories silently.
+struct Walk {
+  frames: Array WalkFrame,
+  pending: ?DirEntry,
+  pending_depth: i32,
+  max_depth: i32,
+  skip_errors: bool,
+  last_depth: i32
+}
+
+struct WalkFrame {
+  entries: Array DirEntry,
+  index: i32,
+  depth: i32
+}
+
+## Starts a walk below `root`. Lists `root` at once, so a missing or
+## unreadable root is returned as an IOError (NotADirectory for a file).
+fn walk(root: Path | String) -> IOError | Walk {
+  entries := read_dir(root)!
+  frames: Array WalkFrame := Array.new()
+  frames.push(WalkFrame { entries, index: 0, depth: 1 })
+  Walk { frames, pending: nil, pending_depth: 0, max_depth: -1, skip_errors: false, last_depth: 0 }
+}
+
+methods Walk {
+  ## Stops descending below `depth` levels: 1 yields only the root's own
+  ## entries. Returns the same walk.
+  fn with_max_depth(self: Self, depth: i32) -> Walk {
+    self.max_depth = depth
+    self
+  }
+
+  ## Skips directories that cannot be listed instead of raising. Returns the
+  ## same walk.
+  fn ignore_errors(self: Self) -> Walk {
+    self.skip_errors = true
+    self
+  }
+
+  ## Depth of the entry last returned by `next()`: 1 for the root's entries.
+  fn depth(self: Self) -> i32 { self.last_depth }
+
+  ## Do not descend into the directory last returned by `next()`.
+  fn skip_dir(self: Self) -> void { self.pending = nil }
+
+  fn descend(self: Self) -> void {
+    self.pending match {
+      case nil => {},
+      case dir: DirEntry => {
+        self.pending = nil
+        read_dir(dir.path) match {
+          case entries: Array DirEntry => {
+            if entries.len() > 0 {
+              self.frames.push(WalkFrame { entries, index: 0, depth: self.pending_depth + 1 })
+            }
+          },
+          case err: IOError => {
+            if !self.skip_errors { raise err }
+          }
+        }
+      }
+    }
+  }
+}
+
+impl Iterator DirEntry for Walk {
+  fn next(self: Self) -> DirEntry | IteratorEnd {
+    self.descend()
+    loop {
+      if self.frames.len() == 0 { return IteratorEnd {} }
+      frame := self.frames.read_slot(self.frames.len() - 1)
+      if frame.index >= frame.entries.len() {
+        self.frames.pop()
+        continue
+      }
+      entry := frame.entries.read_slot(frame.index)
+      frame.index = frame.index + 1
+      self.last_depth = frame.depth
+      if entry.is_dir && (self.max_depth < 0 || frame.depth < self.max_depth) {
+        self.pending = entry
+        self.pending_depth = frame.depth
+      }
+      return entry
+    }
+  }
+
+  fn close(self: Self) -> void {
+    self.frames.clear()
+    self.pending = nil
+  }
+}
+
+## Paths matching a shell-style pattern, in depth-first order with names
+## sorted per directory. Within one path segment `*` matches any run of
+## characters, `?` one character, `[abc]`, `[a-z]` and `[!a-z]` one character
+## from (or not from) a set, and `\` escapes the next character. A segment
+## that is exactly `**` matches zero or more directories. Wildcards do not
+## match a leading "." unless the pattern segment starts with ".".
+## Unreadable directories are skipped. An unclosed `[` is InvalidInput.
+## Cost: one `read_dir` per directory the pattern can reach.
+fn glob(pattern: String) -> IOError | Array String {
+  absolute := pattern.starts_with("/")
+  segments: Array String := Array.new()
+  for part in pattern.split("/") {
+    if part == "" { continue }
+    if part == "**" && segments.len() > 0 && segments.read_slot(segments.len() - 1) == "**" { continue }
+    if class_unclosed(part) {
+      return IOError { kind: InvalidInput {}, message: `unclosed [ in glob pattern: ${pattern}`, path: nil }
+    }
+    segments.push(part)
+  }
+  out: Array String := Array.new()
+  if segments.len() == 0 {
+    if absolute { out.push("/") }
+    return out
+  }
+  glob_expand(if absolute { "/" } else { "" }, segments, 0, out)
+  out
+}
+
+fn glob_child(dir: String, name: String) -> String {
+  if dir == "" { name } elsif dir == "/" { `/${name}` } else { `${dir}/${name}` }
+}
+
+fn glob_list(dir: String) -> Array DirEntry {
+  read_dir(if dir == "" { "." } else { dir }) match {
+    case entries: Array DirEntry => entries,
+    case _: IOError => Array.new()
+  }
+}
+
+fn has_glob_meta(segment: String) -> bool {
+  segment.contains("*") || segment.contains("?") || segment.contains("[") || segment.contains("\\")
+}
+
+fn glob_expand(dir: String, segments: Array String, index: i32, out: Array String) -> void {
+  if index >= segments.len() {
+    if dir != "" { out.push(dir) }
+    return
+  }
+  segment := segments.read_slot(index)
+  last := index == segments.len() - 1
+  if segment == "**" {
+    glob_expand(dir, segments, index + 1, out)
+    for entry in glob_list(dir) {
+      if entry.is_dir && !entry.name.starts_with(".") {
+        glob_expand(glob_child(dir, entry.name), segments, index, out)
+      }
+    }
+    return
+  }
+  if !has_glob_meta(segment) {
+    child := glob_child(dir, segment)
+    if last {
+      if exists(child) || is_symlink(child) { out.push(child) }
+    } elsif is_dir(child) {
+      glob_expand(child, segments, index + 1, out)
+    }
+    return
+  }
+  for entry in glob_list(dir) {
+    if glob_match(segment, entry.name) {
+      child := glob_child(dir, entry.name)
+      if last {
+        out.push(child)
+      } elsif entry.is_dir || (entry.is_symlink && is_dir(child)) {
+        glob_expand(child, segments, index + 1, out)
+      }
+    }
+  }
+}
+
+fn char_array(text: String) -> Array char {
+  out: Array char := Array.new()
+  for c in text.chars() { out.push(c) }
+  out
+}
+
+## True when an unescaped `[` in `segment` has no closing `]`.
+fn class_unclosed(segment: String) -> bool {
+  p := char_array(segment)
+  i := 0
+  while i < p.len() {
+    c := p.read_slot(i)
+    if c == '\\' {
+      i = i + 2
+      continue
+    }
+    if c == '[' {
+      end := class_end(p, i)
+      if end < 0 { return true }
+      i = end
+      continue
+    }
+    i = i + 1
+  }
+  false
+}
+
+## Index just past the `]` closing the class that opens at `start`, or -1.
+fn class_end(p: Array char, start: i32) -> i32 {
+  i := start + 1
+  if i < p.len() && (p.read_slot(i) == '!' || p.read_slot(i) == '^') { i = i + 1 }
+  ## A `]` right after the opening (or the negation) is a member.
+  if i < p.len() && p.read_slot(i) == ']' { i = i + 1 }
+  while i < p.len() {
+    c := p.read_slot(i)
+    if c == '\\' {
+      i = i + 2
+      continue
+    }
+    if c == ']' { return i + 1 }
+    i = i + 1
+  }
+  -1
+}
+
+fn class_matches(p: Array char, start: i32, end: i32, c: char) -> bool {
+  i := start + 1
+  negate := false
+  if p.read_slot(i) == '!' || p.read_slot(i) == '^' {
+    negate = true
+    i = i + 1
+  }
+  found := false
+  first := true
+  while i < end - 1 {
+    lo := p.read_slot(i)
+    if lo == ']' && !first { break }
+    first = false
+    if lo == '\\' && i + 1 < end - 1 {
+      i = i + 1
+      lo = p.read_slot(i)
+    }
+    if i + 2 < end - 1 && p.read_slot(i + 1) == '-' {
+      hi := p.read_slot(i + 2)
+      if c >= lo && c <= hi { found = true }
+      i = i + 3
+    } else {
+      if c == lo { found = true }
+      i = i + 1
+    }
+  }
+  found != negate
+}
+
+## True when `name` matches the single-segment glob `pattern` (see `glob`).
+## O(len(pattern) * len(name)) in the worst case.
+fn glob_match(pattern: String, name: String) -> bool {
+  p := char_array(pattern)
+  s := char_array(name)
+  if s.len() > 0 && s.read_slot(0) == '.' && (p.len() == 0 || p.read_slot(0) != '.') { return false }
+  pi := 0
+  si := 0
+  star_pi := -1
+  star_si := 0
+  while si < s.len() {
+    if pi < p.len() {
+      c := p.read_slot(pi)
+      if c == '*' {
+        star_pi = pi
+        star_si = si
+        pi = pi + 1
+        continue
+      }
+      if c == '?' {
+        pi = pi + 1
+        si = si + 1
+        continue
+      }
+      if c == '[' {
+        end := class_end(p, pi)
+        if end > 0 {
+          if class_matches(p, pi, end, s.read_slot(si)) {
+            pi = end
+            si = si + 1
+            continue
+          }
+        } elsif s.read_slot(si) == '[' {
+          pi = pi + 1
+          si = si + 1
+          continue
+        }
+      } elsif c == '\\' && pi + 1 < p.len() {
+        if p.read_slot(pi + 1) == s.read_slot(si) {
+          pi = pi + 2
+          si = si + 1
+          continue
+        }
+      } elsif c == s.read_slot(si) {
+        pi = pi + 1
+        si = si + 1
+        continue
+      }
+    }
+    if star_pi < 0 { return false }
+    pi = star_pi + 1
+    star_si = star_si + 1
+    si = star_si
+  }
+  while pi < p.len() && p.read_slot(pi) == '*' { pi = pi + 1 }
+  pi == p.len()
+}

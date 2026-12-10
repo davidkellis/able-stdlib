@@ -15,26 +15,12 @@ fn next_temp_path(label: String) -> String {
   OS_TEMP_SEQ = OS_TEMP_SEQ + 1
   base := path.parse(os.temp_dir())
   temp_path := base.join(`able-${label}-${OS_TEMP_SEQ}`)
-  if fs.exists(temp_path) { fs.remove(temp_path, true) }
+  if fs.exists(temp_path) { fs.remove_all(temp_path)!! }
   temp_path.to_string()
 }
 
 fn cleanup_path(path: String) -> void {
-  do {
-    fs.remove(path, true)
-  } rescue {
-    case err: Error => {
-      err.value match {
-        case io_err: IOError => {
-          io_err.kind match {
-            case NotFound => {},
-            case _ => { raise io_err }
-          }
-        },
-        case _ => { raise err }
-      }
-    }
-  }
+  fs.remove_all(path)!!
 }
 
 describe("able.os") { suite =>
@@ -77,7 +63,7 @@ describe("able.os") { suite =>
     expect(path.parse(cwd_from_try).to_string()).to(eq(path.parse(original).to_string()))
     target := next_temp_path("os-cwd")
     do {
-      fs.mkdir(target, true)
+      fs.mkdir(target, true)!
       os.chdir(target)
       current := os.cwd()
       expect(path.parse(current).basename()).to(eq(path.parse(target).basename()))

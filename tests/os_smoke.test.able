@@ -14,21 +14,7 @@ fn assert(condition: bool, message: String) -> void {
 }
 
 fn cleanup_path(path_value: String) -> void {
-  do {
-    fs.remove(path_value, true)
-  } rescue {
-    case err: Error => {
-      err.value match {
-        case io_err: IOError => {
-          io_err.kind match {
-            case NotFound => {},
-            case _ => { raise io_err }
-          }
-        },
-        case _ => { raise err }
-      }
-    }
-  }
+  fs.remove_all(path_value)!!
 }
 
 fn main() -> void {
@@ -45,7 +31,7 @@ fn main() -> void {
   }
 
   original := os.cwd()
-  root := temp.dir("able-os-smoke-").path
+  root := temp.dir("able-os-smoke-")!!.path
   do {
     os.chdir(root)
     current_path: Path := path.parse(os.cwd())

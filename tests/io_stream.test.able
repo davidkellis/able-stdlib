@@ -1,0 +1,192 @@
+package io_stream_specs
+
+import able.spec.*
+import able.collections.array
+import able.core.interfaces.{Error}
+import able.fs
+import able.fs.{File}
+import able.io
+import able.io.{BrokenPipe, Closed, BufferedReader, BufferedWriter, BytesReader, BytesWriter, IOError, Reader, Stream, Writer}
+import able.io.temp
+import able.kernel.{Array}
+import able.text.string.{StringEncodingError}
+
+## A Reader that hands out at most two bytes per call.
+struct Trickle {
+  inner: BytesReader
+}
+
+impl Reader for Trickle {
+  fn read(self: Self, into: Array u8, max: i32) -> !i32 {
+    self.inner.read(into, if max < 2 { max } else { 2 })
+  }
+}
+
+## A Writer that fails every write.
+struct Broken {}
+
+impl Writer for Broken {
+  fn write(self: Self, bytes: Array u8) -> !void {
+    IOError { kind: BrokenPipe {}, message: "broken", path: nil }
+  }
+  fn flush(self: Self) -> !void { void }
+}
+
+fn line(reader: BufferedReader) -> String {
+  reader.read_line() match {
+    case text: String => text,
+    case nil => "<end>",
+    case err: Error => `<error ${err.message()}>`
+  }
+}
+
+fn joined(lines: Array String) -> String { fs.join_lines(lines, "|") }
+
+fn collect_lines(reader: BufferedReader) -> Array String {
+  out: Array String := Array.new()
+  for line in reader.lines() { out.push(line) }
+  out
+}
+
+describe("able.io streams") { suite =>
+  suite.it("reads bytes from memory in bounded steps") { _ctx =>
+    reader := BytesReader.from_string("hello")
+    buf: Array u8 := Array.new()
+    expect(reader.read(buf, 2)!).to(eq(2))
+    expect(reader.remaining()).to(eq(3))
+    expect(reader.read(buf, 10)!).to(eq(3))
+    expect(reader.read(buf, 10)!).to(eq(0))
+    expect(reader.read(buf, 0)!).to(eq(0))
+    expect(io.bytes_to_string(buf)).to(eq("hello"))
+  }
+
+  suite.it("reads an empty source as end of stream") { _ctx =>
+    empty := BytesReader.new(Array.new())
+    expect(empty.read_to_end()!.len()).to(eq(0))
+    lines := collect_lines(BufferedReader.wrap(BytesReader.new(Array.new()), nil))
+    expect(lines.len()).to(eq(0))
+  }
+
+  suite.it("reads everything as text") { _ctx =>
+    expect(BytesReader.from_string("ünïcode").read_to_string()!).to(eq("ünïcode"))
+    bad := BytesReader.new([0xff_u8, 0x41_u8])
+    expect(bad.read_to_string() match { case _: StringEncodingError => true, case _ => false }).to(be_truthy())
+  }
+
+  suite.it("splits lines on LF, CRLF and bare CR across small chunks") { _ctx =>
+    for size in [1, 2, 3, 64] {
+      reader := BufferedReader.wrap(Trickle { inner: BytesReader.from_string("a\r\nbb\rccc\n\nlast") }, size)
+      lines := collect_lines(reader)
+      expect(joined(lines)).to(eq("a|bb|ccc||last"))
+    }
+  }
+
+  suite.it("reads lines one at a time and reports the end") { _ctx =>
+    reader := BufferedReader.wrap(BytesReader.from_string("x\ny\n"), 4)
+    expect(line(reader)).to(eq("x"))
+    expect(line(reader)).to(eq("y"))
+    expect(line(reader)).to(eq("<end>"))
+    expect(line(reader)).to(eq("<end>"))
+  }
+
+  suite.it("returns invalid UTF-8 lines as errors") { _ctx =>
+    reader := BufferedReader.wrap(BytesReader.new([0x61_u8, 0x0a_u8, 0xc3_u8, 0x0a_u8, 0x62_u8]), nil)
+    expect(line(reader)).to(eq("a"))
+    failed := reader.read_line() match { case _: StringEncodingError => true, case _ => false }
+    expect(failed).to(be_truthy())
+    expect(line(reader)).to(eq("b"))
+  }
+
+  suite.it("mixes buffered reads and line reads") { _ctx =>
+    reader := BufferedReader.wrap(BytesReader.from_string("head\nbody bytes"), 3)
+    expect(line(reader)).to(eq("head"))
+    rest: Array u8 := Array.new()
+    loop {
+      if reader.read(rest, 4)! == 0 { break }
+    }
+    expect(io.bytes_to_string(rest)).to(eq("body bytes"))
+  }
+
+  suite.it("buffers writes until capacity or flush") { _ctx =>
+    sink := BytesWriter.new()
+    writer := BufferedWriter.wrap(sink, 8)
+    writer.write_string("abc")!
+    expect(sink.len()).to(eq(0))
+    expect(writer.buffered()).to(eq(3))
+    ## "abc" + "defgh" fills the 8-byte buffer exactly; the newline drains it.
+    writer.write_line("defgh")!
+    expect(sink.len()).to(eq(8))
+    expect(writer.buffered()).to(eq(1))
+    writer.write_string("a long write past capacity")!
+    writer.flush()!
+    expect(writer.buffered()).to(eq(0))
+    expect(sink.text()!).to(eq("abcdefgh\na long write past capacity"))
+  }
+
+  suite.it("returns the sink's error from a failed flush") { _ctx =>
+    writer := BufferedWriter.wrap(Broken {}, 16)
+    writer.write_string("pending")!
+    failed := writer.flush() match { case err: IOError => err.message == "broken", case _ => false }
+    expect(failed).to(be_truthy())
+    expect(writer.buffered()).to(eq(0))
+  }
+
+  suite.it("copies a reader into a writer") { _ctx =>
+    source: Array u8 := Array.new()
+    i := 0
+    while i < 200000 {
+      source.push((i % 251) as u8)
+      i = i + 1
+    }
+    sink := BytesWriter.new()
+    expect(io.copy(BytesReader.new(source), sink)!).to(eq(200000_i64))
+    expect(sink.to_bytes()).to(eq(source))
+  }
+
+  suite.it("streams files through handles") { _ctx =>
+    dir := temp.dir("able-io-stream-")!
+    target := `${dir.path}/data.txt`
+    do {
+      out := File.create(target)!
+      writer := BufferedWriter.wrap(out, nil)
+      n := 0
+      while n < 1000 {
+        writer.write_line(`line ${n}`)!
+        n = n + 1
+      }
+      writer.flush()!
+      out.close()!
+      handle := fs.open(target, fs.read_only(), nil)!
+      lines := collect_lines(BufferedReader.new(handle, 7))
+      io.close(handle)
+      expect(lines.len()).to(eq(1000))
+      expect(lines.read_slot(999)).to(eq("line 999"))
+      stream := Stream.new(fs.open(target, fs.read_only(), nil)!)
+      expect(stream.read_to_string()!.len_bytes()).to(eq(fs.stat(target)!.size as u64))
+      stream.close()!
+      closed_again := stream.close() match { case IOError { kind: Closed } => true, case _ => false }
+      expect(closed_again).to(be_truthy())
+    } ensure {
+      temp.cleanup(dir)!!
+    }
+  }
+
+  suite.it("reads a file's bytes after line reads on the same buffered reader") { _ctx =>
+    dir := temp.dir("able-io-mixed-")!
+    target := `${dir.path}/mixed.txt`
+    do {
+      fs.write_text(target, "first\nsecond\nrest", false)!
+      handle := fs.open(target, fs.read_only(), nil)!
+      reader := BufferedReader.new(handle, 4)
+      expect(line(reader)).to(eq("first"))
+      rest: Array u8 := Array.new()
+      loop {
+        if reader.read(rest, 3)! == 0 { break }
+      }
+      io.close(handle)
+      expect(io.bytes_to_string(rest)).to(eq("second\nrest"))
+    } ensure {
+      temp.cleanup(dir)!!
+    }
+  }
+}

@@ -5,11 +5,13 @@ import able.collections.array
 import able.core.interfaces.{Error}
 import able.core.iteration.{Iterator, IteratorEnd}
 import able.io
-import able.io.{AlreadyExists, BufferedReader, IOError, IOErrorKind, NotFound, unwrap, unwrap_void, read_all, write_all, string_to_bytes, bytes_to_string, close}
+import able.io.{AlreadyExists, BufferedReader, IOError, InvalidInput, NotFound, try_write_all, string_to_bytes}
 import able.io.path
 import able.io.path.{Path}
 import able.text.string.{String}
 
+## How `open` should open a file. Build one with `read_only`, `write_only`,
+## `append_only`, or a struct literal for read-write access.
 struct FsOpenFlags {
   read: bool,
   write: bool,
@@ -18,22 +20,38 @@ struct FsOpenFlags {
   truncate: bool
 }
 
+## Unix permission bits for files `open` creates (default 0o644).
 struct FsMode {
   bits: i32
 }
 
+## What `stat` and `symlink_metadata` report about a path.
+## `permissions` holds the Unix rwx bits (0o777 mask). `modified_nanos`
+## counts nanoseconds since 1970-01-01T00:00:00Z; `modified_ms` is the same
+## time in milliseconds. `is_symlink` is true only from `symlink_metadata`.
 struct FsMetadata {
   size: i64,
   is_dir: bool,
   is_file: bool,
-  modified_ms: ?i64
+  is_symlink: bool,
+  modified_ms: ?i64,
+  modified_nanos: i64,
+  permissions: i32
 }
 
+## One entry of a directory listing. `is_dir` and `is_file` describe the
+## entry itself: a symbolic link has `is_symlink` true and both others false.
 struct DirEntry {
   name: String,
   path: String,
   is_dir: bool,
-  is_file: bool
+  is_file: bool,
+  is_symlink: bool
+}
+
+methods FsMetadata {
+  ## True when no write permission bit is set.
+  fn readonly(self: Self) -> bool { (self.permissions .& 0o222) == 0 }
 }
 
 ## Lazily reads UTF-8 text lines from a file. FileLines owns its handle and
@@ -47,24 +65,17 @@ struct FileLines {
 impl Iterator String for FileLines {
   fn next(self: Self) -> String | IteratorEnd {
     if self.closed { return IteratorEnd {} }
-    do {
-      self.reader.read_line() match {
-        case nil => {
-          self.close()
-          IteratorEnd {}
-        },
-        case line: String => line,
-      }
-    } rescue {
+    self.reader.read_line() match {
+      case nil => {
+        self.close()
+        IteratorEnd {}
+      },
+      case line: String => line,
       case err: Error => {
         ## Preserve the read error even when the failing handle also rejects a
         ## cleanup close (for example, when a caller closed it concurrently).
         self.closed = true
-        do {
-          io.close(self.handle)
-        } rescue {
-          case _: Error => {}
-        }
+        io.try_close(self.handle)
         raise err
       }
     }
@@ -98,91 +109,163 @@ fn fs_path(path: Path | String) -> String {
   }
 }
 
-fn open(path: Path | String, flags: FsOpenFlags, mode: ?FsMode) -> IoHandle {
-  fs_open(fs_path(path), flags, mode) match {
-    case err: IOError => { raise err },
-    case handle: IoHandle => handle,
-  }
+## Opens a host handle. Prefer `File.open` and `File.create`, which add
+## seeking and the Reader/Writer interfaces.
+fn open(path: Path | String, flags: FsOpenFlags, mode: ?FsMode) -> IOError | IoHandle {
+  fs_open(fs_path(path), flags, mode)
 }
 
 ## Returns a lazy iterator over text lines. Lines are normalized by
 ## BufferedReader: LF, CRLF, and bare CR terminate a line; a final
 ## unterminated line is yielded. The iterator owns the opened handle.
+## Raises IOError when the file cannot be opened (spec §6.12.4).
 fn lines(path: Path | String) -> FileLines {
-  handle := open(path, read_only(), nil)
+  handle := io.unwrap(open(path, read_only(), nil))
   FileLines { handle, reader: BufferedReader.new(handle, nil), closed: false }
 }
 
-fn stat(path: Path | String) -> FsMetadata {
-  fs_stat(fs_path(path)) match {
-    case err: IOError => { raise err },
-    case value: FsMetadata => value,
+## Metadata for `path`, following symbolic links. One host call.
+fn stat(path: Path | String) -> IOError | FsMetadata {
+  fs_metadata(fs_path(path), true)
+}
+
+## Metadata for `path` itself: a symbolic link is described, not followed.
+fn symlink_metadata(path: Path | String) -> IOError | FsMetadata {
+  fs_metadata(fs_path(path), false)
+}
+
+## The entries of a directory, sorted by name, without "." and "..".
+## O(entries); one host call.
+fn read_dir(path: Path | String) -> IOError | Array DirEntry {
+  fs_read_dir(fs_path(path))
+}
+
+## Creates a directory; with `recursive`, also its missing parents (and an
+## existing directory is not an error).
+fn mkdir(path: Path | String, recursive: bool) -> IOError | void {
+  fs_mkdir(fs_path(path), recursive)
+}
+
+## Creates one directory. AlreadyExists when the path exists.
+fn create_dir(path: Path | String) -> IOError | void { mkdir(path, false) }
+
+## Creates a directory and any missing parents. Succeeds if it exists.
+fn create_dir_all(path: Path | String) -> IOError | void { mkdir(path, true) }
+
+## Removes a file or empty directory; with `recursive`, a whole tree.
+## A non-recursive removal of a non-empty directory is DirectoryNotEmpty.
+fn remove(path: Path | String, recursive: bool) -> IOError | void {
+  fs_remove(fs_path(path), recursive)
+}
+
+## Removes a file (or symbolic link).
+fn remove_file(path: Path | String) -> IOError | void { remove(path, false) }
+
+## Removes a directory; with `recursive` (default false) its contents too.
+fn remove_dir(path: Path | String, recursive: ?bool) -> IOError | void {
+  remove(path, recursive match { case nil => false, case value: bool => value })
+}
+
+## Removes `path` and everything below it. A missing path is not an error.
+## Symbolic links are removed, not followed.
+fn remove_all(path: Path | String) -> IOError | void {
+  remove(path, true) match {
+    case err: IOError => err.kind match { case NotFound => void, case _ => err },
+    case _ => void
   }
 }
 
-fn read_dir(path: Path | String) -> Array DirEntry {
-  fs_read_dir(fs_path(path)) match {
-    case err: IOError => { raise err },
-    case entries: Array DirEntry => entries,
-  }
+## Moves `src` to `dst`, replacing an existing file at `dst`.
+fn rename(src: Path | String, dst: Path | String) -> IOError | void {
+  fs_rename(fs_path(src), fs_path(dst))
 }
 
-fn mkdir(path: Path | String, recursive: bool) -> void {
-  unwrap_void(fs_mkdir(fs_path(path), recursive))
-}
-
-fn remove(path: Path | String, recursive: bool) -> void {
-  unwrap_void(fs_remove(fs_path(path), recursive))
-}
-
-fn rename(src: Path | String, dst: Path | String) -> void {
-  unwrap_void(fs_rename(fs_path(src), fs_path(dst)))
-}
-
+## True when `path` exists (following symbolic links). Any failure to look,
+## including PermissionDenied, counts as absent; use `stat` to tell them apart.
 fn exists(path: Path | String) -> bool {
-  fs_stat(fs_path(path)) match {
-    case IOError { kind: NotFound } => false,
-    case err: IOError => { raise err },
+  fs_metadata(fs_path(path), true) match {
     case _: FsMetadata => true,
+    case _: IOError => false,
   }
 }
 
-fn read_bytes(path: Path | String) -> Array u8 {
-  fs_read_bytes_fast(fs_path(path)) match {
-    case err: IOError => { raise err },
-    case bytes: Array u8 => bytes,
-  }
+## True when `path` is a regular file (following symbolic links).
+fn is_file(path: Path | String) -> bool {
+  stat(path) match { case meta: FsMetadata => meta.is_file, case _: IOError => false }
 }
 
-fn write_bytes(target: Path | String, bytes: Array u8, create_dirs: bool) -> void {
+## True when `path` is a directory (following symbolic links).
+fn is_dir(path: Path | String) -> bool {
+  stat(path) match { case meta: FsMetadata => meta.is_dir, case _: IOError => false }
+}
+
+## True when `path` itself is a symbolic link.
+fn is_symlink(path: Path | String) -> bool {
+  symlink_metadata(path) match { case meta: FsMetadata => meta.is_symlink, case _: IOError => false }
+}
+
+## Creates a symbolic link at `link` pointing to `target`. `target` is stored
+## as written, so a relative target is relative to the link's directory.
+fn symlink(target: Path | String, link: Path | String) -> IOError | void {
+  fs_symlink(fs_path(target), fs_path(link))
+}
+
+## The target stored in the symbolic link at `path`.
+fn read_link(path: Path | String) -> IOError | String {
+  fs_read_link(fs_path(path))
+}
+
+## Sets the Unix permission bits of `path` (for example 0o644).
+fn set_permissions(path: Path | String, bits: i32) -> IOError | void {
+  fs_set_permissions(fs_path(path), bits)
+}
+
+## The whole file as bytes. O(size).
+fn read_bytes(path: Path | String) -> IOError | Array u8 {
+  fs_read_bytes_fast(fs_path(path))
+}
+
+## Replaces the file's contents with `bytes`, creating it if needed. With
+## `create_dirs`, missing parent directories are created first.
+fn write_bytes(target: Path | String, bytes: Array u8, create_dirs: bool) -> IOError | void {
   if create_dirs {
     parent := target match {
       case value: Path => value.parent(),
       case value: String => path.parse(value).parent()
     }
-    if parent.to_string() != "" { mkdir(parent, true) }
+    if parent.to_string() != "" { mkdir(parent, true)! }
   }
-  handle := open(target, write_only(true, true), nil)
-  do {
-    write_all(handle, bytes)
-  } ensure {
-    close(handle)
+  write_handle(open(target, write_only(true, true), nil)!, bytes)
+}
+
+## Appends `bytes` to the file, creating it if needed.
+fn append_bytes(target: Path | String, bytes: Array u8) -> IOError | void {
+  write_handle(open(target, append_only(true), nil)!, bytes)
+}
+
+private fn write_handle(handle: IoHandle, bytes: Array u8) -> IOError | void {
+  written := try_write_all(handle, bytes)
+  closed := io.try_close(handle)
+  written match {
+    case err: IOError => err,
+    case _ => closed
   }
 }
 
-private fn read_text_value(path: Path | String) -> String {
-  fs_read_text_fast(fs_path(path)) match {
-    case err: IOError => { raise err },
-    case text: String => text,
-  }
+## The whole file as UTF-8 text. O(size). Invalid UTF-8 is an IOError of
+## kind Other.
+fn read_text(path: Path | String) -> IOError | String {
+  fs_read_text_fast(fs_path(path))
 }
 
-fn read_text(path: Path | String) -> String {
-  read_text_value(path)
-}
-
-fn write_text(path: Path | String, contents: String, create_dirs: bool) -> void {
+## Replaces the file's contents with `contents` as UTF-8.
+fn write_text(path: Path | String, contents: String, create_dirs: bool) -> IOError | void {
   write_bytes(path, string_to_bytes(contents), create_dirs)
+}
+
+## Appends `contents` as UTF-8, creating the file if needed.
+fn append_text(path: Path | String, contents: String) -> IOError | void {
+  append_bytes(path, string_to_bytes(contents))
 }
 
 fn normalize_newlines(value: String) -> String {
@@ -205,20 +288,21 @@ fn join_lines(lines: Array String, separator: String) -> String {
   result
 }
 
-fn read_lines(path: Path | String) -> Array String {
-  fs_read_lines_fast(fs_path(path)) match {
-    case err: IOError => { raise err },
-    case lines: Array String => lines,
-  }
+## Every line of the file, eagerly, with the same line rules as `lines`.
+fn read_lines(path: Path | String) -> IOError | Array String {
+  fs_read_lines_fast(fs_path(path))
 }
 
 ## Reads only the requested prefix instead of eagerly materializing the whole
 ## file. Lines use the same normalization rules as lines() and read_lines().
+## Raises IOError (spec §6.12.4).
 fn read_lines_prefix(path: Path | String, count: i32) -> Array String {
   fs_read_lines_prefix_fast(fs_path(path), count)
 }
 
-fn write_lines(path: Path | String, lines: Array String, newline: ?String) -> void {
+## Writes `lines` joined by `newline` (default "\n"), without a final
+## separator.
+fn write_lines(path: Path | String, lines: Array String, newline: ?String) -> IOError | void {
   separator := newline match {
     case nil => "\n",
     case value: String => value,
@@ -226,19 +310,23 @@ fn write_lines(path: Path | String, lines: Array String, newline: ?String) -> vo
   write_text(path, join_lines(lines, separator), false)
 }
 
-fn copy_file(src: Path | String, dst: Path | String, overwrite: ?bool) -> void {
+## Copies one file. `dst`'s parent directories are created. Without
+## `overwrite` (default false) an existing `dst` is AlreadyExists.
+fn copy_file(src: Path | String, dst: Path | String, overwrite: ?bool) -> IOError | void {
   allow_overwrite := overwrite match {
     case nil => false,
     case value: bool => value,
   }
   dst_path := fs_path(dst)
   if !allow_overwrite && exists(dst_path) {
-    raise IOError { kind: AlreadyExists {}, message: `path already exists: ${dst_path}`, path: dst_path }
+    return IOError { kind: AlreadyExists {}, message: `path already exists: ${dst_path}`, path: dst_path }
   }
-  unwrap_void(fs_copy_file(fs_path(src), dst_path))
+  fs_copy_file(fs_path(src), dst_path)
 }
 
-fn copy_dir(src: Path | String, dst: Path | String, overwrite: ?bool) -> void {
+## Copies a directory tree. Without `overwrite` (default false) an existing
+## `dst` is AlreadyExists; with it, `dst` is emptied first.
+fn copy_dir(src: Path | String, dst: Path | String, overwrite: ?bool) -> IOError | void {
   allow_overwrite := overwrite match {
     case nil => false,
     case value: bool => value,
@@ -246,84 +334,36 @@ fn copy_dir(src: Path | String, dst: Path | String, overwrite: ?bool) -> void {
   src_path := fs_path(src)
   dst_path := fs_path(dst)
   if allow_overwrite {
-    do { remove(dst_path, true) } rescue {
-      case err: Error => {
-        err.value match {
-          case io_err: IOError => {
-            io_err.kind match {
-              case NotFound => {},
-              case _ => { raise io_err }
-            }
-          },
-          case _ => { raise err }
-        }
-      }
-    }
-    if exists(dst_path) {
-      meta := stat(dst_path)
-      if meta.is_dir {
-        entries := read_dir(dst_path)
-        idx := 0
-        loop {
-          if idx >= entries.len() { break }
-          entries.get(idx) match {
-            case nil => {},
-            case entry: DirEntry => { remove(entry.path, true) }
-          }
-          idx = idx + 1
-        }
-      } else {
-        remove(dst_path, false)
-      }
-    }
+    remove_all(dst_path)!
   } elsif exists(dst_path) {
-    raise IOError { kind: AlreadyExists {}, message: `path already exists: ${dst_path}`, path: dst_path }
+    return IOError { kind: AlreadyExists {}, message: `path already exists: ${dst_path}`, path: dst_path }
   }
-  unwrap_void(fs_copy_dir(src_path, dst_path))
+  fs_copy_dir(src_path, dst_path)
 }
 
-fn touch(path: Path | String) -> void {
-  unwrap_void(fs_touch(fs_path(path)))
-}
-
-fn remove_file(path: Path | String) -> void {
-  remove(path, false)
-}
-
-fn remove_dir(path: Path | String, recursive: ?bool) -> void {
-  recursive_flag := recursive match {
-    case nil => false,
-    case value: bool => value,
-  }
-  remove(path, recursive_flag)
+## Creates an empty file or updates its modification time.
+fn touch(path: Path | String) -> IOError | void {
+  fs_touch(fs_path(path))
 }
 
 methods Path {
   fn exists(self: Self) -> bool {
-    fs_stat(fs_path(self)) match {
-      case IOError { kind: NotFound } => false,
-      case err: IOError => { raise err },
-      case _: FsMetadata => true,
-    }
+    fs_metadata(fs_path(self), true) match { case _: FsMetadata => true, case _: IOError => false }
   }
 
-  fn stat(self: Self) -> FsMetadata {
-    unwrap(fs_stat(fs_path(self)))
-  }
+  fn stat(self: Self) -> IOError | FsMetadata { fs_metadata(fs_path(self), true) }
 
   fn is_file(self: Self) -> bool {
-    self.stat().is_file
+    fs_metadata(fs_path(self), true) match { case meta: FsMetadata => meta.is_file, case _: IOError => false }
   }
 
   fn is_dir(self: Self) -> bool {
-    self.stat().is_dir
+    fs_metadata(fs_path(self), true) match { case meta: FsMetadata => meta.is_dir, case _: IOError => false }
   }
 
-  fn read_text(self: Self) -> String {
-    read_text_value(self)
-  }
+  fn read_text(self: Self) -> IOError | String { fs_read_text_fast(fs_path(self)) }
 
-  fn write_text(self: Self, contents: String, create_dirs: ?bool) -> void {
+  fn write_text(self: Self, contents: String, create_dirs: ?bool) -> IOError | void {
     flag := create_dirs match {
       case nil => false,
       case value: bool => value,

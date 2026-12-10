@@ -2,6 +2,7 @@ package term
 
 import able.kernel.{Array, pop}
 import able.collections.array
+import able.core.interfaces.{Error}
 import able.io.{BufferedReader, IOError, unwrap, unwrap_void, read, write_all, bytes_to_string, string_to_bytes, stdin, stdout, io_java_error}
 
 prelude go {
@@ -68,6 +69,12 @@ func termErrorKind(err error) string {
     return "Other"
   }
   switch {
+  case errors.Is(err, syscall.EISDIR):
+    return "IsADirectory"
+  case errors.Is(err, syscall.ENOTDIR):
+    return "NotADirectory"
+  case errors.Is(err, syscall.ENOTEMPTY):
+    return "DirectoryNotEmpty"
   case os.IsPermission(err) || errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) || strings.Contains(strings.ToLower(err.Error()), "permission denied"):
     return "PermissionDenied"
   case errors.Is(err, os.ErrNotExist):
@@ -386,12 +393,20 @@ fn size(handle: IoHandle) -> TermSize {
   unwrap(term_get_size(handle))
 }
 
+## Returns the line, raising read and UTF-8 errors.
+fn read_line_or_raise(reader: BufferedReader) -> ?String {
+  reader.read_line() match {
+    case err: Error => { raise err },
+    case line: ?String => line
+  }
+}
+
 fn read_line() -> ?String {
   read_line_from(stdin(), stdout())
 }
 
 fn read_line_from(input: IoHandle, output: IoHandle) -> ?String {
-  if !is_tty(input) { return BufferedReader.new(input, nil).read_line() }
+  if !is_tty(input) { return read_line_or_raise(BufferedReader.new(input, nil)) }
   raw_enabled := false
   raw_attempted := false
   try_set_raw_mode(input, true) match {
@@ -403,7 +418,7 @@ fn read_line_from(input: IoHandle, output: IoHandle) -> ?String {
   }
   if !raw_enabled {
     if raw_attempted { try_set_raw_mode(input, false) }
-    return BufferedReader.new(input, nil).read_line()
+    return read_line_or_raise(BufferedReader.new(input, nil))
   }
   result := do {
     buffer := Array.new()

@@ -18,25 +18,18 @@ fn next_temp_path(label: String) -> String {
   IO_TEMP_SEQ = IO_TEMP_SEQ + 1
   base := path.parse(os.temp_dir())
   temp_path := base.join(`able-${label}-${IO_TEMP_SEQ}`)
-  if fs.exists(temp_path) { fs.remove(temp_path, true) }
+  if fs.exists(temp_path) { fs.remove_all(temp_path)!! }
   temp_path.to_string()
 }
 
 fn cleanup_path(path: String) -> void {
-  do {
-    fs.remove(path, true)
-  } rescue {
-    case err: Error => {
-      err.value match {
-        case io_err: IOError => {
-          io_err.kind match {
-            case NotFound => {},
-            case _ => { raise io_err }
-          }
-        },
-        case _ => { raise err }
-      }
-    }
+  fs.remove_all(path)!!
+}
+
+fn read_line_checked(reader: io.BufferedReader) -> ?String {
+  reader.read_line() match {
+    case err: Error => { raise err },
+    case line: ?String => line
   }
 }
 
@@ -50,21 +43,21 @@ fn read_text_from(value: IOError | ?Array u8) -> String {
 
 describe("able.io") { suite =>
   suite.it("read_all preserves binary bytes across chunk boundaries") { _ctx =>
-    file := temp.file("able-read-all-chunks-")
+    file := temp.file("able-read-all-chunks-")!
     do {
       bytes: Array u8 := []
       for index in 0...513 { bytes.push((index % 256) as u8) }
       io.write_all(file.handle, bytes)
       io.close(file.handle)
       for size in [1, 7, 4096, 0, -3] {
-        reader := fs.open(file.path, fs.read_only(), nil)
+        reader := fs.open(file.path, fs.read_only(), nil)!
         actual := io.read_all(reader, size) ensure { io.close(reader) }
         expect(actual.len()).to(eq(513))
         for index in 0...513 {
           expect(actual.get(index)).to(eq(bytes.get(index)))
         }
       }
-    } ensure { temp.cleanup(file) }
+    } ensure { temp.cleanup(file)! }
   }
 
   suite.it("converts strings to bytes and back") { _ctx =>
@@ -77,8 +70,8 @@ describe("able.io") { suite =>
     root := next_temp_path("io-basic")
     file := path.parse(root).join("data.txt").to_string()
     do {
-      fs.mkdir(root, true)
-      handle := fs.open(file, fs.write_only(true, true), nil)
+      fs.mkdir(root, true)!
+      handle := fs.open(file, fs.write_only(true, true), nil)!
       write_result := io.try_write(handle, io.string_to_bytes("abcdef"))
       written := 0
       write_result match {
@@ -95,7 +88,7 @@ describe("able.io") { suite =>
         case _ => {}
       }
 
-      handle = fs.open(file, fs.read_only(), nil)
+      handle = fs.open(file, fs.read_only(), nil)!
       io.read(handle, 0) match {
         case data: Array u8 => expect(data.len()).to(eq(0)),
         case nil => expect(false).to(be_truthy())
@@ -126,8 +119,8 @@ describe("able.io") { suite =>
     root := next_temp_path("io-read-size")
     file := path.parse(root).join("data.txt").to_string()
     do {
-      fs.write_text(file, "abc", true)
-      handle := fs.open(file, fs.read_only(), nil)
+      fs.write_text(file, "abc", true)!
+      handle := fs.open(file, fs.read_only(), nil)!
       io.read(handle, -5) match {
         case data: Array u8 => expect(data.len()).to(eq(0)),
         case nil => expect(false).to(be_truthy())
@@ -146,11 +139,11 @@ describe("able.io") { suite =>
     root := next_temp_path("io-all")
     file := path.parse(root).join("bytes.bin").to_string()
     do {
-      fs.mkdir(root, true)
-      handle := fs.open(file, fs.write_only(true, true), nil)
+      fs.mkdir(root, true)!
+      handle := fs.open(file, fs.write_only(true, true), nil)!
       io.write_all(handle, io.string_to_bytes("stream"))
       io.close(handle)
-      handle = fs.open(file, fs.read_only(), nil)
+      handle = fs.open(file, fs.read_only(), nil)!
       bytes := io.read_all(handle, 2)
       io.close(handle)
       expect(io.bytes_to_string(bytes)).to(eq("stream"))
@@ -163,12 +156,12 @@ describe("able.io") { suite =>
     root := next_temp_path("io-lines")
     file := path.parse(root).join("lines.txt").to_string()
     do {
-      fs.mkdir(root, true)
-      handle := fs.open(file, fs.write_only(true, true), nil)
+      fs.mkdir(root, true)!
+      handle := fs.open(file, fs.write_only(true, true), nil)!
       io.write_line(handle, "first")
       io.write_line(handle, "second")
       io.close(handle)
-      handle = fs.open(file, fs.read_only(), nil)
+      handle = fs.open(file, fs.read_only(), nil)!
       line1 := io.read_line(handle)
       line2 := io.read_line(handle)
       line3 := io.read_line(handle)
@@ -191,13 +184,13 @@ describe("able.io") { suite =>
     root := next_temp_path("io-buffered-reader")
     file := path.parse(root).join("mixed.txt").to_string()
     do {
-      fs.write_text(file, "alpha\r\nbeta\nfinal", true)
-      handle := fs.open(file, fs.read_only(), nil)
+      fs.write_text(file, "alpha\r\nbeta\nfinal", true)!
+      handle := fs.open(file, fs.read_only(), nil)!
       reader := io.BufferedReader.new(handle, 4)
-      line1 := reader.read_line()
-      line2 := reader.read_line()
-      line3 := reader.read_line()
-      line4 := reader.read_line()
+      line1 := read_line_checked(reader)
+      line2 := read_line_checked(reader)
+      line3 := read_line_checked(reader)
+      line4 := read_line_checked(reader)
       io.close(handle)
       line1 match {
         case value: String => expect(value).to(eq("alpha")),
@@ -221,31 +214,31 @@ describe("able.io") { suite =>
     root := next_temp_path("io-buffered-writer")
     file := path.parse(root).join("out.txt").to_string()
     do {
-      fs.mkdir(root, true)
-      handle := fs.open(file, fs.write_only(true, true), nil)
+      fs.mkdir(root, true)!
+      handle := fs.open(file, fs.write_only(true, true), nil)!
       writer := io.BufferedWriter.new(handle, 3)
-      writer.write_bytes(io.string_to_bytes("abcd"))
-      writer.flush()
+      writer.write_bytes(io.string_to_bytes("abcd"))!
+      writer.flush()!
       io.close(handle)
-      expect(fs.read_text(file)).to(eq("abcd"))
+      expect(fs.read_text(file)!).to(eq("abcd"))
     } ensure {
       cleanup_path(root)
     }
   }
 
   suite.it("creates temp directories") { _ctx =>
-    dir := temp.dir("able-io-temp-dir-")
+    dir := temp.dir("able-io-temp-dir-")!
     expect(fs.exists(dir.path)).to(be_truthy())
-    temp.cleanup(dir)
+    temp.cleanup(dir)!
     expect(fs.exists(dir.path)).to(be_false())
   }
 
   suite.it("creates temp files") { _ctx =>
-    temp_file := temp.file("able-io-temp-file-")
+    temp_file := temp.file("able-io-temp-file-")!
     io.write_all(temp_file.handle, io.string_to_bytes("temp data"))
     io.close(temp_file.handle)
-    expect(fs.read_text(temp_file.path)).to(eq("temp data"))
-    temp.cleanup(temp_file)
+    expect(fs.read_text(temp_file.path)!).to(eq("temp data"))
+    temp.cleanup(temp_file)!
     expect(fs.exists(temp_file.path)).to(be_false())
   }
 }
