@@ -96,14 +96,38 @@ final class AbleNet {
     }
   }
 
+  // Reads of up to 64 KiB land in a spare buffer and are copied out at their
+  // actual size, so a read neither allocates nor zeroes `max` bytes. A
+  // blocked read holds its buffer, as a fresh array would; at most 16 idle
+  // buffers are kept.
+  private static final int SPARE_SIZE = 65536;
+  private static final java.util.concurrent.atomic.AtomicReferenceArray<byte[]> spare = new java.util.concurrent.atomic.AtomicReferenceArray<>(16);
+
+  private static byte[] borrow() {
+    for (int i = 0; i < spare.length(); i++) {
+      byte[] buffer = spare.getAndSet(i, null);
+      if (buffer != null) return buffer;
+    }
+    return new byte[SPARE_SIZE];
+  }
+
+  private static void giveBack(byte[] buffer) {
+    for (int i = 0; i < spare.length(); i++) if (spare.compareAndSet(i, null, buffer)) return;
+  }
+
   static byte[] read(Object stream, int max) throws java.io.IOException {
     if (max <= 0) return new byte[0];
     Conn conn = (Conn) stream;
     if (conn.socket.isClosed()) throw new java.net.SocketException("Socket closed");
-    byte[] buffer = new byte[max];
-    int count = conn.in.read(buffer, 0, max);
-    if (count <= 0) return new byte[0];
-    return count == max ? buffer : java.util.Arrays.copyOf(buffer, count);
+    boolean pooled = max <= SPARE_SIZE;
+    byte[] buffer = pooled ? borrow() : new byte[max];
+    try {
+      int count = conn.in.read(buffer, 0, max);
+      if (count <= 0) return new byte[0];
+      return !pooled && count == max ? buffer : java.util.Arrays.copyOf(buffer, count);
+    } finally {
+      if (pooled) giveBack(buffer);
+    }
   }
 
   static void write(Object stream, byte[] bytes) throws java.io.IOException {
