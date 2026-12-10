@@ -36,52 +36,17 @@ interface Iterator T for Self {
 
   ## Lazily applies `f` to each element.
   fn map<U>(self: Self, f: T -> U) -> Iterator U {
-    Iterator U { gen =>
-      iter := self
-      do {
-        loop {
-          iter.next() match {
-            case IteratorEnd {} => { break },
-            case value: T => { gen.yield(f(value)) }
-          }
-        }
-      } ensure { iter.close() }
-    }
+    MapIterator { source: self, f: f }
   }
 
   ## Lazily keeps the elements for which `predicate` is true.
   fn filter(self: Self, predicate: T -> bool) -> Iterator T {
-    Iterator T { gen =>
-      iter := self
-      do {
-        loop {
-          iter.next() match {
-            case IteratorEnd {} => { break },
-            case value: T => { if predicate(value) { gen.yield(value) } }
-          }
-        }
-      } ensure { iter.close() }
-    }
+    FilterIterator { source: self, predicate: predicate }
   }
 
   ## Lazily applies `f` and keeps the non-nil results.
   fn filter_map<U>(self: Self, f: T -> ?U) -> Iterator U {
-    Iterator U { gen =>
-      iter := self
-      do {
-        loop {
-          iter.next() match {
-            case IteratorEnd {} => { break },
-            case value: T => {
-              f(value) match {
-                case nil => {},
-                case mapped: U => { gen.yield(mapped) }
-              }
-            }
-          }
-        }
-      } ensure { iter.close() }
-    }
+    FilterMapIterator { source: self, f: f }
   }
 
   ## Lazily applies `f` and yields every element of each result in turn.
@@ -101,128 +66,32 @@ interface Iterator T for Self {
 
   ## Lazily yields at most the first `count` elements.
   fn take(self: Self, count: i32) -> Iterator T {
-    Iterator T { gen =>
-      iter := self
-      remaining := count
-      do {
-        loop {
-          if remaining <= 0 { break }
-          iter.next() match {
-            case IteratorEnd {} => { break },
-            case value: T => {
-              remaining = remaining - 1
-              gen.yield(value)
-            }
-          }
-        }
-      } ensure { iter.close() }
-    }
+    TakeIterator { source: self, remaining: count }
   }
 
   ## Lazily skips the first `count` elements.
   fn drop(self: Self, count: i32) -> Iterator T {
-    Iterator T { gen =>
-      iter := self
-      skipped := 0
-      do {
-        loop {
-          iter.next() match {
-            case IteratorEnd {} => { break },
-            case value: T => {
-              if skipped < count {
-                skipped = skipped + 1
-              } else {
-                gen.yield(value)
-              }
-            }
-          }
-        }
-      } ensure { iter.close() }
-    }
+    DropIterator { source: self, pending: count }
   }
 
   ## Lazily yields elements while `predicate` holds, then stops.
   fn take_while(self: Self, predicate: T -> bool) -> Iterator T {
-    Iterator T { gen =>
-      iter := self
-      do {
-        loop {
-          iter.next() match {
-            case IteratorEnd {} => { break },
-            case value: T => {
-              if !predicate(value) { break }
-              gen.yield(value)
-            }
-          }
-        }
-      } ensure { iter.close() }
-    }
+    TakeWhileIterator { source: self, predicate: predicate, done: false }
   }
 
   ## Lazily skips elements while `predicate` holds, then yields the rest.
   fn drop_while(self: Self, predicate: T -> bool) -> Iterator T {
-    Iterator T { gen =>
-      iter := self
-      dropping := true
-      do {
-        loop {
-          iter.next() match {
-            case IteratorEnd {} => { break },
-            case value: T => {
-              if dropping && predicate(value) {
-                ## still skipping
-              } else {
-                dropping = false
-                gen.yield(value)
-              }
-            }
-          }
-        }
-      } ensure { iter.close() }
-    }
+    DropWhileIterator { source: self, predicate: predicate, dropping: true }
   }
 
   ## Lazily pairs elements with those of `other`, stopping at the shorter.
   fn zip<U>(self: Self, other: Iterable U) -> Iterator (Pair T U) {
-    Iterator (Pair T U) { gen =>
-      left := self
-      right := other.iterator()
-      do {
-        loop {
-          left.next() match {
-            case IteratorEnd {} => { break },
-            case a: T => {
-              right.next() match {
-                case IteratorEnd {} => { break },
-                case b: U => { gen.yield(Pair { first: a, second: b }) }
-              }
-            }
-          }
-        }
-      } ensure {
-        left.close()
-        right.close()
-      }
-    }
+    ZipIterator { left: self, right: other.iterator(), done: false }
   }
 
   ## Lazily pairs each element with its zero-based index.
   fn enumerate(self: Self) -> Iterator (Indexed T) {
-    Iterator (Indexed T) { gen =>
-      iter := self
-      index := 0
-      do {
-        loop {
-          iter.next() match {
-            case IteratorEnd {} => { break },
-            case value: T => {
-              gen.yield(Indexed { index: index, value: value })
-              index = index + 1
-            }
-          }
-        }
-      } ensure { iter.close() }
-    }
+    EnumerateIterator { source: self, index: 0 }
   }
 
   ## Lazily groups elements into arrays of `size`; the last may be shorter.
@@ -283,20 +152,10 @@ interface Iterator T for Self {
     }
   }
 
-  ## Lazily yields these elements, then those of `other`.
+  ## Lazily yields these elements, then those of `other`, whose iterator is
+  ## created now.
   fn chain(self: Self, other: Iterable T) -> Iterator T {
-    Iterator T { gen =>
-      iter := self
-      do {
-        loop {
-          iter.next() match {
-            case IteratorEnd {} => { break },
-            case value: T => { gen.yield(value) }
-          }
-        }
-      } ensure { iter.close() }
-      for value in other { gen.yield(value) }
-    }
+    ChainIterator { first: self, second: other.iterator(), on_second: false, done: false }
   }
 
   ## Lazily yields the first element and then every `step`-th one after it
@@ -304,46 +163,14 @@ interface Iterator T for Self {
   ## positive.
   fn step_by(self: Self, step: i32) -> Iterator T {
     if step <= 0 { raise "step_by: step must be positive" }
-    Iterator T { gen =>
-      iter := self
-      skip := 0
-      do {
-        loop {
-          iter.next() match {
-            case IteratorEnd {} => { break },
-            case value: T => {
-              if skip == 0 {
-                gen.yield(value)
-                skip = step - 1
-              } else {
-                skip = skip - 1
-              }
-            }
-          }
-        }
-      } ensure { iter.close() }
-    }
+    StepByIterator { source: self, step: step, started: false }
   }
 
   ## Lazily yields each running result of `f`, starting from `initial`
   ## (`scan(0) { acc, x => acc + x }` over 1, 2, 3 yields 1, 3, 6). The
   ## initial value itself is not yielded.
   fn scan<B>(self: Self, initial: B, f: (B, T) -> B) -> Iterator B {
-    Iterator B { gen =>
-      iter := self
-      acc := initial
-      do {
-        loop {
-          iter.next() match {
-            case IteratorEnd {} => { break },
-            case value: T => {
-              acc = f(acc, value)
-              gen.yield(acc)
-            }
-          }
-        }
-      } ensure { iter.close() }
-    }
+    ScanIterator { source: self, acc: initial, f: f }
   }
 
   ## Lazily yields each element the first time it appears. Remembers every
@@ -393,20 +220,7 @@ interface Iterator T for Self {
 
   ## Lazily passes each element to `visit` before yielding it unchanged.
   fn inspect(self: Self, visit: T -> void) -> Iterator T {
-    Iterator T { gen =>
-      iter := self
-      do {
-        loop {
-          iter.next() match {
-            case IteratorEnd {} => { break },
-            case value: T => {
-              visit(value)
-              gen.yield(value)
-            }
-          }
-        }
-      } ensure { iter.close() }
-    }
+    InspectIterator { source: self, visit: visit }
   }
 }
 
@@ -427,31 +241,8 @@ interface Range Start End Out {
 
 impl Iterable i32 for KernelRange {
   fn iterator(self: Self) -> (Iterator i32) {
-    Iterator i32 { gen =>
-      step := 1
-      if self.end < self.start { step = -1 }
-
-      current := self.start
-      limit := self.end
-      loop {
-        if step > 0 {
-          if self.inclusive {
-            if current > limit { gen.stop(); break }
-          } else {
-            if current >= limit { gen.stop(); break }
-          }
-        } else {
-          if self.inclusive {
-            if current < limit { gen.stop(); break }
-          } else {
-            if current <= limit { gen.stop(); break }
-          }
-        }
-
-        gen.yield(current)
-        current = current + step
-      }
-    }
+    step := if self.end < self.start { -1 } else { 1 }
+    RangeIterator { current: self.start, limit: self.end, step: step, inclusive: self.inclusive, done: false }
   }
 }
 
