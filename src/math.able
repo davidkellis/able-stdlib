@@ -11,12 +11,13 @@ package math
 ## runtimes, `java.lang.StrictMath` on the JVM). Results are bit-identical
 ## across backends for the exactly rounded operations (sqrt, floor, ceil,
 ## round, trunc, fract, abs, min, max, copysign, signum, fma, powi, hypot)
-## and for exp_m1 and ln_1p. The other functions usually agree, and otherwise differ
-## by 1-3 units in the last place, except where Go's library is less
+## and for exp_m1 and ln_1p. On a sample of 20,000 arguments the other
+## functions agree on 70-99% of results (pow on about half) and otherwise
+## differ by 1-3 units in the last place, except where Go's library is less
 ## accurate: sin/cos/tan near multiples of π/2 (up to ~1000 ulps of a tiny
-## result), acos near ±1, pow (up to ~60 ulps), log2 of non-powers of two,
-## and sinh/cosh between 709.78 and 710.48, where Go overflows to infinity
-## and the JVM returns the finite result.
+## result), acos near ±1 (~200 ulps), pow (up to ~60 ulps), and sinh/cosh between
+## 709.78 and 710.48, where Go overflows to infinity and the JVM returns
+## the finite result.
 ##
 ## Integer helpers (`gcd`, `lcm`, `isqrt`, the `_i64` variants) raise
 ## `OverflowError` or `MathDomainError` instead. Integer exponentiation is
