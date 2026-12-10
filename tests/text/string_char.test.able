@@ -1,0 +1,79 @@
+package string_char_specs
+
+import able.spec.*
+import able.text.string.*
+
+describe("char classification") { suite =>
+  suite.it("classifies whitespace") { _ctx =>
+    expect(' '.is_whitespace()).to(eq(true))
+    expect('\t'.is_whitespace()).to(eq(true))
+    expect('\u{00A0}'.is_whitespace()).to(eq(true))
+    expect('\u{3000}'.is_whitespace()).to(eq(true))
+    expect('\u{200B}'.is_whitespace()).to(eq(false))
+    expect('\u{001F}'.is_whitespace()).to(eq(false))
+    expect('x'.is_whitespace()).to(eq(false))
+  }
+
+  suite.it("classifies letters and digits in any script") { _ctx =>
+    expect('a'.is_alphabetic()).to(eq(true))
+    expect('é'.is_alphabetic()).to(eq(true))
+    expect('中'.is_alphabetic()).to(eq(true))
+    expect('Ⅻ'.is_alphabetic()).to(eq(true))
+    expect('1'.is_alphabetic()).to(eq(false))
+    expect('_'.is_alphabetic()).to(eq(false))
+    expect('7'.is_digit()).to(eq(true))
+    expect('٧'.is_digit()).to(eq(true))
+    expect('𝟘'.is_digit()).to(eq(true))
+    expect('½'.is_digit()).to(eq(false))
+    expect('٧'.is_ascii_digit()).to(eq(false))
+    expect('x'.is_alphanumeric()).to(eq(true))
+    expect('٣'.is_alphanumeric()).to(eq(true))
+    expect('-'.is_alphanumeric()).to(eq(false))
+  }
+
+  suite.it("classifies case") { _ctx =>
+    expect('A'.is_upper()).to(eq(true))
+    expect('Ω'.is_upper()).to(eq(true))
+    expect('a'.is_upper()).to(eq(false))
+    expect('ß'.is_lower()).to(eq(true))
+    expect('ª'.is_lower()).to(eq(true))
+    expect('1'.is_lower()).to(eq(false))
+    expect('ǅ'.is_upper()).to(eq(false))
+    expect('ǅ'.is_lower()).to(eq(false))
+  }
+
+  suite.it("classifies ASCII and control chars") { _ctx =>
+    expect('a'.is_ascii()).to(eq(true))
+    expect('é'.is_ascii()).to(eq(false))
+    expect('Z'.is_ascii_alphabetic()).to(eq(true))
+    expect('é'.is_ascii_alphabetic()).to(eq(false))
+    expect('9'.is_ascii_alphanumeric()).to(eq(true))
+    expect('\n'.is_control()).to(eq(true))
+    expect('\u{0085}'.is_control()).to(eq(true))
+    expect(' '.is_control()).to(eq(false))
+  }
+
+  suite.it("maps case one char to one char") { _ctx =>
+    expect('a'.to_upper()).to(eq('A'))
+    expect('Ä'.to_lower()).to(eq('ä'))
+    expect('ß'.to_upper()).to(eq('ß'))
+    expect('ÿ'.to_upper()).to(eq('Ÿ'))
+    expect('ǅ'.to_upper()).to(eq('Ǆ'))
+    expect('ǅ'.to_lower()).to(eq('ǆ'))
+    expect('İ'.to_lower()).to(eq('i'))
+    expect('ı'.to_upper()).to(eq('I'))
+    expect('K'.to_lower()).to(eq('k'))
+    expect('𐐨'.to_upper()).to(eq('𐐀'))
+    expect('1'.to_upper()).to(eq('1'))
+  }
+
+  suite.it("reads digits in a radix") { _ctx =>
+    expect('7'.to_digit(10)).to(eq(7_u32))
+    expect('f'.to_digit(16)).to(eq(15_u32))
+    expect('F'.to_digit(16)).to(eq(15_u32))
+    expect('z'.to_digit(36)).to(eq(35_u32))
+    expect('8'.to_digit(8)).to(be_nil())
+    expect('g'.to_digit(16)).to(be_nil())
+    expect('٧'.to_digit(10)).to(be_nil())
+  }
+}

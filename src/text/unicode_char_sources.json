@@ -1,0 +1,26 @@
+{
+  "version": "16.0.0",
+  "generator_sha256": "315133764155e35b940bce5fb8ec6ac716238a3f5d6ec8e271ee744c7f6724db",
+  "runs": {
+    "alphabetic": 740,
+    "uppercase": 169,
+    "lowercase": 193,
+    "decimal_digit": 71,
+    "to_upper": 205,
+    "to_lower": 187
+  },
+  "sources": {
+    "UnicodeData.txt": {
+      "url": "https://www.unicode.org/Public/16.0.0/ucd/UnicodeData.txt",
+      "sha256": "ff58e5823bd095166564a006e47d111130813dcf8bf234ef79fa51a870edb48f"
+    },
+    "DerivedCoreProperties.txt": {
+      "url": "https://www.unicode.org/Public/16.0.0/ucd/DerivedCoreProperties.txt",
+      "sha256": "39d35161f2954497f69e08bdb9e701493f476a3d30222de20028feda36c1dabd"
+    },
+    "PropList.txt": {
+      "url": "https://www.unicode.org/Public/16.0.0/ucd/PropList.txt",
+      "sha256": "53d614508e2a0b2305a8aa21cd60d993de9326cdf65993660dfcce4503548583"
+    }
+  }
+}

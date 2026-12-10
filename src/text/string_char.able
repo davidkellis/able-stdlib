@@ -1,0 +1,94 @@
+package string
+
+## Character classification and simple case mapping for `char`.
+##
+## Classification follows Unicode 16 properties; every method is O(1) for
+## ASCII and O(log r) otherwise (a binary search over a small run table, or
+## java.lang.Character on the JVM). Case mapping is the one-to-one *simple*
+## mapping from UnicodeData.txt, so it never changes the number of chars:
+## 'ß'.to_upper() is 'ß', not "SS".
+
+import able.kernel.{__able_char_from_codepoint, __able_char_to_codepoint}
+import able.core.errors.{RangeError}
+
+methods char {
+  ## Unicode White_Space: ASCII space, tab, LF, VT, FF, CR, plus NEL, NBSP and
+  ## the other Unicode spaces and line/paragraph separators (25 code points).
+  fn is_whitespace(self: Self) -> bool { code_is_whitespace(__able_char_to_codepoint(self)) }
+
+  ## Unicode Alphabetic property (letters, letter numbers, some marks).
+  fn is_alphabetic(self: Self) -> bool { code_is_alphabetic(__able_char_to_codepoint(self)) }
+
+  ## Unicode decimal digit (general category Nd), in any script: '7' and '٧'.
+  ## Use `is_ascii_digit` for '0'..'9' only.
+  fn is_digit(self: Self) -> bool { code_is_decimal_digit(__able_char_to_codepoint(self)) }
+
+  ## `is_alphabetic() || is_digit()`.
+  fn is_alphanumeric(self: Self) -> bool {
+    code := __able_char_to_codepoint(self)
+    code_is_alphabetic(code) || code_is_decimal_digit(code)
+  }
+
+  ## Unicode Uppercase property.
+  fn is_upper(self: Self) -> bool { code_is_upper(__able_char_to_codepoint(self)) }
+
+  ## Unicode Lowercase property.
+  fn is_lower(self: Self) -> bool { code_is_lower(__able_char_to_codepoint(self)) }
+
+  ## Control character (general category Cc: U+0000..U+001F, U+007F..U+009F).
+  fn is_control(self: Self) -> bool {
+    code := __able_char_to_codepoint(self)
+    code < 32 || (code >= 127 && code <= 159)
+  }
+
+  fn is_ascii(self: Self) -> bool { __able_char_to_codepoint(self) < 128 }
+
+  ## '0'..'9'.
+  fn is_ascii_digit(self: Self) -> bool {
+    code := __able_char_to_codepoint(self)
+    code >= 48 && code <= 57
+  }
+
+  ## 'A'..'Z' or 'a'..'z'.
+  fn is_ascii_alphabetic(self: Self) -> bool {
+    code := __able_char_to_codepoint(self)
+    (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+  }
+
+  ## ASCII letter or digit.
+  fn is_ascii_alphanumeric(self: Self) -> bool {
+    code := __able_char_to_codepoint(self)
+    (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+  }
+
+  ## Simple uppercase mapping; chars without one map to themselves.
+  fn to_upper(self: Self) -> char {
+    code := __able_char_to_codepoint(self)
+    mapped := code_to_upper(code)
+    if mapped == code { self } else { __able_char_from_codepoint(mapped) }
+  }
+
+  ## Simple lowercase mapping; chars without one map to themselves.
+  fn to_lower(self: Self) -> char {
+    code := __able_char_to_codepoint(self)
+    mapped := code_to_lower(code)
+    if mapped == code { self } else { __able_char_from_codepoint(mapped) }
+  }
+
+  ## The value of this char as a digit in `radix` (2..=36): '0'..'9' then
+  ## ASCII letters in either case. Returns nil for a non-digit; raises
+  ## RangeError when `radix` is outside 2..=36.
+  fn to_digit(self: Self, radix: u32) -> ?u32 {
+    if radix < 2_u32 || radix > 36_u32 { raise RangeError { message: "to_digit radix must be in 2..=36" } }
+    value := ascii_digit_value(__able_char_to_codepoint(self))
+    if value >= 0 && (value as u32) < radix { value as u32 } else { nil }
+  }
+}
+
+## Digit value of an ASCII alphanumeric code point (0..35), or -1.
+private fn ascii_digit_value(code: i32) -> i32 {
+  if code >= 48 && code <= 57 { return code - 48 }
+  if code >= 97 && code <= 122 { return code - 87 }
+  if code >= 65 && code <= 90 { return code - 55 }
+  -1
+}

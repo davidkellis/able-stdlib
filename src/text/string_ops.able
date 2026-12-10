@@ -1,0 +1,318 @@
+package string
+
+## Searching, trimming, case conversion and building helpers for `String`.
+##
+## Units: every index or width these methods accept or return counts Unicode
+## scalar values (chars), the same unit as `substring`. Costs are linear in the
+## receiver's length n (and the needle's length m where one is given); results
+## are new strings, except that an operation that changes nothing may return
+## the receiver itself. Whitespace means Unicode White_Space (`char.is_whitespace`).
+##
+## The private `string_*` helpers below are the Go-runtime bodies; the JVM
+## replaces them with java.lang.String code in string_ops_java.able.
+
+import able.kernel.{Array, __able_String_from_builtin, __able_String_to_builtin, __able_char_to_codepoint}
+import able.collections.array
+import able.core.errors.{RangeError}
+
+methods String {
+  ## Removes leading and trailing whitespace. O(n).
+  fn trim(self: Self) -> String { string_trim(self, true, true) }
+
+  ## Removes leading whitespace. O(n).
+  fn trim_start(self: Self) -> String { string_trim(self, true, false) }
+
+  ## Removes trailing whitespace. O(n).
+  fn trim_end(self: Self) -> String { string_trim(self, false, true) }
+
+  ## True when the string is empty or holds only whitespace. O(n).
+  fn is_blank(self: Self) -> bool { string_is_blank(self) }
+
+  ## The receiver without `prefix`, or nil when it does not start with it. O(n).
+  fn strip_prefix(self: Self, prefix: String) -> ?String { string_strip(self, prefix, true) }
+
+  ## The receiver without `suffix`, or nil when it does not end with it. O(n).
+  fn strip_suffix(self: Self, suffix: String) -> ?String { string_strip(self, suffix, false) }
+
+  ## Char index of the first occurrence of `needle`, or nil. An empty needle
+  ## matches at 0. O(n * m) worst case.
+  fn index_of(self: Self, needle: String) -> ?u64 {
+    found := string_find(self, needle, false)
+    if found < 0 { nil } else { found as u64 }
+  }
+
+  ## Char index of the last occurrence of `needle`, or nil. An empty needle
+  ## matches at `len_chars()`. O(n * m) worst case.
+  fn last_index_of(self: Self, needle: String) -> ?u64 {
+    found := string_find(self, needle, true)
+    if found < 0 { nil } else { found as u64 }
+  }
+
+  ## Replaces the first occurrence of `old` with `new`; an empty `old` leaves
+  ## the string unchanged (as `replace` does). O(n * m) worst case.
+  fn replace_first(self: Self, old: String, new: String) -> String {
+    string_replace_first(self, old, new)
+  }
+
+  ## Simple Unicode uppercase mapping of every char (one char to one char, so
+  ## 'ß' stays 'ß'). O(n); ASCII-only input takes a byte fast path.
+  fn to_upper(self: Self) -> String { string_map_case(self, true) }
+
+  ## Simple Unicode lowercase mapping of every char. O(n).
+  fn to_lower(self: Self) -> String { string_map_case(self, false) }
+
+  ## The receiver repeated `count` times. O(n * count) time and space; raises
+  ## RangeError when the result would exceed 2^31 - 1 bytes.
+  fn repeat(self: Self, count: u64) -> String {
+    if count == 0_u64 { return "" }
+    size := self.len_bytes()
+    if size > 0_u64 && count > 2147483647_u64 // size {
+      raise RangeError { message: "repeat result is too large" }
+    }
+    string_repeat(self, count as i64)
+  }
+
+  ## Pads the start with `fill` (default ' ') until the string is `width`
+  ## chars long; a longer string is returned unchanged. O(n + width).
+  fn pad_start(self: Self, width: u64, fill: ?char) -> String {
+    string_pad(self, width as i64, fill or { ' ' }, true)
+  }
+
+  ## Pads the end with `fill` (default ' ') until the string is `width` chars
+  ## long; a longer string is returned unchanged. O(n + width).
+  fn pad_end(self: Self, width: u64, fill: ?char) -> String {
+    string_pad(self, width as i64, fill or { ' ' }, false)
+  }
+
+  ## Reverses the order of grapheme clusters, so combining marks, emoji
+  ## sequences and flags stay intact. O(n).
+  fn reverse(self: Self) -> String {
+    bytes := __able_String_from_builtin(self)
+    total := bytes.len()
+    bounds: Array i32 := Array.new()
+    offset := 0
+    while offset < total {
+      bounds.push(offset)
+      offset = next_grapheme_boundary(bytes, offset, total)
+    }
+    out: Array u8 := Array.with_capacity(total)
+    end := total
+    idx := bounds.len() - 1
+    while idx >= 0 {
+      start := bounds.read_slot(idx)
+      copy_bytes_into(out, bytes, start, end)
+      end = start
+      idx = idx - 1
+    }
+    __able_String_to_builtin(out)
+  }
+}
+
+## UTF-8 sequence length for a lead byte (1 for stray continuation bytes).
+private fn utf8_width(lead: u8) -> i32 {
+  if lead < 0x80_u8 { 1 }
+  elsif lead < 0xE0_u8 { if lead < 0xC0_u8 { 1 } else { 2 } }
+  elsif lead < 0xF0_u8 { 3 }
+  else { 4 }
+}
+
+## Code point of the (valid) UTF-8 sequence starting at `offset`.
+private fn utf8_code_at(bytes: Array u8, offset: i32) -> i32 {
+  lead := bytes.read_slot(offset) as i32
+  if lead < 0x80 { return lead }
+  if lead < 0xE0 {
+    return ((lead .& 0x1F) .<< 6) .| ((bytes.read_slot(offset + 1) as i32) .& 0x3F)
+  }
+  if lead < 0xF0 {
+    return ((lead .& 0x0F) .<< 12) .| (((bytes.read_slot(offset + 1) as i32) .& 0x3F) .<< 6) .|
+      ((bytes.read_slot(offset + 2) as i32) .& 0x3F)
+  }
+  ((lead .& 0x07) .<< 18) .| (((bytes.read_slot(offset + 1) as i32) .& 0x3F) .<< 12) .|
+    (((bytes.read_slot(offset + 2) as i32) .& 0x3F) .<< 6) .| ((bytes.read_slot(offset + 3) as i32) .& 0x3F)
+}
+
+## Offset of the char that ends at `end` (end > 0).
+private fn utf8_char_start_before(bytes: Array u8, end: i32) -> i32 {
+  idx := end - 1
+  while idx > 0 && (bytes.read_slot(idx) .& 0xC0_u8) == 0x80_u8 { idx = idx - 1 }
+  idx
+}
+
+## Number of chars in bytes[0, end).
+private fn utf8_count_chars(bytes: Array u8, end: i32) -> i32 {
+  count := 0
+  idx := 0
+  while idx < end {
+    if (bytes.read_slot(idx) .& 0xC0_u8) != 0x80_u8 { count = count + 1 }
+    idx = idx + 1
+  }
+  count
+}
+
+private fn copy_bytes_into(out: Array u8, bytes: Array u8, start: i32, end: i32) -> void {
+  idx := start
+  while idx < end {
+    out.push(bytes.read_slot(idx))
+    idx = idx + 1
+  }
+}
+
+private fn string_from_range(bytes: Array u8, start: i32, end: i32) -> String {
+  out: Array u8 := Array.with_capacity(end - start)
+  copy_bytes_into(out, bytes, start, end)
+  __able_String_to_builtin(out)
+}
+
+## Byte offset of `needle` in `hay` at or after `from` (or at or before `from`
+## when searching backwards), or -1.
+private fn bytes_find(hay: Array u8, needle: Array u8, from: i32, backwards: bool) -> i32 {
+  hay_len := hay.len()
+  needle_len := needle.len()
+  if needle_len > hay_len { return -1 }
+  last := hay_len - needle_len
+  pos := if backwards { if from > last { last } else { from } } else { from }
+  step := if backwards { -1 } else { 1 }
+  while pos >= 0 && pos <= last {
+    j := 0
+    while j < needle_len && hay.read_slot(pos + j) == needle.read_slot(j) { j = j + 1 }
+    if j == needle_len { return pos }
+    pos = pos + step
+  }
+  -1
+}
+
+private fn string_trim(value: String, leading: bool, trailing: bool) -> String {
+  bytes := __able_String_from_builtin(value)
+  total := bytes.len()
+  start := 0
+  end := total
+  if leading {
+    while start < end && code_is_whitespace(utf8_code_at(bytes, start)) {
+      start = start + utf8_width(bytes.read_slot(start))
+    }
+  }
+  if trailing {
+    while end > start {
+      at := utf8_char_start_before(bytes, end)
+      if !code_is_whitespace(utf8_code_at(bytes, at)) { break }
+      end = at
+    }
+  }
+  if start == 0 && end == total { value } else { string_from_range(bytes, start, end) }
+}
+
+private fn string_is_blank(value: String) -> bool {
+  bytes := __able_String_from_builtin(value)
+  idx := 0
+  total := bytes.len()
+  while idx < total {
+    if !code_is_whitespace(utf8_code_at(bytes, idx)) { return false }
+    idx = idx + utf8_width(bytes.read_slot(idx))
+  }
+  true
+}
+
+private fn string_strip(value: String, affix: String, prefix: bool) -> ?String {
+  bytes := __able_String_from_builtin(value)
+  part := __able_String_from_builtin(affix)
+  total := bytes.len()
+  width := part.len()
+  if width > total { return nil }
+  base := if prefix { 0 } else { total - width }
+  idx := 0
+  while idx < width {
+    if bytes.read_slot(base + idx) != part.read_slot(idx) { return nil }
+    idx = idx + 1
+  }
+  if prefix { string_from_range(bytes, width, total) } else { string_from_range(bytes, 0, total - width) }
+}
+
+private fn string_find(value: String, needle: String, last: bool) -> i64 {
+  hay := __able_String_from_builtin(value)
+  target := __able_String_from_builtin(needle)
+  found := bytes_find(hay, target, if last { hay.len() } else { 0 }, last)
+  if found < 0 { -1_i64 } else { utf8_count_chars(hay, found) as i64 }
+}
+
+private fn string_replace_first(value: String, old: String, replacement: String) -> String {
+  hay := __able_String_from_builtin(value)
+  target := __able_String_from_builtin(old)
+  if target.len() == 0 { return value }
+  found := bytes_find(hay, target, 0, false)
+  if found < 0 { return value }
+  repl_bytes := __able_String_from_builtin(replacement)
+  out: Array u8 := Array.with_capacity(hay.len() - target.len() + repl_bytes.len())
+  copy_bytes_into(out, hay, 0, found)
+  copy_bytes_into(out, repl_bytes, 0, repl_bytes.len())
+  copy_bytes_into(out, hay, found + target.len(), hay.len())
+  __able_String_to_builtin(out)
+}
+
+private fn string_map_case(value: String, upper: bool) -> String {
+  bytes := __able_String_from_builtin(value)
+  total := bytes.len()
+  out: Array u8 := Array.with_capacity(total)
+  idx := 0
+  while idx < total {
+    byte := bytes.read_slot(idx)
+    if byte < 0x80_u8 {
+      if upper && byte >= 97_u8 && byte <= 122_u8 { out.push(byte - 32_u8) }
+      elsif !upper && byte >= 65_u8 && byte <= 90_u8 { out.push(byte + 32_u8) }
+      else { out.push(byte) }
+      idx = idx + 1
+    } else {
+      code := utf8_code_at(bytes, idx)
+      push_code_utf8(out, if upper { code_to_upper(code) } else { code_to_lower(code) })
+      idx = idx + utf8_width(byte)
+    }
+  }
+  __able_String_to_builtin(out)
+}
+
+## Appends the UTF-8 encoding of a scalar value.
+private fn push_code_utf8(out: Array u8, code: i32) -> void {
+  if code < 0x80 {
+    out.push(code as u8)
+  } elsif code < 0x800 {
+    out.push(((code .>> 6) .| 0xC0) as u8)
+    out.push(((code .& 0x3F) .| 0x80) as u8)
+  } elsif code < 0x10000 {
+    out.push(((code .>> 12) .| 0xE0) as u8)
+    out.push((((code .>> 6) .& 0x3F) .| 0x80) as u8)
+    out.push(((code .& 0x3F) .| 0x80) as u8)
+  } else {
+    out.push(((code .>> 18) .| 0xF0) as u8)
+    out.push((((code .>> 12) .& 0x3F) .| 0x80) as u8)
+    out.push((((code .>> 6) .& 0x3F) .| 0x80) as u8)
+    out.push(((code .& 0x3F) .| 0x80) as u8)
+  }
+}
+
+private fn string_repeat(value: String, count: i64) -> String {
+  bytes := __able_String_from_builtin(value)
+  out: Array u8 := Array.with_capacity(bytes.len() * (count as i32))
+  done := 0_i64
+  while done < count {
+    copy_bytes_into(out, bytes, 0, bytes.len())
+    done = done + 1_i64
+  }
+  __able_String_to_builtin(out)
+}
+
+private fn string_pad(value: String, width: i64, fill: char, at_start: bool) -> String {
+  bytes := __able_String_from_builtin(value)
+  chars := utf8_count_chars(bytes, bytes.len()) as i64
+  if chars >= width { return value }
+  fill_bytes: Array u8 := Array.with_capacity(4)
+  push_code_utf8(fill_bytes, __able_char_to_codepoint(fill))
+  missing := width - chars
+  out: Array u8 := Array.with_capacity(bytes.len() + fill_bytes.len() * (missing as i32))
+  if !at_start { copy_bytes_into(out, bytes, 0, bytes.len()) }
+  idx := 0_i64
+  while idx < missing {
+    copy_bytes_into(out, fill_bytes, 0, fill_bytes.len())
+    idx = idx + 1_i64
+  }
+  if at_start { copy_bytes_into(out, bytes, 0, bytes.len()) }
+  __able_String_to_builtin(out)
+}

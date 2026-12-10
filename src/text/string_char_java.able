@@ -1,0 +1,29 @@
+package string
+
+## JVM bodies for the char property lookups. java.lang.Character (JDK 25)
+## implements the same Unicode 16 data as the generated tables: Alphabetic,
+## Uppercase and Lowercase properties, category Nd and the simple case maps.
+
+extern java fn code_is_alphabetic(code: i32) -> bool {
+  return Character.isAlphabetic(code);
+}
+
+extern java fn code_is_upper(code: i32) -> bool {
+  return Character.isUpperCase(code);
+}
+
+extern java fn code_is_lower(code: i32) -> bool {
+  return Character.isLowerCase(code);
+}
+
+extern java fn code_is_decimal_digit(code: i32) -> bool {
+  return Character.isDigit(code);
+}
+
+extern java fn code_to_upper(code: i32) -> i32 {
+  return Character.toUpperCase(code);
+}
+
+extern java fn code_to_lower(code: i32) -> i32 {
+  return Character.toLowerCase(code);
+}

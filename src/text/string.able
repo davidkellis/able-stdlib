@@ -7,15 +7,22 @@ import able.core.options.{Result}
 import able.core.errors.{RangeError}
 import able.kernel.{__able_String_from_builtin, __able_String_to_builtin, __able_char_from_codepoint, __able_char_to_codepoint}
 
+## Immutable UTF-8 text (the primitive String type). Methods live in this
+## package: string.able, string_ops.able, string_split.able; char methods in
+## string_char.able. Indices count chars unless a name says `bytes`.
 struct String {
   bytes: Array u8,
   len_bytes: i32
 }
 
+## One extended grapheme cluster (a user-perceived character).
 struct Grapheme {
   bytes: Array u8
 }
 
+## Mutable UTF-8 buffer for building a String piece by piece. Appends are
+## amortized O(1) per byte (the buffer grows by doubling); `finish` is O(n)
+## (it validates the bytes and copies them into the new String).
 struct StringBuilder {
   buffer: Array u8
 }
@@ -55,6 +62,7 @@ private struct Utf8DecodeResult {
   next_offset: i32
 }
 
+## Invalid UTF-8 at byte `offset`.
 struct StringEncodingError {
   message: String,
   offset: ?i32
@@ -66,10 +74,13 @@ impl Error for StringEncodingError {
 }
 
 methods String {
+  ## The empty string. O(1).
   fn empty() -> String { "" }
 
+  ## A String from bytes the caller guarantees are valid UTF-8. O(n).
   fn from_bytes_unchecked(bytes: Array u8) -> String { __able_String_to_builtin(bytes) }
 
+  ## A String from UTF-8 bytes, or StringEncodingError. O(n).
   fn from_bytes(bytes: Array u8) -> Result String {
     utf8_validate(bytes) match {
       case err: StringEncodingError => err,
@@ -85,18 +96,21 @@ methods String {
     }
   }
 
+  ## True when the string has no bytes. O(1) on the JVM, O(n) on Go runtimes.
   fn is_empty(self: Self) -> bool { self.len_bytes() == 0 }
 
   fn to_builtin(self: Self) -> Result String {
     __able_String_to_builtin(__able_String_from_builtin(self))
   }
 
+  ## A StringBuilder holding a copy of this string's bytes. O(n).
   fn to_builder(self: Self) -> StringBuilder {
     builder := StringBuilder.with_capacity(self.len_bytes() as i32)
     builder.push_bytes(__able_String_from_builtin(self))
     builder
   }
 
+  ## All `strings` joined with no separator. O(total bytes).
   fn concat(strings: Array String) -> String {
     builder := StringBuilder.new();
     idx := 0
@@ -110,6 +124,7 @@ methods String {
     builder.finish() match { case result: String => wrap_string(result), case err: Error => { raise err } }
   }
 
+  ## `strings` joined with `separator` between them. O(total bytes).
   fn join(strings: Array String, separator: String) -> String {
     builder := StringBuilder.new();
     sep := unwrap_string(separator)
@@ -153,15 +168,18 @@ private fn to_u64(value: i32) -> u64 {
 }
 
 methods String {
+  ## Number of UTF-8 bytes. O(n) (the JVM counts UTF-16 units).
   fn len_bytes(self: Self) -> u64 {
     string_byte_length(self) as u64
   }
 
+  ## Number of chars (Unicode scalar values). O(n).
   fn len_chars(self: Self) -> u64 {
     bytes := validated_bytes(self)
     to_u64(count_chars(bytes, bytes.len()))
   }
 
+  ## Number of extended grapheme clusters (user-perceived characters). O(n).
   fn len_graphemes(self: Self) -> u64 {
     bytes := validated_bytes(self)
     to_u64(count_graphemes(bytes, bytes.len()))
@@ -171,6 +189,8 @@ methods String {
     self.bytes()
   }
 
+  ## `length` chars (default: the rest) starting at char `start`; RangeError
+  ## when the range is out of bounds. O(n).
   fn substring(self: Self, start: i32, length: ?i32) -> Result String {
     if start < 0 { return RangeError { message: "substring start must be non-negative" } }
     bytes := validated_bytes(self)
@@ -200,15 +220,20 @@ methods String {
     self.substring(start, length)
   }
 
+  ## True when `needle` occurs in the string. O(n * m) worst case.
   fn contains(self: Self, needle: String) -> bool {
     string_contains(self, needle)
   }
 
+  ## Parts between non-overlapping occurrences of `delimiter`; an empty
+  ## delimiter splits into grapheme clusters. O(n * m) worst case.
   fn split(self: Self, delimiter: String) -> Array String {
     if delimiter == "" { return string_split_fallback(self, delimiter) }
     string_split_nonempty(self, delimiter)
   }
 
+  ## Every non-overlapping occurrence of `old` replaced by `new`; an empty
+  ## `old` leaves the string unchanged. O(n * m) worst case.
   fn replace(self: Self, old: String, new: String) -> String {
     haystack := validated_bytes(self)
     needle := validated_bytes(old)
@@ -251,19 +276,23 @@ methods String {
     __able_String_to_builtin(builder.buffer)
   }
 
+  ## Byte-prefix test. O(m).
   fn starts_with(self: Self, prefix: String) -> bool {
     string_starts_with(self, prefix)
   }
 
+  ## Byte-suffix test. O(m).
   fn ends_with(self: Self, suffix: String) -> bool {
     string_ends_with(self, suffix)
   }
 
+  ## Iterator over the UTF-8 bytes.
   fn bytes(self: Self) -> (Iterator u8) {
     data := validated_bytes(self)
     RawStringBytesIter { bytes: data, offset: 0, len_bytes: data.len() }
   }
 
+  ## Iterator over the chars; O(1) per step.
   fn chars(self: Self) -> (Iterator char) {
     limit := string_utf16_length(self)
     if limit >= 0 {
@@ -273,11 +302,13 @@ methods String {
     RawStringCharsIter { bytes: data, offset: 0, len_bytes: data.len() }
   }
 
+  ## Iterator over extended grapheme clusters; amortized O(1) per char.
   fn graphemes(self: Self) -> (Iterator Grapheme) {
     data := validated_bytes(self)
     RawStringGraphemesIter { bytes: data, offset: 0, len_bytes: data.len() }
   }
 
+  ## A string of `f` applied to every char. O(n).
   fn map(self: Self, f: char -> char) -> String {
     builder := StringBuilder.new();
     for ch in self.chars() {
@@ -289,6 +320,7 @@ methods String {
     }
   }
 
+  ## The chars for which `predicate` is true. O(n).
   fn filter(self: Self, predicate: char -> bool) -> String {
     builder := StringBuilder.new();
     for ch in self.chars() {
@@ -333,39 +365,49 @@ methods Grapheme {
 }
 
 methods StringBuilder {
+  ## An empty builder. O(1).
   fn new() -> StringBuilder { StringBuilder { buffer: Array.with_capacity(0) } }
 
+  ## An empty builder with room for `capacity` bytes. O(capacity).
   fn with_capacity(capacity: i32) -> StringBuilder {
     StringBuilder { buffer: Array.with_capacity(capacity) }
   }
 
+  ## Removes the contents, keeping the capacity. O(1).
   fn clear(self: Self) -> void {
     self.buffer.clear()
   }
 
+  ## Appends the UTF-8 encoding of `value` (1 to 4 bytes). Amortized O(1).
   fn push_char(self: Self, value: char) -> void {
-    bytes := char_to_utf8(value)
-    self.buffer.push_all(bytes)
+    push_code_utf8(self.buffer, __able_char_to_codepoint(value))
   }
 
+  ## Appends one raw byte; `finish` reports invalid UTF-8. Amortized O(1).
   fn push_byte(self: Self, value: u8) -> void {
     self.buffer.push(value)
   }
 
+  ## Appends raw bytes. Amortized O(k) for k bytes.
   fn push_bytes(self: Self, bytes: Array u8) -> void {
     self.buffer.push_all(bytes)
   }
 
+  ## Appends the bytes of `value`. Amortized O(k) for k bytes.
   fn push_string(self: Self, value: String) -> void {
     self.buffer.push_all(validated_bytes(value))
   }
 
+  ## Appends the current contents of `other`. Amortized O(k) for k bytes.
   fn append_builder(self: Self, other: StringBuilder) -> void {
     self.buffer.push_all(other.buffer)
   }
 
+  ## Number of bytes appended so far. O(1).
   fn len_bytes(self: Self) -> u64 { to_u64(self.buffer.len()) }
 
+  ## The built String, or StringEncodingError when the bytes are not valid
+  ## UTF-8. O(n).
   fn finish(self: Self) -> Result String {
     to_result_string(String.from_bytes(self.buffer))
   }
