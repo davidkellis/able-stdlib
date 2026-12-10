@@ -1,396 +1,198 @@
 package persistent_sorted_set
 
-import able.kernel.{Array, KernelHasher, Eq, Hash, Hasher}
+import able.kernel.{Array, Eq, Hash, Hasher}
 import able.collections.array
-import able.core.iteration.{Iterable, Enumerable}
-import able.core.interfaces.{Ord, Clone, Less, Greater, Equal, Default, Extend}
-
-struct TreeEmpty {}
-struct TreeNode T {
-  value: T,
-  left: Tree T,
-  right: Tree T,
-  height: i32,
-  size: i32
+import able.collections.map.{MapEntry}
+import able.collections.persistent_sorted_map.{PersistentSortedMap}
+import able.core.iteration.{Iterable, Iterator, Enumerable, Popped}
+import able.core.interfaces.{Ord, Clone, Default, Extend, Display}
+import able.collections.sorted_tree.{
+  SortedKeys, sorted_cursor, sorted_cursor_at, sorted_each_key, sorted_keys_equal,
+  sorted_hash_keys, sorted_keys_text
 }
 
-union Tree T = TreeEmpty | TreeNode T
-
-struct TreeInsertResult T {
-  tree: Tree T,
-  added: bool
+## A persistent set ordered by value: a PersistentSortedMap of the values (a
+## B+tree). Updates return a new set and leave this one unchanged; the two
+## share every node off the changed path. Iterates values in ascending order.
+## Values need `Ord`; two values are the same when `cmp` says Equal. `add`,
+## `remove` and `contains` are O(log n); iterating is O(1) per value.
+struct PersistentSortedSet T where T: Ord {
+  map: PersistentSortedMap T void
 }
 
-struct TreeRemoveResult T {
-  tree: Tree T,
-  removed: bool
-}
-
-struct MinRemoveResult T {
-  tree: Tree T,
-  value: T
-}
-
-## A persistent sorted set (AVL tree). Iterates values in ascending order.
-struct PersistentSortedSet T where T: Ord + Clone {
-  root: Tree T,
-  size: i32
-}
-
-fn tree_height<T>(tree: Tree T) -> i32 {
-  tree match {
-    case TreeEmpty {} => 0,
-    case TreeNode { height } => height,
-  }
-}
-
-fn tree_size<T>(tree: Tree T) -> i32 {
-  tree match {
-    case TreeEmpty {} => 0,
-    case TreeNode { size } => size,
-  }
-}
-
-fn make_node<T>(value: T, left: Tree T, right: Tree T) -> Tree T where T: Ord + Clone {
-  lh := tree_height(left)
-  rh := tree_height(right)
-  height := (if lh > rh { lh } else { rh }) + 1
-  TreeNode {
-    value: value,
-    left: left,
-    right: right,
-    height: height,
-    size: tree_size(left) + tree_size(right) + 1
-  }
-}
-
-fn rotate_left<T>(tree: Tree T) -> Tree T where T: Ord + Clone {
-  tree match {
-    case TreeEmpty {} => tree,
-    case TreeNode { value, left, right } => {
-      right match {
-        case TreeEmpty {} => tree,
-        case TreeNode { value::rv, left::rl, right::rr } => {
-          new_left := make_node(value.clone(), left, rl)
-          make_node(rv.clone(), new_left, rr)
-        },
-      }
-    },
-  }
-}
-
-fn rotate_right<T>(tree: Tree T) -> Tree T where T: Ord + Clone {
-  tree match {
-    case TreeEmpty {} => tree,
-    case TreeNode { value, left, right } => {
-      left match {
-        case TreeEmpty {} => tree,
-        case TreeNode { value::lv, left::ll, right::lr } => {
-          new_right := make_node(value.clone(), lr, right)
-          make_node(lv.clone(), ll, new_right)
-        },
-      }
-    },
-  }
-}
-
-fn balance_tree<T>(tree: Tree T) -> Tree T where T: Ord + Clone {
-  tree match {
-    case TreeEmpty {} => tree,
-    case TreeNode { value, left, right } => {
-      factor := tree_height(left) - tree_height(right)
-      if factor > 1 {
-        left match {
-          case TreeEmpty {} => tree,
-          case TreeNode { left::ll, right::lr, value } => {
-            if tree_height(ll) >= tree_height(lr) {
-              rotate_right(tree)
-            } else {
-              rotated_left := rotate_left(left)
-              rotate_right(make_node(value.clone(), rotated_left, right))
-            }
-          },
-        }
-      } elsif factor < -1 {
-        right match {
-          case TreeEmpty {} => tree,
-          case TreeNode { left::rl, right::rr, value } => {
-            if tree_height(rr) >= tree_height(rl) {
-              rotate_left(tree)
-            } else {
-              rotated_right := rotate_right(right)
-              rotate_left(make_node(value.clone(), left, rotated_right))
-            }
-          },
-        }
-      } else {
-        make_node(value, left, right)
-      }
-    },
-  }
-}
-
-fn insert_tree<T>(tree: Tree T, value: T) -> TreeInsertResult T where T: Ord + Clone {
-  tree match {
-    case TreeEmpty {} => TreeInsertResult { tree: make_node(value, TreeEmpty {}, TreeEmpty {}), added: true },
-    case TreeNode { value::node_value, left, right } => {
-      cmp := value.cmp(node_value)
-      if cmp == Equal {
-        TreeInsertResult { tree: tree, added: false }
-      } elsif cmp == Less {
-        res := insert_tree(left, value)
-        if !res.added {
-          TreeInsertResult { tree: tree, added: false }
-        } else {
-          TreeInsertResult { tree: balance_tree(make_node(node_value.clone(), res.tree, right)), added: true }
-        }
-      } else {
-        res := insert_tree(right, value)
-        if !res.added {
-          TreeInsertResult { tree: tree, added: false }
-        } else {
-          TreeInsertResult { tree: balance_tree(make_node(node_value.clone(), left, res.tree)), added: true }
-        }
-      }
-    },
-  }
-}
-
-fn remove_min_node<T>(node: TreeNode T) -> MinRemoveResult T where T: Ord + Clone {
-  node.left match {
-    case TreeEmpty {} => MinRemoveResult { tree: node.right, value: node.value },
-    case left_child: TreeNode T => {
-      res := remove_min_node(left_child)
-      updated := balance_tree(make_node(node.value.clone(), res.tree, node.right))
-      MinRemoveResult { tree: updated, value: res.value }
-    },
-  }
-}
-
-fn remove_tree<T>(tree: Tree T, target: T) -> TreeRemoveResult T where T: Ord + Clone {
-  tree match {
-    case TreeEmpty {} => TreeRemoveResult { tree: tree, removed: false },
-    case TreeNode { value::node_value, left, right } => {
-      cmp := target.cmp(node_value)
-      if cmp == Less {
-        res := remove_tree(left, target)
-        if !res.removed {
-          TreeRemoveResult { tree: tree, removed: false }
-        } else {
-          TreeRemoveResult { tree: balance_tree(make_node(node_value.clone(), res.tree, right)), removed: true }
-        }
-      } elsif cmp == Greater {
-        res := remove_tree(right, target)
-        if !res.removed {
-          TreeRemoveResult { tree: tree, removed: false }
-        } else {
-          TreeRemoveResult { tree: balance_tree(make_node(node_value.clone(), left, res.tree)), removed: true }
-        }
-      } else {
-        left match {
-          case TreeEmpty {} => {
-            right match {
-              case TreeEmpty {} => TreeRemoveResult { tree: TreeEmpty {}, removed: true },
-              case _ => TreeRemoveResult { tree: right, removed: true },
-            }
-          },
-          case _ => {
-            right match {
-              case TreeEmpty {} => TreeRemoveResult { tree: left, removed: true },
-              case right_node: TreeNode T => {
-                successor := remove_min_node(right_node)
-                TreeRemoveResult {
-                  tree: balance_tree(make_node(successor.value.clone(), left, successor.tree)),
-                  removed: true
-                }
-              },
-            }
-          },
-        }
-      }
-    },
-  }
-}
-
-methods PersistentSortedSet T where T: Ord + Clone {
+methods PersistentSortedSet T where T: Ord {
+  ## An empty set. O(1).
   fn new() -> PersistentSortedSet T {
-    PersistentSortedSet { root: TreeEmpty {}, size: 0 }
+    map: PersistentSortedMap T void := PersistentSortedMap.new()
+    PersistentSortedSet { map: map }
   }
 
-  ## A set of the distinct `items`.
+  ## A set of the distinct `items`. O(n log n).
   fn from(items: Iterable T) -> PersistentSortedSet T {
     result: PersistentSortedSet T := PersistentSortedSet.new()
     for item in items { result = result.add(item) }
     result
   }
 
-  fn len(self: Self) -> i32 { self.size }
+  ## The number of values. O(1).
+  fn len(self: Self) -> i32 { self.map.len() }
 
-  fn is_empty(self: Self) -> bool { self.size == 0 }
+  ## O(1).
+  fn is_empty(self: Self) -> bool { self.map.is_empty() }
 
   ## O(log n).
-  fn contains(self: Self, value: T) -> bool {
-    current := self.root
-    loop {
-      current match {
-        case TreeEmpty {} => { return false },
-        case TreeNode { value::node_value, left, right } => {
-          cmp := value.cmp(node_value)
-          if cmp == Equal { return true }
-          current = if cmp == Less { left } else { right }
-        },
-      }
-    }
-  }
+  fn contains(self: Self, value: T) -> bool { self.map.contains(value) }
 
-  ## A new set that also holds `value`. O(log n).
+  ## A new set that also holds `value`, or this set when it already does.
+  ## O(log n).
   fn add(self: Self, value: T) -> PersistentSortedSet T {
-    res := insert_tree(self.root, value)
-    size_delta := if res.added { 1 } else { 0 }
-    PersistentSortedSet { root: res.tree, size: self.size + size_delta }
+    map := self.map.set_if_absent(value, void)
+    if map.len() == self.map.len() { self } else { PersistentSortedSet { map: map } }
   }
 
-  ## A new set without `value`. O(log n).
+  ## A new set without `value`, or this set when it does not hold `value`.
+  ## O(log n).
   fn remove(self: Self, value: T) -> PersistentSortedSet T {
-    res := remove_tree(self.root, value)
-    if !res.removed { return self }
-    PersistentSortedSet { root: res.tree, size: self.size - 1 }
+    map := self.map.remove(value)
+    if map.len() == self.map.len() { self } else { PersistentSortedSet { map: map } }
   }
 
   ## The smallest value. O(log n).
-  fn first(self: Self) -> ?T {
-    current := self.root
-    result: ?T := nil
-    loop {
-      current match {
-        case TreeEmpty {} => { break },
-        case TreeNode { value, left } => {
-          result = value
-          current = left
-        },
-      }
-    }
-    result
-  }
+  fn first(self: Self) -> ?T { self.map.first()?.key }
 
   ## The largest value. O(log n).
-  fn last(self: Self) -> ?T {
-    current := self.root
-    result: ?T := nil
-    loop {
-      current match {
-        case TreeEmpty {} => { break },
-        case TreeNode { value, left, right } => {
-          result = value
-          current = right
-        },
-      }
+  fn last(self: Self) -> ?T { self.map.last()?.key }
+
+  ## The smallest value and the set without it. O(log n).
+  fn pop_first(self: Self) -> ?Popped T (PersistentSortedSet T) {
+    self.map.first() match {
+      case nil => nil,
+      case entry: MapEntry T void => Popped { value: entry.key, rest: self.remove(entry.key) }
     }
-    result
   }
 
-  ## The values from `start` to `end` inclusive, in order.
+  ## The largest value and the set without it. O(log n).
+  fn pop_last(self: Self) -> ?Popped T (PersistentSortedSet T) {
+    self.map.last() match {
+      case nil => nil,
+      case entry: MapEntry T void => Popped { value: entry.key, rest: self.remove(entry.key) }
+    }
+  }
+
+  ## The largest value at most `value`. O(log n).
+  fn floor(self: Self, value: T) -> ?T { self.map.floor(value)?.key }
+
+  ## The smallest value at least `value`. O(log n).
+  fn ceiling(self: Self, value: T) -> ?T { self.map.ceiling(value)?.key }
+
+  ## The largest value less than `value`. O(log n).
+  fn lower(self: Self, value: T) -> ?T { self.map.lower(value)?.key }
+
+  ## The smallest value greater than `value`. O(log n).
+  fn higher(self: Self, value: T) -> ?T { self.map.higher(value)?.key }
+
+  ## The values from `start` to `end`, both included, in order, as an array.
+  ## O(log n + k) for k values.
   fn range(self: Self, start: T, end: T) -> Array T {
     result: Array T := Array.new()
-    traverse(self.root, fn(value: T) -> void {
-      if value.cmp(start) != Less && value.cmp(end) != Greater {
-        result.push(value)
-      }
-    })
+    for value in self.between_inclusive(start, end) { result.push(value) }
     result
   }
 
-  ## Values in either set.
+  ## The values from `from` up to but not including `until`, in order,
+  ## lazily. O(log n) to start, then O(1) per value.
+  fn between(self: Self, from: T, until: T) -> (Iterator T) {
+    SortedKeys { cursor: sorted_cursor_at(self.map.root, from, false).stop_at(until, false) }
+  }
+
+  ## The values from `from` to `to`, both included, in order, lazily.
+  ## O(log n) to start, then O(1) per value.
+  fn between_inclusive(self: Self, from: T, to: T) -> (Iterator T) {
+    SortedKeys { cursor: sorted_cursor_at(self.map.root, from, false).stop_at(to, true) }
+  }
+
+  ## The values at least `from`, in order, lazily. O(log n) to start, then
+  ## O(1) per value.
+  fn starting_at(self: Self, from: T) -> (Iterator T) {
+    SortedKeys { cursor: sorted_cursor_at(self.map.root, from, false) }
+  }
+
+  ## Values in either set. O(m log(n + m)) for m values in `other`.
   fn union(self: Self, other: PersistentSortedSet T) -> PersistentSortedSet T {
     result := self
     for value in other { result = result.add(value) }
     result
   }
 
-  ## Values in both sets.
+  ## Values in both sets. O(n log m).
   fn intersection(self: Self, other: PersistentSortedSet T) -> PersistentSortedSet T {
     result: PersistentSortedSet T := PersistentSortedSet.new()
     for value in self { if other.contains(value) { result = result.add(value) } }
     result
   }
 
-  ## Values in this set but not in `other`.
+  ## Values in this set but not in `other`. O(m log n).
   fn difference(self: Self, other: PersistentSortedSet T) -> PersistentSortedSet T {
     result := self
     for value in other { result = result.remove(value) }
     result
   }
 
-  ## Values in exactly one of the sets.
+  ## Values in exactly one of the sets. O((n + m) log(n + m)).
   fn symmetric_difference(self: Self, other: PersistentSortedSet T) -> PersistentSortedSet T {
     result := self.difference(other)
     for value in other { if !self.contains(value) { result = result.add(value) } }
     result
   }
 
-  ## True when every value is also in `other`.
+  ## True when every value is also in `other`. O(n log m).
   fn is_subset(self: Self, other: PersistentSortedSet T) -> bool {
     self.all { value => other.contains(value) }
   }
 
-  ## True when every value of `other` is also in this set.
+  ## True when every value of `other` is also in this set. O(m log n).
   fn is_superset(self: Self, other: PersistentSortedSet T) -> bool { other.is_subset(self) }
 }
 
-fn traverse<T>(tree: Tree T, visit: T -> void) -> void {
-  tree match {
-    case TreeEmpty {} => {},
-    case TreeNode { value, left, right } => {
-      traverse(left, visit)
-      visit(value)
-      traverse(right, visit)
-    },
-  }
-}
-
-impl Default for PersistentSortedSet T where T: Ord + Clone {
+impl Default for PersistentSortedSet T where T: Ord {
   fn default() -> PersistentSortedSet T { PersistentSortedSet.new() }
 }
 
-impl Extend T for PersistentSortedSet T where T: Ord + Clone {
-  fn extend(self: Self, value: T) -> Self {
-    self.add(value)
-  }
+impl Extend T for PersistentSortedSet T where T: Ord {
+  ## A new set with the value added. O(log n).
+  fn extend(self: Self, value: T) -> Self { self.add(value) }
 }
 
-impl Iterable T for PersistentSortedSet T where T: Ord + Clone {
-  fn each(self: Self, visit: T -> void) -> void {
-    traverse(self.root, visit)
-  }
+## The set itself: it never changes. O(1).
+impl Clone for PersistentSortedSet T where T: Ord {
+  fn clone(self: Self) -> PersistentSortedSet T { self }
 }
 
-impl Enumerable A for PersistentSortedSet where A: Ord + Clone {}
+impl Iterable T for PersistentSortedSet T where T: Ord {
+  ## O(n).
+  fn each(self: Self, visit: T -> void) -> void { sorted_each_key(self.map.root, visit) }
+
+  ## O(1) per value.
+  fn iterator(self: Self) -> (Iterator T) { SortedKeys { cursor: sorted_cursor(self.map.root) } }
+}
+
+impl Enumerable A for PersistentSortedSet where A: Ord {}
 
 ## Sets are equal when they hold the same values. Membership is decided by
-## the ordering, as contains does, so the values need not be Eq. The bounds
-## match the methods' so no further evidence specializes the set's code.
-impl Eq for PersistentSortedSet T where T: Ord + Clone {
+## the ordering, as contains does, so the values need not be Eq. O(n).
+impl Eq for PersistentSortedSet T where T: Ord {
   fn eq(self: Self, other: Self) -> bool {
-    if self.size != other.size { return false }
-    equal := true
-    traverse(self.root, fn(value: T) -> void {
-      if equal && !other.contains(value) { equal = false }
-    })
-    equal
+    self.len() == other.len() && sorted_keys_equal(self.map.root, other.map.root)
   }
 }
 
 ## Value hashes are combined with XOR so the result does not depend on
-## iteration order.
-impl Hash for PersistentSortedSet T where T: Ord + Clone + Hash {
-  fn hash(self: Self, hasher: Hasher) -> void {
-    combined: u64 := 0_u64
-    traverse(self.root, fn(value: T) -> void {
-      element := KernelHasher.new()
-      value.hash(element)
-      combined = combined .^ element.finish()
-    })
-    hasher.write_i32(self.size)
-    hasher.write_u64(combined)
-  }
+## iteration order. O(n).
+impl Hash for PersistentSortedSet T where T: Ord + Hash {
+  fn hash(self: Self, hasher: Hasher) -> void { sorted_hash_keys(self.map.root, self.map.len(), hasher) }
+}
+
+## `{v, ...}` in ascending order. O(n).
+impl Display for PersistentSortedSet T where T: Ord + Display {
+  fn to_string(self: Self) -> String { sorted_keys_text(self.map.root) }
 }

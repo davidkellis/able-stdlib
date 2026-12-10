@@ -6,6 +6,13 @@ import able.kernel.{Array}
 import able.collections.array
 import able.collections.hash_map.{HashMap}
 import able.collections.list.{List}
+import able.core.iteration.{Iterator, Popped}
+
+fn collect(values: Iterator i32) -> Array i32 {
+  result: Array i32 := Array.new()
+  for value in values { result.push(value) }
+  result
+}
 
 describe("PersistentSortedSet") { suite =>
   suite.it("keeps values ordered and unique") { _ctx =>
@@ -60,5 +67,72 @@ describe("PersistentSortedSet") { suite =>
     counts.set(a, 7)
     expect(counts.get(PersistentSortedSet.from([2, 3, 1]))).to(eq(7))
     expect(counts.contains(PersistentSortedSet.from([1, 2]))).to(be_false())
+  }
+
+  suite.it("finds every value after many adds and removes, in every version") { _ctx =>
+    set: PersistentSortedSet i32 := PersistentSortedSet.new()
+    index := 0
+    while index < 3000 {
+      set = set.add((index * 7919) % 3000)
+      index = index + 1
+    }
+    full := set
+    index = 0
+    while index < 3000 {
+      if index % 3 != 0 { set = set.remove(index) }
+      index = index + 1
+    }
+    expect(full.len()).to(eq(3000))
+    expect(set.len()).to(eq(1000))
+    index = 0
+    while index < 3000 {
+      expect(full.contains(index)).to(be_truthy())
+      expect(set.contains(index)).to(eq(index % 3 == 0))
+      index = index + 1
+    }
+    expect(collect(set.iterator()).len()).to(eq(1000))
+    expect(set.add(3) == set).to(be_truthy())
+    expect(set.remove(4) == set).to(be_truthy())
+  }
+
+  suite.it("navigates, pops and iterates ranges") { _ctx =>
+    set: PersistentSortedSet i32 := PersistentSortedSet.new()
+    expect(set.pop_first() == nil).to(be_truthy())
+    expect(set.floor(1)).to(eq(nil))
+    index := 0
+    while index < 500 {
+      set = set.add(index * 4)
+      index = index + 1
+    }
+    expect(set.floor(9)).to(eq(8))
+    expect(set.lower(8)).to(eq(4))
+    expect(set.ceiling(9)).to(eq(12))
+    expect(set.higher(12)).to(eq(16))
+    expect(set.higher(1996)).to(eq(nil))
+    expect(collect(set.between(10, 26)) == [12, 16, 20, 24]).to(be_truthy())
+    expect(collect(set.between_inclusive(12, 24)) == [12, 16, 20, 24]).to(be_truthy())
+    expect(collect(set.starting_at(1990)) == [1992, 1996]).to(be_truthy())
+    expect(set.range(10, 20).len()).to(eq(3))
+    popped := set.pop_first()!!
+    expect(popped.value).to(eq(0))
+    expect(popped.rest.first()).to(eq(4))
+    expect(set.first()).to(eq(0))
+    last := set.pop_last()!!
+    expect(last.value).to(eq(1996))
+    expect(last.rest.len()).to(eq(499))
+  }
+
+  suite.it("maps, filters, clones and prints") { _ctx =>
+    set: PersistentSortedSet i32 := PersistentSortedSet.from([3, 1, 2])
+    doubled := set.map { value => value * 10 }
+    expect(collect(doubled.iterator()) == [10, 20, 30]).to(be_truthy())
+    expect(set.filter { value => value > 1 }.len()).to(eq(2))
+    expect(set.clone() == set).to(be_truthy())
+    expect(set.to_string()).to(eq("{1, 2, 3}"))
+    other: PersistentSortedSet i32 := PersistentSortedSet.from([2, 3, 4])
+    expect(collect(set.union(other).iterator()) == [1, 2, 3, 4]).to(be_truthy())
+    expect(collect(set.intersection(other).iterator()) == [2, 3]).to(be_truthy())
+    expect(collect(set.difference(other).iterator()) == [1]).to(be_truthy())
+    expect(collect(set.symmetric_difference(other).iterator()) == [1, 4]).to(be_truthy())
   }
 }

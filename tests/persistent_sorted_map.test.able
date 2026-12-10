@@ -1,0 +1,200 @@
+package persistent_sorted_map_specs
+
+import able.spec.*
+import able.kernel.{Array}
+import able.collections.array
+import able.collections.map.{MapEntry}
+import able.collections.hash_map.{HashMap}
+import able.collections.persistent_sorted_map.{PersistentSortedMap}
+import able.core.iteration.{Iterator, Popped}
+import able.collections.sorted_tree.{SortedNode, SortedLeaf, SortedBranch, sorted_node_min, sorted_node_max}
+
+## Checks the B+tree invariants below `node`: ascending keys inside
+## [low, high), node sizes, one more child than keys, leaves at one depth.
+## Returns the depth of the leaves.
+fn check_node<V>(node: SortedNode i32 V, low: ?i32, high: ?i32, is_root: bool) -> i32 {
+  keys := node match {
+    case leaf: SortedLeaf i32 V => leaf.keys,
+    case branch: SortedBranch i32 V => branch.keys
+  }
+  count := keys.len()
+  if !is_root && (count < sorted_node_min() || count > sorted_node_max()) { raise `node size ${count}` }
+  index := 0
+  while index < count {
+    key := keys.read_slot(index)
+    if index > 0 && keys.read_slot(index - 1) >= key { raise "keys out of order" }
+    low match { case nil => {}, case bound: i32 => { if key < bound { raise "key below its subtree bound" } } }
+    high match { case nil => {}, case bound: i32 => { if key >= bound { raise "key above its subtree bound" } } }
+    index = index + 1
+  }
+  node match {
+    case leaf: SortedLeaf i32 V => {
+      if leaf.values.len() != count { raise "values out of step with keys" }
+      1
+    },
+    case branch: SortedBranch i32 V => {
+      if count == 0 { raise "branch without keys" }
+      if branch.children.len() != count + 1 { raise "children out of step with keys" }
+      depth := 0
+      child := 0
+      while child <= count {
+        child_low: ?i32 := if child == 0 { low } else { keys.read_slot(child - 1) }
+        child_high: ?i32 := if child == count { high } else { keys.read_slot(child) }
+        child_depth := check_node(branch.children.read_slot(child), child_low, child_high, false)
+        if child > 0 && child_depth != depth { raise "leaves at different depths" }
+        depth = child_depth
+        child = child + 1
+      }
+      depth + 1
+    }
+  }
+}
+
+## Checks the invariants and returns the tree's depth.
+fn check_tree(map: PersistentSortedMap i32 i32) -> i32 { check_node(map.root, nil, nil, true) }
+
+## A pseudo-random sequence of keys in [0, bound).
+fn shuffled_keys(count: i32, bound: i32, seed: i64) -> Array i32 {
+  state := seed
+  result: Array i32 := Array.with_capacity(count)
+  index := 0
+  while index < count {
+    state = (state * 1103515245_i64 + 12345_i64) % 2147483648_i64
+    result.push(((state .>> 8) % (bound as i64)) as i32)
+    index = index + 1
+  }
+  result
+}
+
+fn entry_keys(entries: Iterator (MapEntry i32 i32)) -> Array i32 {
+  result: Array i32 := Array.new()
+  for entry in entries { result.push(entry.key) }
+  result
+}
+
+fn all_keys(map: PersistentSortedMap i32 i32) -> Array i32 { entry_keys(map.iterator()) }
+
+fn key_of(entry: ?MapEntry i32 i32) -> ?i32 { entry?.key }
+
+fn evens(count: i32) -> PersistentSortedMap i32 i32 {
+  map: PersistentSortedMap i32 i32 := PersistentSortedMap.new()
+  index := 0
+  while index < count {
+    map = map.set(index * 2, index)
+    index = index + 1
+  }
+  map
+}
+
+describe("PersistentSortedMap") { suite =>
+  suite.it("sets, gets and removes without changing earlier versions") { _ctx =>
+    empty: PersistentSortedMap String i32 := PersistentSortedMap.new()
+    one := empty.set("b", 2)
+    two := one.set("a", 1)
+    updated := two.set("a", 10)
+    expect(empty.len()).to(eq(0))
+    expect(one.len()).to(eq(1))
+    expect(two.get("a")).to(eq(1))
+    expect(updated.get("a")).to(eq(10))
+    expect(updated.len()).to(eq(2))
+    removed := updated.remove("b")
+    expect(removed.contains("b")).to(be_false())
+    expect(updated.contains("b")).to(be_truthy())
+    expect(removed.remove("zzz").len()).to(eq(1))
+    expect(two.set_if_absent("a", 99).get("a")).to(eq(1))
+    expect(two.set_if_absent("c", 3).get("c")).to(eq(3))
+  }
+
+  suite.it("keeps every version intact through splits and merges") { _ctx =>
+    versions: Array (PersistentSortedMap i32 i32) := Array.new()
+    map: PersistentSortedMap i32 i32 := PersistentSortedMap.new()
+    for key in shuffled_keys(2500, 2000, 3_i64) {
+      map = map.set(key, key + 1)
+      versions.push(map)
+    }
+    full := map
+    expect(check_tree(full)).to(eq(3))
+    for key in shuffled_keys(3000, 2000, 5_i64) {
+      map = map.remove(key)
+      versions.push(map)
+    }
+    expect(check_tree(map) > 0).to(be_truthy())
+    index := 0
+    while index < versions.len() {
+      version := versions.read_slot(index)
+      if index % 97 == 0 {
+        expect(check_tree(version) > 0).to(be_truthy())
+        expect(all_keys(version).len()).to(eq(version.len()))
+      }
+      index = index + 1
+    }
+    expect(full.len() > map.len()).to(be_truthy())
+    for entry in full { expect(entry.value).to(eq(entry.key + 1)) }
+    for entry in map { expect(full.get(entry.key)).to(eq(entry.key + 1)) }
+    keys := all_keys(full)
+    position := 1
+    while position < keys.len() {
+      expect(keys.read_slot(position - 1) < keys.read_slot(position)).to(be_truthy())
+      position = position + 1
+    }
+    drained := full
+    for key in keys { drained = drained.remove(key) }
+    expect(drained.len()).to(eq(0))
+    expect(check_tree(drained)).to(eq(1))
+    expect(all_keys(full) == keys).to(be_truthy())
+  }
+
+  suite.it("navigates and iterates ranges") { _ctx =>
+    map := evens(1000)
+    expect(key_of(map.first())).to(eq(0))
+    expect(key_of(map.last())).to(eq(1998))
+    expect(key_of(map.floor(777))).to(eq(776))
+    expect(key_of(map.lower(776))).to(eq(774))
+    expect(key_of(map.ceiling(777))).to(eq(778))
+    expect(key_of(map.higher(778))).to(eq(780))
+    expect(key_of(map.higher(1998))).to(eq(nil))
+    expect(key_of(map.floor(-1))).to(eq(nil))
+    expect(entry_keys(map.between(100, 108)) == [100, 102, 104, 106]).to(be_truthy())
+    expect(entry_keys(map.between_inclusive(100, 108)) == [100, 102, 104, 106, 108]).to(be_truthy())
+    expect(entry_keys(map.starting_at(1993)) == [1994, 1996, 1998]).to(be_truthy())
+    keys: Array i32 := Array.new()
+    for key in map.keys() { keys.push(key) }
+    expect(keys.len()).to(eq(1000))
+    total := 0
+    for value in map.values() { total = total + value }
+    expect(total).to(eq(499500))
+  }
+
+  suite.it("pops from both ends into new maps") { _ctx =>
+    map := evens(50)
+    popped := map.pop_first()!!
+    expect(popped.value.key).to(eq(0))
+    expect(popped.rest.len()).to(eq(49))
+    expect(map.len()).to(eq(50))
+    last := map.pop_last()!!
+    expect(last.value.key).to(eq(98))
+    expect(key_of(last.rest.last())).to(eq(96))
+    empty: PersistentSortedMap i32 i32 := PersistentSortedMap.new()
+    expect(empty.pop_first() == nil).to(be_truthy())
+  }
+
+  suite.it("is equal, hashable, printable and buildable") { _ctx =>
+    a: PersistentSortedMap i32 String := PersistentSortedMap.new()
+    a = a.set(2, "b").set(1, "a")
+    b: PersistentSortedMap i32 String := PersistentSortedMap.new()
+    b = b.set(1, "a").set(2, "b")
+    expect(a == b).to(be_truthy())
+    expect(a == b.set(2, "c")).to(be_false())
+    expect(a == b.remove(2)).to(be_false())
+    counts: HashMap (PersistentSortedMap i32 String) i32 := HashMap.new()
+    counts.set(a, 4)
+    expect(counts.get(b)).to(eq(4))
+    expect(a.to_string()).to(eq("{1: a, 2: b}"))
+    expect(a.clone() == a).to(be_truthy())
+    entries := [MapEntry { key: 2, value: "x" }, MapEntry { key: 1, value: "y" }, MapEntry { key: 2, value: "z" }]
+    built: PersistentSortedMap i32 String := PersistentSortedMap.from(entries)
+    expect(built.get(2)).to(eq("z"))
+    collected: PersistentSortedMap i32 String := entries.lazy().collect()
+    expect(collected == built).to(be_truthy())
+  }
+}

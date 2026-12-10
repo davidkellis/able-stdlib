@@ -1,0 +1,261 @@
+package persistent_sorted_map
+
+import able.kernel.{Array, PartialEq, Eq, Hash, Hasher}
+import able.collections.array
+import able.collections.map.{MapEntry}
+import able.core.iteration.{Iterable, Iterator, Popped}
+import able.core.interfaces.{Ord, Clone, Default, Extend, Display, Equal}
+import able.collections.sorted_tree.{
+  SortedNode, SortedLeaf, SortedBranch, SortedSplit,
+  SortedEntries, SortedKeys, SortedValues,
+  sorted_empty, sorted_node_len, sorted_node_max, sorted_node_min,
+  sorted_lower_bound, sorted_upper_bound, sorted_get, sorted_contains,
+  sorted_first, sorted_last, sorted_floor, sorted_ceiling,
+  sorted_each_entry, sorted_cursor, sorted_cursor_at,
+  sorted_entries_equal, sorted_hash_entries, sorted_entries_text,
+  sorted_array_inserted, sorted_array_removed, sorted_array_replaced,
+  sorted_split_leaf, sorted_split_branch, sorted_grown_root, sorted_shrunk_root,
+  sorted_rebalanced
+}
+
+## A persistent map ordered by key: a B+tree of nodes with up to 32 keys
+## each. Updates return a new map and leave this one unchanged; the two share
+## every node off the changed path, so an update copies O(log n) nodes.
+## Iteration visits entries in ascending key order. Keys need `Ord`; two keys
+## are the same key when `cmp` says Equal. `get`, `set` and `remove` are
+## O(log n); iterating is O(1) per entry.
+struct PersistentSortedMap K V where K: Ord {
+  root: SortedNode K V,
+  size: i32
+}
+
+## What inserting below a node gives: its replacement, or two halves when it
+## overflowed, and whether the key was new.
+private struct SortedInsert K V {
+  node: SortedNode K V,
+  split: ?SortedSplit K V,
+  added: bool
+}
+
+methods PersistentSortedMap K V where K: Ord {
+  ## An empty map. O(1).
+  fn new() -> PersistentSortedMap K V { PersistentSortedMap { root: sorted_empty(), size: 0 } }
+
+  ## A map holding `entries`; later entries replace earlier ones with the
+  ## same key. O(n log n).
+  fn from(entries: Iterable (MapEntry K V)) -> PersistentSortedMap K V {
+    result: PersistentSortedMap K V := PersistentSortedMap.new()
+    for entry in entries { result = result.set(entry.key, entry.value) }
+    result
+  }
+
+  ## The number of entries. O(1).
+  fn len(self: Self) -> i32 { self.size }
+
+  ## O(1).
+  fn is_empty(self: Self) -> bool { self.size == 0 }
+
+  ## The value stored under `key`. O(log n).
+  fn get(self: Self, key: K) -> ?V { sorted_get(self.root, key) }
+
+  ## True when the map holds `key`. O(log n).
+  fn contains(self: Self, key: K) -> bool { sorted_contains(self.root, key) }
+
+  ## A new map with `value` stored under `key`; the key already stored is
+  ## kept. O(log n) time and new space.
+  fn set(self: Self, key: K, value: V) -> PersistentSortedMap K V { persistent_sorted_set_entry(self, key, value, true) }
+
+  ## A new map with `value` stored under `key` unless the map already holds
+  ## `key`; then this map. O(log n).
+  fn set_if_absent(self: Self, key: K, value: V) -> PersistentSortedMap K V { persistent_sorted_set_entry(self, key, value, false) }
+
+  ## A new map without `key`, or this map when it does not hold `key`.
+  ## O(log n) time and new space.
+  fn remove(self: Self, key: K) -> PersistentSortedMap K V {
+    persistent_sorted_remove(self.root, key) match {
+      case nil => self,
+      case root: SortedNode K V => PersistentSortedMap { root: sorted_shrunk_root(root), size: self.size - 1 }
+    }
+  }
+
+  ## The entry with the smallest key. O(log n).
+  fn first(self: Self) -> ?MapEntry K V { sorted_first(self.root) }
+
+  ## The entry with the largest key. O(log n).
+  fn last(self: Self) -> ?MapEntry K V { sorted_last(self.root) }
+
+  ## The entry with the smallest key and the map without it. O(log n).
+  fn pop_first(self: Self) -> ?Popped (MapEntry K V) (PersistentSortedMap K V) {
+    sorted_first(self.root) match {
+      case nil => nil,
+      case entry: MapEntry K V => Popped { value: entry, rest: self.remove(entry.key) }
+    }
+  }
+
+  ## The entry with the largest key and the map without it. O(log n).
+  fn pop_last(self: Self) -> ?Popped (MapEntry K V) (PersistentSortedMap K V) {
+    sorted_last(self.root) match {
+      case nil => nil,
+      case entry: MapEntry K V => Popped { value: entry, rest: self.remove(entry.key) }
+    }
+  }
+
+  ## The entry with the largest key at most `key`. O(log n).
+  fn floor(self: Self, key: K) -> ?MapEntry K V { sorted_floor(self.root, key, false) }
+
+  ## The entry with the smallest key at least `key`. O(log n).
+  fn ceiling(self: Self, key: K) -> ?MapEntry K V { sorted_ceiling(self.root, key, false) }
+
+  ## The entry with the largest key less than `key`. O(log n).
+  fn lower(self: Self, key: K) -> ?MapEntry K V { sorted_floor(self.root, key, true) }
+
+  ## The entry with the smallest key greater than `key`. O(log n).
+  fn higher(self: Self, key: K) -> ?MapEntry K V { sorted_ceiling(self.root, key, true) }
+
+  ## The entries with keys from `from` up to but not including `until`, in
+  ## order, lazily. O(log n) to start, then O(1) per entry.
+  fn between(self: Self, from: K, until: K) -> (Iterator (MapEntry K V)) {
+    SortedEntries { cursor: sorted_cursor_at(self.root, from, false).stop_at(until, false) }
+  }
+
+  ## The entries with keys from `from` to `to`, both included, in order,
+  ## lazily. O(log n) to start, then O(1) per entry.
+  fn between_inclusive(self: Self, from: K, to: K) -> (Iterator (MapEntry K V)) {
+    SortedEntries { cursor: sorted_cursor_at(self.root, from, false).stop_at(to, true) }
+  }
+
+  ## The entries with keys at least `from`, in order, lazily. O(log n) to
+  ## start, then O(1) per entry.
+  fn starting_at(self: Self, from: K) -> (Iterator (MapEntry K V)) {
+    SortedEntries { cursor: sorted_cursor_at(self.root, from, false) }
+  }
+
+  ## The keys in ascending order, lazily. O(1) per key.
+  fn keys(self: Self) -> (Iterator K) { SortedKeys { cursor: sorted_cursor(self.root) } }
+
+  ## The values in ascending key order, lazily. O(1) per value.
+  fn values(self: Self) -> (Iterator V) { SortedValues { cursor: sorted_cursor(self.root) } }
+}
+
+impl Iterable (MapEntry K V) for PersistentSortedMap K V where K: Ord {
+  ## O(n).
+  fn each(self: Self, visit: MapEntry K V -> void) -> void { sorted_each_entry(self.root, visit) }
+
+  ## O(1) per entry.
+  fn iterator(self: Self) -> (Iterator (MapEntry K V)) { SortedEntries { cursor: sorted_cursor(self.root) } }
+}
+
+impl Default for PersistentSortedMap K V where K: Ord {
+  fn default() -> PersistentSortedMap K V { PersistentSortedMap.new() }
+}
+
+impl Extend (MapEntry K V) for PersistentSortedMap K V where K: Ord {
+  ## A new map with the entry added. O(log n).
+  fn extend(self: Self, entry: MapEntry K V) -> Self { self.set(entry.key, entry.value) }
+}
+
+## The map itself: it never changes. O(1).
+impl Clone for PersistentSortedMap K V where K: Ord {
+  fn clone(self: Self) -> PersistentSortedMap K V { self }
+}
+
+## Maps are equal when they hold the same keys, by the ordering, with equal
+## values. O(n).
+impl PartialEq (PersistentSortedMap K V) for PersistentSortedMap K V where K: Ord, V: PartialEq V {
+  fn eq(self: Self, other: PersistentSortedMap K V) -> bool {
+    self.size == other.size && sorted_entries_equal(self.root, other.root)
+  }
+}
+
+impl Eq for PersistentSortedMap K V where K: Ord, V: Eq {
+  fn eq(self: Self, other: Self) -> bool {
+    self.size == other.size && sorted_entries_equal(self.root, other.root)
+  }
+}
+
+## Entry hashes are combined with XOR, as the hash-based maps do. O(n).
+impl Hash for PersistentSortedMap K V where K: Ord + Hash, V: Hash {
+  fn hash(self: Self, hasher: Hasher) -> void { sorted_hash_entries(self.root, self.size, hasher) }
+}
+
+## `{k: v, ...}` in key order. O(n).
+impl Display for PersistentSortedMap K V where K: Ord + Display, V: Display {
+  fn to_string(self: Self) -> String { sorted_entries_text(self.root) }
+}
+
+private fn persistent_sorted_set_entry<K, V>(map: PersistentSortedMap K V, key: K, value: V, replace: bool) -> PersistentSortedMap K V where K: Ord {
+  result := persistent_sorted_insert(map.root, key, value, replace)
+  root := result.split match {
+    case nil => result.node,
+    case split: SortedSplit K V => sorted_grown_root(split)
+  }
+  if !result.added && !replace { return map }
+  PersistentSortedMap { root: root, size: if result.added { map.size + 1 } else { map.size } }
+}
+
+## Copies the path to `key`'s leaf with the entry stored there. Leaves the
+## node unchanged when the key is present and `replace` is false.
+private fn persistent_sorted_insert<K, V>(node: SortedNode K V, key: K, value: V, replace: bool) -> SortedInsert K V where K: Ord {
+  node match {
+    case leaf: SortedLeaf K V => {
+      index := sorted_lower_bound(leaf.keys, key)
+      if index < leaf.keys.len() && leaf.keys.read_slot(index).cmp(key) == Equal {
+        if !replace { return SortedInsert { node: node, split: nil, added: false } }
+        updated: SortedNode K V := SortedLeaf { keys: leaf.keys, values: sorted_array_replaced(leaf.values, index, value) }
+        return SortedInsert { node: updated, split: nil, added: false }
+      }
+      keys := sorted_array_inserted(leaf.keys, index, key)
+      values := sorted_array_inserted(leaf.values, index, value)
+      if keys.len() > sorted_node_max() {
+        return SortedInsert { node: node, split: sorted_split_leaf(keys, values), added: true }
+      }
+      grown: SortedNode K V := SortedLeaf { keys: keys, values: values }
+      SortedInsert { node: grown, split: nil, added: true }
+    },
+    case branch: SortedBranch K V => {
+      child := sorted_upper_bound(branch.keys, key)
+      result := persistent_sorted_insert(branch.children.read_slot(child), key, value, replace)
+      if !result.added && !replace { return SortedInsert { node: node, split: nil, added: false } }
+      result.split match {
+        case nil => {
+          updated: SortedNode K V := SortedBranch { keys: branch.keys, children: sorted_array_replaced(branch.children, child, result.node) }
+          SortedInsert { node: updated, split: nil, added: result.added }
+        },
+        case split: SortedSplit K V => {
+          keys := sorted_array_inserted(branch.keys, child, split.key)
+          children := sorted_array_inserted(sorted_array_replaced(branch.children, child, split.left), child + 1, split.right)
+          if keys.len() > sorted_node_max() {
+            return SortedInsert { node: node, split: sorted_split_branch(keys, children), added: true }
+          }
+          grown: SortedNode K V := SortedBranch { keys: keys, children: children }
+          SortedInsert { node: grown, split: nil, added: true }
+        }
+      }
+    }
+  }
+}
+
+## Copies the path to `key`'s leaf without the entry, rebalancing copied
+## children that fall below the minimum size; nil when `key` is absent.
+private fn persistent_sorted_remove<K, V>(node: SortedNode K V, key: K) -> ?SortedNode K V where K: Ord {
+  node match {
+    case leaf: SortedLeaf K V => {
+      index := sorted_lower_bound(leaf.keys, key)
+      if index >= leaf.keys.len() || leaf.keys.read_slot(index).cmp(key) != Equal { return nil }
+      SortedLeaf { keys: sorted_array_removed(leaf.keys, index), values: sorted_array_removed(leaf.values, index) }
+    },
+    case branch: SortedBranch K V => {
+      child_index := sorted_upper_bound(branch.keys, key)
+      persistent_sorted_remove(branch.children.read_slot(child_index), key) match {
+        case nil => nil,
+        case child: SortedNode K V => {
+          if sorted_node_len(child) < sorted_node_min() {
+            sorted_rebalanced(branch, child_index, child)
+          } else {
+            SortedBranch { keys: branch.keys, children: sorted_array_replaced(branch.children, child_index, child) }
+          }
+        }
+      }
+    }
+  }
+}
