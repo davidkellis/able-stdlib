@@ -23,11 +23,12 @@ Or, if you don't have a manifest, run `able setup` to install the stdlib globall
 
 - **core** — errors, interfaces (Display, Clone, Eq, Hash, Iterator, etc.), options (Option, Result), iteration, numeric
 - **collections** — Array, HashMap, HashSet, LinkedList, Vector, Deque, Queue, Heap, TreeMap, TreeSet, BitSet, LazySeq
-- **text** — string iteration/manipulation, regex (literal-only), ASCII classification
+- **text** — string iteration/manipulation, RE2-style regex (linear-time NFA; ASCII `\d \w \s \b` escapes; no backreferences), ASCII classification
 - **numbers** — BigInt, BigUInt, Rational, extended integer types
 - **concurrency** — Future, Channel, Mutex wrappers
 - **io** — streams, filesystem, path helpers
 - **math** — math utilities
+- **random** — `Random`: seedable xoshiro256** generator (`seeded`, entropy-seeded `default`/`from_entropy`), full-width integers, `next_f64` in [0, 1), unbiased `int_in`/`below`, `float_in`, `shuffle`, `choose`
 
 ## Usage
 
