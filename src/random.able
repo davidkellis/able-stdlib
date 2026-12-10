@@ -1,45 +1,177 @@
 package random
 
 import able.collections.array.{Array}
+import able.core.interfaces.{Default}
+import able.core.errors.{RangeError}
 
-struct Random {
-  state: i64
+prelude go {
+import (
+  crand "crypto/rand"
+  "encoding/binary"
+  "time"
+)
 }
 
-fn park_miller_modulus() -> i64 { 2147483647_i64 }
-fn park_miller_multiplier() -> i64 { 48271_i64 }
+prelude java {
+final class AbleRandomEntropy {
+  private static final java.security.SecureRandom SOURCE = new java.security.SecureRandom();
+
+  static long seed() {
+    return SOURCE.nextLong() ^ System.nanoTime();
+  }
+}
+}
+
+## Pseudo-random number generator: xoshiro256** (Blackman and Vigna, 2018)
+## over 256 bits of state, period 2^256 - 1, seeded by expanding a 64-bit
+## seed with splitmix64. Every draw is O(1): a few xors, shifts and two
+## wrapping multiplications. Equal seeds give equal sequences on every
+## backend.
+##
+## Mutable: each draw advances the generator. Not safe to share between
+## concurrent tasks without a Mutex, and not cryptographically secure.
+struct Random {
+  s0: u64,
+  s1: u64,
+  s2: u64,
+  s3: u64
+}
+
+## 64 bits from the operating system's secure random source (Go
+## crypto/rand, Java SecureRandom), mixed with or falling back to the clock.
+extern go fn random_entropy_seed() -> i64 {
+  var buf [8]byte
+  if _, err := crand.Read(buf[:]); err == nil {
+    return int64(binary.LittleEndian.Uint64(buf[:])) ^ time.Now().UnixNano()
+  }
+  return time.Now().UnixNano()
+}
+
+extern java fn random_entropy_seed() -> i64 {
+  return AbleRandomEntropy.seed();
+}
+
+## `x .<< k` keeping only the low 64 bits (plain `.<<` raises when bits are lost).
+fn random_shl(x: u64, k: i32) -> u64 {
+  (x .& (0xFFFFFFFFFFFFFFFF_u64 .>> k)) .<< k
+}
+
+fn random_rotl(x: u64, k: i32) -> u64 {
+  random_shl(x, k) .| (x .>> (64 - k))
+}
+
+## One splitmix64 output for the state value `x` (already advanced).
+fn random_splitmix_mix(x: u64) -> u64 {
+  z := (x .^ (x .>> 30)).wrapping_mul(0xBF58476D1CE4E5B9_u64)
+  z = (z .^ (z .>> 27)).wrapping_mul(0x94D049BB133111EB_u64)
+  z .^ (z .>> 31)
+}
+
+fn random_invalid_range(message: String) -> RangeError {
+  RangeError { message }
+}
 
 methods Random {
+  ## A generator whose sequence is fully determined by `seed`. O(1).
   fn seeded(seed: i64) -> Random {
-    state := seed % park_miller_modulus()
-    if state <= 0_i64 { state = 1_i64 }
-    Random { state }
+    gamma := 0x9E3779B97F4A7C15_u64
+    x := (seed as u64).wrapping_add(gamma)
+    s0 := random_splitmix_mix(x)
+    x = x.wrapping_add(gamma)
+    s1 := random_splitmix_mix(x)
+    x = x.wrapping_add(gamma)
+    s2 := random_splitmix_mix(x)
+    x = x.wrapping_add(gamma)
+    s3 := random_splitmix_mix(x)
+    Random { s0, s1, s2, s3 }
   }
 
-  fn default() -> Random {
-    Random.seeded(1_i64)
+  ## A generator seeded from operating-system entropy, so each call starts
+  ## a different sequence. O(1) plus one host entropy read.
+  fn from_entropy() -> Random {
+    Random.seeded(random_entropy_seed())
   }
 
+  ## The next 64 uniformly distributed bits. O(1).
+  fn next_u64(self: Self) -> u64 {
+    result := random_rotl(self.s1.wrapping_mul(5_u64), 7).wrapping_mul(9_u64)
+    t := random_shl(self.s1, 17)
+    self.s2 = self.s2 .^ self.s0
+    self.s3 = self.s3 .^ self.s1
+    self.s1 = self.s1 .^ self.s2
+    self.s0 = self.s0 .^ self.s3
+    self.s2 = self.s2 .^ t
+    self.s3 = random_rotl(self.s3, 45)
+    result
+  }
+
+  ## A uniform i64 over its whole range, negative values included. O(1).
   fn next_i64(self: Self) -> i64 {
-    self.state = (self.state * park_miller_multiplier()) % park_miller_modulus()
-    self.state
+    self.next_u64() as i64
   }
 
+  ## A uniform u32 (the high 32 bits of one draw). O(1).
+  fn next_u32(self: Self) -> u32 {
+    (self.next_u64() .>> 32) as u32
+  }
+
+  ## A uniform i32 over its whole range. O(1).
   fn next_i32(self: Self) -> i32 {
-    self.next_i64() as i32
+    self.next_u32() as i32
   }
 
+  ## true or false with equal probability. O(1).
+  fn next_bool(self: Self) -> bool {
+    (self.next_u64() .>> 63) == 1_u64
+  }
+
+  ## A uniform f64 in [0, 1): the high 53 bits of one draw scaled by 2^-53,
+  ## so every value is a multiple of 2^-53. O(1).
   fn next_f64(self: Self) -> f64 {
-    (self.next_i64() as f64) / (park_miller_modulus() as f64)
+    bits := self.next_u64() .>> 11
+    (bits as f64) * (1.0 / 9007199254740992.0)
   }
 
-  ## Shuffles `values` in place with a Fisher-Yates permutation drawn from
-  ## this generator, so equal seeds produce equal orders.
+  ## A uniform u64 in [0, bound). Unbiased: draws below 2^64 mod bound are
+  ## rejected, so the expected number of draws is below 2. O(1) expected.
+  ## Raises RangeError when bound is 0.
+  fn below(self: Self, bound: u64) -> u64 {
+    if bound == 0_u64 { raise random_invalid_range("Random.below: bound must be positive") }
+    threshold := (0xFFFFFFFFFFFFFFFF_u64 - bound + 1_u64) % bound
+    loop {
+      draw := self.next_u64()
+      if draw >= threshold { return draw % bound }
+    }
+  }
+
+  ## A uniform i64 in the half-open range [lo, hi). O(1) expected (see
+  ## `below`). Raises RangeError unless lo < hi.
+  fn int_in(self: Self, lo: i64, hi: i64) -> i64 {
+    if lo >= hi { raise random_invalid_range("Random.int_in: lo must be less than hi") }
+    span := (hi as u64).wrapping_sub(lo as u64)
+    (lo as u64).wrapping_add(self.below(span)) as i64
+  }
+
+  ## A uniform f64 in the half-open range [lo, hi). O(1) expected. Raises
+  ## RangeError unless lo < hi and both bounds and hi - lo are finite.
+  fn float_in(self: Self, lo: f64, hi: f64) -> f64 {
+    width := hi - lo
+    if !(lo < hi) || width - width != 0.0 {
+      raise random_invalid_range("Random.float_in: needs finite lo < hi")
+    }
+    loop {
+      value := lo + width * self.next_f64()
+      if value < hi { return value }
+    }
+  }
+
+  ## Shuffles `values` in place (Fisher-Yates); every permutation is equally
+  ## likely, and equal seeds produce equal orders. O(n) time, O(1) space.
   fn shuffle<T>(self: Self, values: Array T) -> void {
     idx := values.len() - 1
     loop {
       if idx <= 0 { break }
-      pick := (self.next_i64() % ((idx + 1) as i64)) as i32
+      pick := self.below((idx + 1) as u64) as i32
       if pick != idx {
         current := values.read_slot(idx)
         values.write_slot(idx, values.read_slot(pick))
@@ -48,4 +180,15 @@ methods Random {
       idx = idx - 1
     }
   }
+
+  ## A uniformly chosen element, or nil when `values` is empty. O(1).
+  fn choose<T>(self: Self, values: Array T) -> ?T {
+    if values.len() == 0 { return nil }
+    values.read_slot(self.below(values.len() as u64) as i32)
+  }
+}
+
+## Random.default() is Random.from_entropy().
+impl Default for Random {
+  fn default() -> Random { Random.from_entropy() }
 }

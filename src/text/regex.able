@@ -44,6 +44,11 @@ struct RegexLiteralAtom { value: char }
 struct RegexAnyAtom {}
 struct RegexStartAnchorAtom {}
 struct RegexEndAnchorAtom {}
+## `\A` and `\z`: absolute text start/end, unaffected by `multiline`.
+struct RegexTextStartAtom {}
+struct RegexTextEndAtom {}
+## `\b` (ASCII word boundary) or `\B` when `negated`.
+struct RegexWordBoundaryAtom { negated: bool }
 struct RegexCharRange { start: char, end: char }
 struct RegexCharClassAtom {
   chars: Array char,
@@ -56,6 +61,9 @@ union RegexAtom =
   RegexAnyAtom |
   RegexStartAnchorAtom |
   RegexEndAnchorAtom |
+  RegexTextStartAtom |
+  RegexTextEndAtom |
+  RegexWordBoundaryAtom |
   RegexCharClassAtom
 
 struct RegexEmptyExpression {}
@@ -165,8 +173,8 @@ fn invalid_pattern(message: String, start: i32, end: i32) -> RegexInvalidPattern
   RegexInvalidPattern { message, span: Span { start: to_u64(start), end: to_u64(end) } }
 }
 
-fn parse_expression(pattern: String) -> RegexParsedExpression | Error {
-  parse_regex_expression(pattern)
+fn parse_expression(pattern: String, options: RegexOptions) -> RegexParsedExpression | Error {
+  parse_regex_expression(pattern, options.case_insensitive)
 }
 
 fn find_token_match(program: NFA, index: RegexNFAIndex, haystack: String, start: i32, capture_count: i32) -> ?RegexNFAMatch {
@@ -262,19 +270,17 @@ struct RegexIter {
   haystack: String,
   regex: Regex,
   offset: u64,
-  done: bool
+  done: bool,
+  search: RegexSearch
 }
 
 impl Iterator Match for RegexIter {
   fn next(self: Self) -> Match | IteratorEnd {
     if self.done { return IteratorEnd {} }
-    hay_bytes := __able_String_from_builtin(self.haystack)
+    hay_bytes := self.search.bytes
     start := clamp_offset(self.offset, hay_bytes.len())
-    nfa := self.regex.program.nfa
-    index := self.regex.program.transition_index
-    capture_count := self.regex.program.capture_count
     capture_infos := self.regex.program.capture_infos
-    find_token_match(nfa, index, self.haystack, start, capture_count) match {
+    regex_search_find(self.search, self.regex.program.nfa, self.regex.program.transition_index, start) match {
       case nil => {
         self.done = true
         IteratorEnd {}
@@ -283,12 +289,15 @@ impl Iterator Match for RegexIter {
         result := build_match(hay_bytes, match_result, capture_infos)
         span_start := match_result.span.start
         span_end := match_result.span.end
-        next_offset := to_u64(span_end)
-        if span_end == span_start { next_offset = next_offset + 1_u64 }
-        if next_offset > to_u64(hay_bytes.len()) {
-          self.done = true
+        if span_end == span_start {
+          ## A zero-width match resumes after the next whole scalar.
+          if span_end >= hay_bytes.len() {
+            self.done = true
+          } else {
+            self.offset = to_u64(regex_search_next_boundary(self.search, span_end))
+          }
         } else {
-          self.offset = next_offset
+          self.offset = to_u64(span_end)
         }
         result
       }
@@ -309,7 +318,7 @@ methods Regex {
   fn compile_with_options(pattern: String, options: RegexOptions) -> Regex | Error {
     validate_options(options) match {
       case err: RegexUnsupportedFeature => err,
-      case nil => parse_expression(pattern) match {
+      case nil => parse_expression(pattern, options) match {
         case err: Error => err,
       case parsed: RegexParsedExpression => {
         nfa := compile_expression_nfa(parsed.expression, options)
@@ -359,19 +368,16 @@ methods Regex {
   }
 
   fn match(self: Self, haystack: String) -> ?Match {
-    hay_bytes := __able_String_from_builtin(haystack)
-    nfa := self.program.nfa
-    index := self.program.transition_index
-    capture_count := self.program.capture_count
-    capture_infos := self.program.capture_infos
-    find_token_match(nfa, index, haystack, 0, capture_count) match {
+    search := regex_search_new(self.program.nfa, self.program.capture_count, haystack)
+    regex_search_find(search, self.program.nfa, self.program.transition_index, 0) match {
       case nil => nil,
-      case match_result: RegexNFAMatch => build_match(hay_bytes, match_result, capture_infos)
+      case match_result: RegexNFAMatch => build_match(search.bytes, match_result, self.program.capture_infos)
     }
   }
 
   fn find_all(self: Self, haystack: String) -> RegexIter {
-    RegexIter { haystack, regex: self, offset: 0, done: false }
+    search := regex_search_new(self.program.nfa, self.program.capture_count, haystack)
+    RegexIter { haystack, regex: self, offset: 0, done: false, search }
   }
 
   fn replace(self: Self, haystack: String, replacement: Replacement) -> Result String {

@@ -68,9 +68,10 @@ impl Iterable T for Channel T {
   }
 }
 
+## Blocks until a value arrives; ends once the channel is closed and drained.
 impl Iterator T for ChannelIterator T {
   fn next(self: Self) -> T | IteratorEnd {
-    received := self.channel.try_receive()
+    received := self.channel.receive()
     received match {
       case nil => IteratorEnd {},
       case value: T => value

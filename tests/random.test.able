@@ -1,32 +1,134 @@
 package random_specs
 
 import able.spec.*
+import able.kernel.{Array}
+import able.core.interfaces.{Default}
+import able.core.errors.{RangeError}
 import able.random.{Random}
 
+## Expected values come from the reference xoshiro256** / splitmix64
+## algorithms (Blackman and Vigna), computed independently of Able.
+
+fn draws_i64(seed: i64, count: i32, lo: i64, hi: i64) -> Array i64 {
+  rng := Random.seeded(seed)
+  result: Array i64 := Array.new()
+  idx := 0
+  loop {
+    if idx >= count { break }
+    result.push(rng.int_in(lo, hi))
+    idx = idx + 1
+  }
+  result
+}
+
 describe("able.random") { suite =>
-  suite.it("produces a deterministic Park-Miller sequence") { _ctx =>
-    rng := Random.seeded(42_i64)
-    expect(rng.next_i32()).to(eq(2027382_i32))
-    expect(rng.next_i32()).to(eq(1226992407_i32))
-    expect(rng.next_i32()).to(eq(551494037_i32))
+  suite.it("produces the reference xoshiro256** sequence") { _ctx =>
+    rng := Random.seeded(42)
+    expect(rng.next_u64()).to(eq(1546998764402558742_u64))
+    expect(rng.next_u64()).to(eq(6990951692964543102_u64))
+    expect(rng.next_u64()).to(eq(12544586762248559009_u64))
+    expect(Random.seeded(0).next_u64()).to(eq(11091344671253066420_u64))
+    expect(Random.seeded(-1).next_u64()).to(eq(10328197420357168392_u64))
+    expect(Random.seeded(123456789).next_u64()).to(eq(15127205273500847298_u64))
   }
 
-  suite.it("returns the same sequence as i64") { _ctx =>
-    rng := Random.seeded(42_i64)
-    expect(rng.next_i64()).to(eq(2027382_i64))
-    expect(rng.next_i64()).to(eq(1226992407_i64))
-    expect(rng.next_i64()).to(eq(551494037_i64))
+  suite.it("returns full-width signed and narrow values") { _ctx =>
+    rng := Random.seeded(42)
+    expect(rng.next_i64()).to(eq(1546998764402558742_i64))
+    expect(rng.next_i64()).to(eq(6990951692964543102_i64))
+    expect(rng.next_i64()).to(eq(-5902157311460992607_i64))
+    narrow := Random.seeded(42)
+    expect(narrow.next_i32()).to(eq(360188718_i32))
+    expect(narrow.next_i32()).to(eq(1627707782_i32))
+    expect(narrow.next_i32()).to(eq(-1374203086_i32))
+    expect(narrow.next_u32()).to(eq(3971525959_u32))
   }
 
-  suite.it("produces unit f64 values") { _ctx =>
-    rng := Random.seeded(42_i64)
-    first := rng.next_f64()
-    second := rng.next_f64()
-    expect(first).to(be_within(1e-15, 0.0009440733124241574))
-    expect(second).to(be_within(1e-15, 0.5713628640265032))
-    expect(first >= 0.0).to(eq(true))
-    expect(first < 1.0).to(eq(true))
-    expect(second >= 0.0).to(eq(true))
-    expect(second < 1.0).to(eq(true))
+  suite.it("produces unit f64 values in [0, 1)") { _ctx =>
+    rng := Random.seeded(42)
+    expect(rng.next_f64()).to(eq(0.08386297105988216))
+    expect(rng.next_f64()).to(eq(0.3789802506626686))
+    many := Random.seeded(9)
+    idx := 0
+    loop {
+      if idx >= 1000 { break }
+      value := many.next_f64()
+      expect(value >= 0.0 && value < 1.0).to(eq(true))
+      idx = idx + 1
+    }
+    void
+  }
+
+  suite.it("draws booleans from the top bit") { _ctx =>
+    rng := Random.seeded(42)
+    seen: Array bool := Array.new()
+    idx := 0
+    loop {
+      if idx >= 6 { break }
+      seen.push(rng.next_bool())
+      idx = idx + 1
+    }
+    expect(seen.join(",")).to(eq("false,false,true,true,true,true"))
+  }
+
+  suite.it("draws integers uniformly from half-open ranges") { _ctx =>
+    expect(draws_i64(42, 10, 0, 6).join(",")).to(eq("0,0,5,5,4,0,4,3,4,5"))
+    expect(draws_i64(42, 5, -3, 3).join(",")).to(eq("-3,-3,2,2,1"))
+    expect(draws_i64(1, 3, 7, 8).join(",")).to(eq("7,7,7"))
+    wide := Random.seeded(5)
+    min := -9223372036854775807_i64 - 1
+    value := wide.int_in(min, 9223372036854775807_i64)
+    expect(value < 9223372036854775807_i64).to(eq(true))
+    expect(Random.seeded(3).below(1_u64)).to(eq(0_u64))
+  }
+
+  suite.it("rejects empty integer and float ranges") { _ctx =>
+    rng := Random.seeded(1)
+    expect(fn() { rng.int_in(4, 4) }).to(raise_error())
+    expect(fn() { rng.int_in(5, -5) }).to(raise_error())
+    expect(fn() { rng.below(0_u64) }).to(raise_error())
+    expect(fn() { rng.float_in(1.0, 1.0) }).to(raise_error())
+    expect(fn() { rng.float_in(0.0, 1.0 / 0.0) }).to(raise_error())
+  }
+
+  suite.it("draws floats from half-open ranges") { _ctx =>
+    rng := Random.seeded(42)
+    expect(rng.float_in(-2.0, 2.0)).to(eq(-1.6645481157604713))
+    expect(rng.float_in(10.0, 10.5)).to(eq(10.189490125331334))
+  }
+
+  suite.it("shuffles deterministically and keeps every element") { _ctx =>
+    values := [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    Random.seeded(42).shuffle(values)
+    expect(values.join(",")).to(eq("7,3,8,9,5,6,4,1,0,2"))
+    empty: Array i32 := Array.new()
+    Random.seeded(42).shuffle(empty)
+    expect(empty.len()).to(eq(0))
+    single := [7]
+    Random.seeded(42).shuffle(single)
+    expect(single.join(",")).to(eq("7"))
+  }
+
+  suite.it("chooses elements and returns nil for an empty array") { _ctx =>
+    rng := Random.seeded(42)
+    picks: Array i32 := Array.new()
+    idx := 0
+    loop {
+      if idx >= 5 { break }
+      rng.choose([10, 20, 30]) match {
+        case nil => {},
+        case value: i32 => picks.push(value)
+      }
+      idx = idx + 1
+    }
+    expect(picks.join(",")).to(eq("10,10,30,30,20"))
+    empty: Array i32 := Array.new()
+    expect(rng.choose(empty)).to(be_nil())
+  }
+
+  suite.it("seeds Random.default() from entropy") { _ctx =>
+    first := Random.default()
+    second := Random.from_entropy()
+    expect(first.next_u64() != second.next_u64()).to(eq(true))
   }
 }
