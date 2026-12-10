@@ -1,0 +1,324 @@
+package sync_specs
+
+import able.spec.*
+import able.collections.array
+import able.concurrency.{
+  AtomicI64,
+  Barrier,
+  Lazy,
+  Once,
+  RwLock,
+  RwLockUnlocked,
+  Semaphore,
+  WaitGroup,
+  WaitGroupNegative,
+  pause
+}
+import able.time.{Duration}
+
+## The task's value; raises if the task failed.
+fn finished<T>(task: Future T) -> T {
+  task.value() match {
+    case failure: Error => { raise failure },
+    case value: T => value
+  }
+}
+
+## Gives spawned tasks a chance to reach their blocking point.
+fn settle() -> void {
+  (spawn do { pause(Duration.from_millis(20)) }).value()
+}
+
+describe("WaitGroup") { suite =>
+  suite.it("returns at once when the counter is zero") { _ctx =>
+    group := WaitGroup.new()
+    group.wait()
+    expect(group.count()).to(eq(0_i64))
+  }
+
+  suite.it("waits for every task in a large fan-out") { _ctx =>
+    group := WaitGroup.new()
+    total := AtomicI64.new(0)
+    task := 0
+    while task < 1000 {
+      value := task as i64
+      group.add(1)
+      spawn do {
+        total.fetch_add(value)
+        group.done()
+      }
+      task = task + 1
+    }
+    group.wait()
+    expect(total.load()).to(eq(499500_i64))
+    expect(group.count()).to(eq(0_i64))
+  }
+
+  suite.it("releases several waiters and can be reused") { _ctx =>
+    group := WaitGroup.new()
+    released := AtomicI64.new(0)
+    group.add(1)
+    waiters := [
+      spawn do { group.wait(); released.increment() },
+      spawn do { group.wait(); released.increment() }
+    ]
+    settle()
+    expect(released.load()).to(eq(0_i64))
+    group.done()
+    waiters.each(fn(waiter) { waiter.value() })
+    expect(released.load()).to(eq(2_i64))
+    result := group.run(fn() -> i32 { 6 * 7 })
+    group.wait()
+    expect(finished(result)).to(eq(42))
+  }
+
+  suite.it("rejects a negative counter and keeps its count") { _ctx =>
+    group := WaitGroup.new()
+    group.add(2)
+    expect(fn() { group.add(-3) }).to(raise_error_with_message("negative WaitGroup counter"))
+    expect(group.count()).to(eq(2_i64))
+  }
+
+  suite.it("calls done when run's work raises") { _ctx =>
+    group := WaitGroup.new()
+    failing := group.run(fn() -> i32 { raise "boom" })
+    group.wait()
+    expect(group.count()).to(eq(0_i64))
+    failing.value() match {
+      case _: Error => {},
+      case _ => { raise "expected the task to fail" }
+    }
+  }
+}
+
+describe("Semaphore") { suite =>
+  suite.it("counts permits with try_acquire and release") { _ctx =>
+    permits := Semaphore.new(2)
+    expect(permits.try_acquire()).to(be_truthy())
+    expect(permits.try_acquire()).to(be_truthy())
+    expect(permits.try_acquire()).to(be_false())
+    expect(permits.available()).to(eq(0_i64))
+    permits.release()
+    expect(permits.available()).to(eq(1_i64))
+  }
+
+  suite.it("never admits more holders than permits") { _ctx =>
+    permits := Semaphore.new(3)
+    active := AtomicI64.new(0)
+    peak := AtomicI64.new(0)
+    group := WaitGroup.new()
+    task := 0
+    while task < 30 {
+      group.add(1)
+      spawn do {
+        permits.acquire()
+        now := active.increment()
+        peak.update(fn(seen: i64) -> i64 { if now > seen { now } else { seen } })
+        future_yield()
+        active.decrement()
+        permits.release()
+        group.done()
+      }
+      task = task + 1
+    }
+    group.wait()
+    expect(peak.load() <= 3).to(be_truthy())
+    expect(active.load()).to(eq(0_i64))
+    expect(permits.available()).to(eq(3_i64))
+  }
+
+  suite.it("works as a signal starting from zero permits") { _ctx =>
+    signal := Semaphore.new(0)
+    waiter := spawn do { signal.acquire(); "signalled" }
+    settle()
+    expect(waiter.status() match { case _: Pending => true, case _ => false }).to(be_truthy())
+    signal.release()
+    expect(finished(waiter)).to(eq("signalled"))
+  }
+
+  suite.it("serves waiters in arrival order") { _ctx =>
+    permits := Semaphore.new(0)
+    order := AtomicI64.new(0)
+    first := spawn do { permits.acquire(); order.increment() }
+    settle()
+    second := spawn do { permits.acquire(); order.increment() }
+    settle()
+    permits.release()
+    expect(finished(first)).to(eq(1_i64))
+    permits.release()
+    expect(finished(second)).to(eq(2_i64))
+  }
+
+  suite.it("releases the permit when with_permit's work raises") { _ctx =>
+    permits := Semaphore.new(1)
+    expect(fn() { permits.with_permit(fn() -> i32 { raise "boom" }) }).to(raise_error())
+    expect(permits.available()).to(eq(1_i64))
+    expect(permits.with_permit(fn() -> i32 { 5 })).to(eq(5))
+  }
+
+  suite.it("skips a waiter whose task was cancelled") { _ctx =>
+    permits := Semaphore.new(0)
+    victim := spawn do { permits.acquire(); "victim" }
+    settle()
+    victim.cancel()
+    settle()
+    survivor := spawn do { permits.acquire(); "survivor" }
+    settle()
+    permits.release()
+    expect(finished(survivor)).to(eq("survivor"))
+    expect(permits.available()).to(eq(0_i64))
+  }
+}
+
+describe("RwLock") { suite =>
+  suite.it("shares reads and excludes writes") { _ctx =>
+    lock := RwLock.new()
+    expect(lock.try_read_lock()).to(be_truthy())
+    expect(lock.try_read_lock()).to(be_truthy())
+    expect(lock.try_write_lock()).to(be_false())
+    lock.read_unlock()
+    lock.read_unlock()
+    expect(lock.try_write_lock()).to(be_truthy())
+    expect(lock.try_read_lock()).to(be_false())
+    lock.write_unlock()
+  }
+
+  suite.it("raises on an unmatched unlock") { _ctx =>
+    lock := RwLock.new()
+    expect(fn() { lock.read_unlock() }).to(raise_error_with_message("unlock of unlocked RwLock"))
+    expect(fn() { lock.write_unlock() }).to(raise_error_with_message("unlock of unlocked RwLock"))
+  }
+
+  suite.it("keeps writers exclusive under mixed load") { _ctx =>
+    lock := RwLock.new()
+    shared := [0]
+    readers := AtomicI64.new(0)
+    clash := AtomicI64.new(0)
+    group := WaitGroup.new()
+    task := 0
+    while task < 40 {
+      writer := task % 4 == 0
+      group.add(1)
+      spawn do {
+        if writer {
+          lock.write_lock()
+          if readers.load() != 0 { clash.increment() }
+          value := shared.read_slot(0)
+          future_yield()
+          shared.write_slot(0, value + 1)
+          lock.write_unlock()
+        } else {
+          lock.read_lock()
+          readers.increment()
+          future_yield()
+          readers.decrement()
+          lock.read_unlock()
+        }
+        group.done()
+      }
+      task = task + 1
+    }
+    group.wait()
+    expect(shared.read_slot(0)).to(eq(10))
+    expect(clash.load()).to(eq(0_i64))
+  }
+
+  suite.it("blocks new readers behind a waiting writer") { _ctx =>
+    lock := RwLock.new()
+    lock.read_lock()
+    writer := spawn do { lock.write_lock(); lock.write_unlock(); "wrote" }
+    settle()
+    expect(lock.try_read_lock()).to(be_false())
+    lock.read_unlock()
+    expect(finished(writer)).to(eq("wrote"))
+    expect(lock.try_read_lock()).to(be_truthy())
+    lock.read_unlock()
+  }
+
+  suite.it("returns values from with_read and with_write") { _ctx =>
+    lock := RwLock.new()
+    expect(lock.with_write(fn() -> i32 { 5 })).to(eq(5))
+    expect(lock.with_read(fn() -> i32 { 6 })).to(eq(6))
+    expect(lock.try_write_lock()).to(be_truthy())
+    lock.write_unlock()
+  }
+}
+
+describe("Once") { suite =>
+  suite.it("runs its action once across tasks") { _ctx =>
+    once := Once.new()
+    runs := AtomicI64.new(0)
+    group := WaitGroup.new()
+    task := 0
+    while task < 8 {
+      group.run(fn() { once.call(fn() { runs.increment() }) })
+      task = task + 1
+    }
+    group.wait()
+    once.call(fn() { runs.increment() })
+    expect(runs.load()).to(eq(1_i64))
+    expect(once.is_done()).to(be_truthy())
+  }
+
+  suite.it("counts a raising action as done") { _ctx =>
+    once := Once.new()
+    expect(fn() { once.call(fn() { raise "boom" }) }).to(raise_error())
+    expect(once.is_done()).to(be_truthy())
+    once.call(fn() { raise "not run" })
+  }
+}
+
+describe("Lazy") { suite =>
+  suite.it("computes on first get only") { _ctx =>
+    calls := AtomicI64.new(0)
+    value: Lazy String := Lazy.new(fn() -> String { calls.increment(); "ready" })
+    expect(value.is_ready()).to(be_false())
+    expect(value.get()).to(eq("ready"))
+    expect(value.get()).to(eq("ready"))
+    expect(calls.load()).to(eq(1_i64))
+    expect(value.is_ready()).to(be_truthy())
+  }
+
+  suite.it("retries after init raises") { _ctx =>
+    attempts := AtomicI64.new(0)
+    value: Lazy i32 := Lazy.new(fn() -> i32 {
+      if attempts.increment() == 1 { raise "first try fails" }
+      7
+    })
+    expect(fn() { value.get() }).to(raise_error())
+    expect(value.get()).to(eq(7))
+  }
+
+  suite.it("keeps a nil value distinct from not computed") { _ctx =>
+    calls := AtomicI64.new(0)
+    value: Lazy (?i32) := Lazy.new(fn() -> ?i32 { calls.increment(); nil })
+    expect(value.get() == nil).to(be_truthy())
+    expect(value.get() == nil).to(be_truthy())
+    expect(calls.load()).to(eq(1_i64))
+  }
+}
+
+describe("Barrier") { suite =>
+  suite.it("releases a round together and picks one leader") { _ctx =>
+    barrier := Barrier.new(3)
+    arrived := AtomicI64.new(0)
+    leaders := AtomicI64.new(0)
+    tasks := [1, 2, 3].map(fn(_index: i32) {
+      spawn do {
+        arrived.increment()
+        if barrier.wait() { leaders.increment() }
+        seen := arrived.load()
+        if barrier.wait() { leaders.increment() }
+        seen
+      }
+    })
+    tasks.each(fn(task: Future i64) { expect(finished(task)).to(eq(3_i64)) })
+    expect(leaders.load()).to(eq(2_i64))
+  }
+
+  suite.it("treats one party as never waiting") { _ctx =>
+    barrier := Barrier.new(0)
+    expect(barrier.wait()).to(be_truthy())
+    expect(barrier.wait()).to(be_truthy())
+  }
+}

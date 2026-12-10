@@ -1,0 +1,128 @@
+package atomic_specs
+
+import able.spec.*
+import able.concurrency.{AtomicI64, AtomicBool, AtomicRef, WaitGroup}
+
+describe("AtomicI64") { suite =>
+  suite.it("loads, stores, swaps and adds") { _ctx =>
+    cell := AtomicI64.new(5)
+    expect(cell.load()).to(eq(5_i64))
+    expect(cell.fetch_add(3)).to(eq(5_i64))
+    expect(cell.fetch_sub(1)).to(eq(8_i64))
+    expect(cell.increment()).to(eq(8_i64))
+    expect(cell.decrement()).to(eq(7_i64))
+    expect(cell.swap(-2)).to(eq(7_i64))
+    cell.store(40)
+    expect(cell.update(fn(value: i64) -> i64 { value + 2 })).to(eq(42_i64))
+    expect(cell.load()).to(eq(42_i64))
+  }
+
+  suite.it("compare_and_swap succeeds only on the expected value") { _ctx =>
+    cell := AtomicI64.new(1)
+    expect(cell.compare_and_swap(2, 3)).to(be_false())
+    expect(cell.load()).to(eq(1_i64))
+    expect(cell.compare_and_swap(1, 3)).to(be_truthy())
+    expect(cell.load()).to(eq(3_i64))
+  }
+
+  suite.it("wraps on overflow like the host atomics") { _ctx =>
+    cell := AtomicI64.new(9223372036854775807_i64)
+    cell.fetch_add(1)
+    smallest: i64 := -9223372036854775807_i64 - 1
+    expect(cell.load() == smallest).to(be_truthy())
+  }
+
+  suite.it("counts exactly under concurrent increments") { _ctx =>
+    cell := AtomicI64.new(0)
+    group := WaitGroup.new()
+    task := 0
+    while task < 8 {
+      group.run(fn() {
+        step := 0
+        while step < 500 {
+          cell.fetch_add(1)
+          step = step + 1
+        }
+      })
+      task = task + 1
+    }
+    group.wait()
+    expect(cell.load()).to(eq(4000_i64))
+  }
+
+  suite.it("shares one cell between copies") { _ctx =>
+    first := AtomicI64.new(0)
+    second := first
+    second.store(9)
+    expect(first.load()).to(eq(9_i64))
+  }
+}
+
+describe("AtomicBool") { suite =>
+  suite.it("loads, stores, swaps and compares") { _ctx =>
+    flag := AtomicBool.new(false)
+    expect(flag.load()).to(be_false())
+    expect(flag.compare_and_swap(true, false)).to(be_false())
+    expect(flag.compare_and_swap(false, true)).to(be_truthy())
+    expect(flag.swap(false)).to(be_truthy())
+    flag.store(true)
+    expect(flag.load()).to(be_truthy())
+  }
+
+  suite.it("lets exactly one task win a race") { _ctx =>
+    flag := AtomicBool.new(false)
+    winners := AtomicI64.new(0)
+    group := WaitGroup.new()
+    task := 0
+    while task < 16 {
+      group.run(fn() {
+        if flag.compare_and_swap(false, true) { winners.increment() }
+      })
+      task = task + 1
+    }
+    group.wait()
+    expect(winners.load()).to(eq(1_i64))
+  }
+}
+
+describe("AtomicRef") { suite =>
+  suite.it("compares by identity") { _ctx =>
+    original := [1, 2]
+    cell: AtomicRef (Array i32) := AtomicRef.new(original)
+    expect(cell.compare_and_swap([1, 2], [3])).to(be_false())
+    expect(cell.compare_and_swap(original, [3])).to(be_truthy())
+    expect(cell.load().len()).to(eq(1))
+  }
+
+  suite.it("compares strings and numbers by value") { _ctx =>
+    name := AtomicRef.new("a")
+    expect(name.compare_and_swap("a", "b")).to(be_truthy())
+    expect(name.swap("c")).to(eq("b"))
+    expect(name.load()).to(eq("c"))
+  }
+
+  suite.it("updates atomically under contention") { _ctx =>
+    total := AtomicRef.new(0)
+    group := WaitGroup.new()
+    task := 0
+    while task < 4 {
+      group.run(fn() {
+        step := 0
+        while step < 100 {
+          total.update(fn(value: i32) -> i32 { value + 1 })
+          step = step + 1
+        }
+      })
+      task = task + 1
+    }
+    group.wait()
+    expect(total.load()).to(eq(400))
+  }
+
+  suite.it("releases its lock when update raises") { _ctx =>
+    cell := AtomicRef.new(1)
+    expect(fn() { cell.update(fn(value: i32) -> i32 { raise "boom" }) }).to(raise_error())
+    cell.store(2)
+    expect(cell.load()).to(eq(2))
+  }
+}

@@ -1,0 +1,147 @@
+package timer_specs
+
+import able.spec.*
+import able.concurrency.{
+  Await,
+  Channel,
+  ChannelTimeout,
+  Ticker,
+  TimeoutError,
+  after,
+  pause,
+  receive_timeout,
+  value_timeout
+}
+import able.time.{Duration, Instant}
+
+fn finished<T>(task: Future T) -> T {
+  task.value() match {
+    case failure: Error => { raise failure },
+    case value: T => value
+  }
+}
+
+fn fail_with(message: String) -> String {
+  raise message
+  "unreachable"
+}
+
+fn describe_outcome(outcome: !String) -> String {
+  outcome match {
+    case timeout: TimeoutError => timeout.message(),
+    case failure: Error => `error: ${failure.message()}`,
+    case value: String => value
+  }
+}
+
+describe("Await.sleep") { suite =>
+  suite.it("accepts a Duration and keeps the millisecond form") { _ctx =>
+    task := spawn do {
+      first := await [
+        Await.sleep(Duration.from_millis(10), fn() -> String { "duration" }),
+        Await.sleep(2000, fn() -> String { "millis" })
+      ]
+      second := await [
+        Await.sleep(Duration.from_secs(2), fn() -> String { "duration" }),
+        Await.sleep(10, fn() -> String { "millis" })
+      ]
+      `${first} ${second}`
+    }
+    expect(finished(task)).to(eq("duration millis"))
+  }
+
+  suite.it("fires zero, negative and sub-millisecond durations") { _ctx =>
+    task := spawn do {
+      a := await [Await.sleep(Duration.zero(), fn() -> i32 { 1 })]
+      b := await [Await.sleep(Duration.from_millis(-5), fn() -> i32 { 2 })]
+      c := await [Await.sleep(Duration.from_nanos(1), fn() -> i32 { 3 })]
+      a + b + c
+    }
+    expect(finished(task)).to(eq(6))
+  }
+
+  suite.it("waits at least the requested time") { _ctx =>
+    task := spawn do {
+      start := Instant.now()
+      pause(Duration.from_millis(30))
+      start.elapsed().as_millis()
+    }
+    expect(finished(task) >= 29).to(be_truthy())
+  }
+}
+
+describe("value_timeout") { suite =>
+  suite.it("returns the value of a task that finishes in time") { _ctx =>
+    quick := spawn do { "done" }
+    expect(describe_outcome(value_timeout(quick, Duration.from_secs(5)))).to(eq("done"))
+  }
+
+  suite.it("times out without cancelling the task") { _ctx =>
+    slow := spawn do {
+      pause(Duration.from_millis(200))
+      "late"
+    }
+    expect(describe_outcome(value_timeout(slow, Duration.from_millis(10)))).to(eq("timed out after 10ms"))
+    expect(describe_outcome(value_timeout(slow, Duration.from_secs(5)))).to(eq("late"))
+  }
+
+  suite.it("passes a task failure through") { _ctx =>
+    failing := spawn fail_with("boom")
+    expect(describe_outcome(value_timeout(failing, Duration.from_secs(5)))).to(start_with("error:"))
+  }
+}
+
+describe("receive_timeout") { suite =>
+  suite.it("returns a value, a timeout or nil once closed") { _ctx =>
+    task := spawn do {
+      channel: Channel i32 := Channel.new(1)
+      empty := receive_timeout(channel, Duration.from_millis(10))
+      channel.send(4)
+      got := receive_timeout(channel, Duration.from_millis(10))
+      channel.close()
+      closed := receive_timeout(channel, Duration.from_millis(10))
+      timed_out := empty match {
+        case _: ChannelTimeout => "timeout",
+        case _ => "value"
+      }
+      `${timed_out} ${got} ${closed == nil}`
+    }
+    expect(finished(task)).to(eq("timeout 4 true"))
+  }
+}
+
+describe("after") { suite =>
+  suite.it("delivers one instant after the delay, then closes") { _ctx =>
+    task := spawn do {
+      start := Instant.now()
+      fired := after(Duration.from_millis(20))
+      first := fired.receive()
+      waited := start.elapsed().as_millis()
+      second := fired.receive()
+      first != nil && second == nil && waited >= 19
+    }
+    expect(finished(task)).to(be_truthy())
+  }
+}
+
+describe("Ticker") { suite =>
+  suite.it("ticks until stopped and closes its channel") { _ctx =>
+    task := spawn do {
+      ticker := Ticker.new(Duration.from_millis(5))
+      count := 0
+      for tick in ticker.ticks {
+        count = count + 1
+        if count == 3 { ticker.stop() }
+      }
+      ticker.stop()
+      `${count >= 3} ${ticker.is_stopped()}`
+    }
+    expect(finished(task)).to(eq("true true"))
+  }
+
+  suite.it("raises short periods to one millisecond") { _ctx =>
+    ticker := Ticker.new(Duration.zero())
+    expect(ticker.period).to(eq(Duration.from_millis(1)))
+    ticker.stop()
+  }
+}
