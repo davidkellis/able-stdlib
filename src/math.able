@@ -1,10 +1,34 @@
 package math
 
+## Floating-point and integer math.
+##
+## Float functions take and return `f64` and follow IEEE 754: they never
+## raise. An argument outside a function's domain gives NaN (`sqrt(-1.0)`,
+## `ln(-1.0)`, `asin(2.0)`), a pole gives an infinity (`ln(0.0)` is
+## `-INFINITY`), and NaN arguments give NaN. Every function runs in O(1).
+##
+## The functions call the host math library (Go's `math` package on the Go
+## runtimes, `java.lang.StrictMath` on the JVM). Results are bit-identical
+## across backends for the exactly rounded operations (sqrt, floor, ceil,
+## round, trunc, fract, abs, min, max, copysign, signum, fma, powi) and for
+## exp_m1 and ln_1p. The other functions usually agree, and otherwise differ
+## by 1-3 units in the last place, except where Go's library is less
+## accurate: sin/cos/tan near multiples of π/2 (up to ~1000 ulps of a tiny
+## result), acos near ±1, pow (up to ~60 ulps), log2 of non-powers of two,
+## and sinh/cosh between 709.78 and 710.48, where Go overflows to infinity
+## and the JVM returns the finite result.
+##
+## Integer helpers (`gcd`, `lcm`, `isqrt`, the `_i64` variants) raise
+## `OverflowError` or `MathDomainError` instead. Integer exponentiation is
+## the `^` operator, and checked, wrapping and saturating integer arithmetic
+## are the intrinsic methods `x.checked_add(y)`, `x.wrapping_mul(y)`,
+## `x.saturating_sub(y)` and friends on every integer type.
+
 import able.core.errors.{OverflowError}
 import able.core.interfaces.{Error}
-import able.numbers.primitives
 
-## Domain error raised when a math function receives an input outside its definition range.
+## Raised by integer helpers and `clamp` when an argument is outside the
+## function's domain (for example `isqrt(-1)` or `clamp(x, 2.0, 1.0)`).
 struct MathDomainError {
   message: String,
   value: ?f64
@@ -15,37 +39,146 @@ impl Error for MathDomainError {
   fn cause(self: Self) -> ?Error { nil }
 }
 
-fn __math_default_tolerance() -> f64 { 1e-12 }
+## The ratio of a circle's circumference to its diameter.
+PI: f64 := 3.141592653589793
+## 2π, one full turn in radians.
+TAU: f64 := 6.283185307179586
+## Euler's number, the base of the natural logarithm.
+E: f64 := 2.718281828459045
+## Positive infinity.
+INFINITY: f64 := 1.0 / 0.0
+## Negative infinity.
+NEG_INFINITY: f64 := -1.0 / 0.0
+## A quiet NaN ("not a number").
+NAN: f64 := 0.0 / 0.0
+## The difference between 1.0 and the next larger f64 (2^-52).
+EPSILON: f64 := 2.220446049250313e-16
+## The largest finite f64.
+F64_MAX: f64 := 1.7976931348623157e308
+## The smallest positive normal f64.
+F64_MIN_POSITIVE: f64 := 2.2250738585072014e-308
+
 fn __math_default_compare_tolerance() -> f64 { 1e-10 }
 
-## Fundamental constants kept as functions to avoid global mutable state.
-fn pi() -> f64 { 3.1415926535897932384626433832795 }
-fn tau() -> f64 { 6.2831853071795864769252867665590 } ## 2π
-fn half_pi() -> f64 { 1.5707963267948966192313216916398 }
-fn e() -> f64 { 2.7182818284590452353602874713527 }
+## π. Same as `PI`.
+fn pi() -> f64 { PI }
+## 2π. Same as `TAU`.
+fn tau() -> f64 { TAU }
+## π/2.
+fn half_pi() -> f64 { 1.5707963267948966 }
+## Euler's number. Same as `E`.
+fn e() -> f64 { E }
 
-fn abs(value: f64) -> f64 {
-  if value < 0.0 { -value } else { value }
+## True when `value` is NaN.
+fn is_nan(value: f64) -> bool { value != value }
+
+## True when `value` is positive or negative infinity.
+fn is_infinite(value: f64) -> bool { value == INFINITY || value == NEG_INFINITY }
+
+## True when `value` is neither infinite nor NaN.
+fn is_finite(value: f64) -> bool { !is_nan(value) && !is_infinite(value) }
+
+## Sine of `value` radians.
+fn sin(value: f64) -> f64 { host_sin(value) }
+## Cosine of `value` radians.
+fn cos(value: f64) -> f64 { host_cos(value) }
+## Tangent of `value` radians.
+fn tan(value: f64) -> f64 { host_tan(value) }
+## Arcsine in radians, in [-π/2, π/2]; NaN outside [-1, 1].
+fn asin(value: f64) -> f64 { host_asin(value) }
+## Arccosine in radians, in [0, π]; NaN outside [-1, 1].
+fn acos(value: f64) -> f64 { host_acos(value) }
+## Arctangent in radians, in [-π/2, π/2].
+fn atan(value: f64) -> f64 { host_atan(value) }
+## Angle of the point (x, y) from the positive x axis, in [-π, π].
+fn atan2(y: f64, x: f64) -> f64 { host_atan2(y, x) }
+## Hyperbolic sine.
+fn sinh(value: f64) -> f64 { host_sinh(value) }
+## Hyperbolic cosine.
+fn cosh(value: f64) -> f64 { host_cosh(value) }
+## Hyperbolic tangent.
+fn tanh(value: f64) -> f64 { host_tanh(value) }
+
+## e raised to `value`.
+fn exp(value: f64) -> f64 { host_exp(value) }
+## 2 raised to `value`; exact for integral `value` in range.
+fn exp2(value: f64) -> f64 { host_exp2(value) }
+## e^value - 1, accurate for `value` near zero.
+fn exp_m1(value: f64) -> f64 { host_expm1(value) }
+## Natural logarithm.
+fn ln(value: f64) -> f64 { host_ln(value) }
+## ln(1 + value), accurate for `value` near zero.
+fn ln_1p(value: f64) -> f64 { host_ln_1p(value) }
+## Base-2 logarithm; exact for powers of two.
+fn log2(value: f64) -> f64 { host_log2(value) }
+## Base-10 logarithm.
+fn log10(value: f64) -> f64 { host_log10(value) }
+## Logarithm of `value` in `base`, computed as ln(value) / ln(base).
+fn log(value: f64, base: f64) -> f64 { host_ln(value) / host_ln(base) }
+
+## `base` raised to `exponent` (IEEE pow: `pow(0.0, -1.0)` is infinity,
+## `pow(-8.0, 1.0 / 3.0)` is NaN). For a float base and an integer exponent
+## the `^` operator does the same.
+fn pow(base: f64, exponent: f64) -> f64 { host_pow(base, exponent) }
+
+## `base` raised to an integer power by repeated squaring, O(log |exponent|).
+## Gives the same bits on every backend; may differ from `pow` in the last
+## place.
+fn powi(base: f64, exponent: i32) -> f64 {
+  negative := exponent < 0
+  remaining: i64 := exponent as i64
+  if negative { remaining = -remaining }
+  result := 1.0
+  factor := base
+  while remaining > 0 {
+    if remaining % 2 == 1 { result = result * factor }
+    remaining = remaining // 2
+    if remaining > 0 { factor = factor * factor }
+  }
+  if negative { 1.0 / result } else { result }
 }
 
+## Square root; correctly rounded. NaN for negative `value`, and
+## `sqrt(-0.0)` is `-0.0`.
+fn sqrt(value: f64) -> f64 { host_sqrt(value) }
+## Cube root; defined for negative `value`.
+fn cbrt(value: f64) -> f64 { host_cbrt(value) }
+## sqrt(a² + b²) without undue overflow or underflow.
+fn hypot(a: f64, b: f64) -> f64 { host_hypot(a, b) }
+
+## Largest integer value not greater than `value`.
+fn floor(value: f64) -> f64 { host_floor(value) }
+## Smallest integer value not less than `value`.
+fn ceil(value: f64) -> f64 { host_ceil(value) }
+## Nearest integer value; halves round away from zero (`round(-2.5)` is -3).
+fn round(value: f64) -> f64 { host_round(value) }
+## Integer part of `value`, rounding toward zero.
+fn trunc(value: f64) -> f64 { host_trunc(value) }
+## `value - floor(value)`, in [0, 1) for finite `value`.
+fn fract(value: f64) -> f64 { value - host_floor(value) }
+
+## Absolute value; clears the sign bit, so `abs(-0.0)` is `0.0`.
+fn abs(value: f64) -> f64 { host_abs(value) }
+
+## Absolute value of an i64. Raises `OverflowError` for the minimum i64.
 fn abs_i64(value: i64) -> i64 {
-  min_value := (-9223372036854775807_i64) - 1
-  if value == min_value {
+  if value == (-9223372036854775807_i64) - 1 {
     raise OverflowError { operation: "abs_i64" }
   }
   if value < 0 { -value } else { value }
 }
 
-fn min(a: f64, b: f64) -> f64 {
-  if a <= b { a } else { b }
-}
+## The smaller argument. NaN if either argument is NaN; `-0.0` is smaller
+## than `0.0`.
+fn min(a: f64, b: f64) -> f64 { host_min(a, b) }
+## The larger argument. NaN if either argument is NaN; `0.0` is larger than
+## `-0.0`.
+fn max(a: f64, b: f64) -> f64 { host_max(a, b) }
 
-fn max(a: f64, b: f64) -> f64 {
-  if a >= b { a } else { b }
-}
-
+## `value` limited to [min_value, max_value]; NaN stays NaN. Raises
+## `MathDomainError` when `min_value > max_value` or a bound is NaN.
 fn clamp(value: f64, min_value: f64, max_value: f64) -> f64 {
-  if min_value > max_value {
+  if !(min_value <= max_value) {
     raise MathDomainError {
       message: "clamp requires min_value <= max_value",
       value: value
@@ -56,6 +189,8 @@ fn clamp(value: f64, min_value: f64, max_value: f64) -> f64 {
   value
 }
 
+## `value` limited to [min_value, max_value]. Raises `MathDomainError` when
+## `min_value > max_value`.
 fn clamp_i64(value: i64, min_value: i64, max_value: i64) -> i64 {
   if min_value > max_value {
     raise MathDomainError {
@@ -68,31 +203,43 @@ fn clamp_i64(value: i64, min_value: i64, max_value: i64) -> i64 {
   value
 }
 
-fn floor(value: f64) -> f64 { primitives.__f64_floor(value) }
-
-fn ceil(value: f64) -> f64 { primitives.__f64_ceil(value) }
-
-fn round(value: f64) -> f64 { primitives.__f64_round(value) }
-
-fn trunc(value: f64) -> f64 {
-  if value >= 0.0 { floor(value) } else { ceil(value) }
-}
-
-fn fract(value: f64) -> f64 { primitives.__f64_fract(value) }
-
+## `value` limited to [0, 1].
 fn clamp01(value: f64) -> f64 { clamp(value, 0.0, 1.0) }
 
+## A value with the magnitude of `magnitude` and the sign bit of `sign`.
+fn copysign(magnitude: f64, sign: f64) -> f64 { host_copysign(magnitude, sign) }
+
+## 1.0 for positive `value`, -1.0 for negative, `value` itself for zeros
+## (keeping their sign) and NaN.
+fn signum(value: f64) -> f64 {
+  if value > 0.0 { 1.0 }
+  elsif value < 0.0 { -1.0 }
+  else { value }
+}
+
+## -1, 0 or 1 by the sign of `value`; 0 for zeros and NaN.
+fn sign(value: f64) -> i32 {
+  if value > 0.0 { 1 }
+  elsif value < 0.0 { -1 }
+  else { 0 }
+}
+
+## -1, 0 or 1 by the sign of `value`.
+fn sign_i64(value: i64) -> i32 {
+  if value > 0 { 1 }
+  elsif value < 0 { -1 }
+  else { 0 }
+}
+
+## a * b + c with a single rounding (fused multiply-add).
+fn fma(a: f64, b: f64, c: f64) -> f64 { host_fma(a, b, c) }
+
+## Greatest common divisor, always non-negative; `gcd(0, 0)` is 0.
+## O(log min(|a|, |b|)). Raises `OverflowError` when the result is 2^63.
 fn gcd(a: i64, b: i64) -> i64 {
-  if a == 0 && b == 0 {
-    raise MathDomainError {
-      message: "gcd undefined when both arguments are zero",
-      value: nil
-    }
-  }
   x := abs_i64(a)
   y := abs_i64(b)
-  loop {
-    if y == 0 { break }
+  while y != 0 {
     remainder := x % y
     x = y
     y = remainder
@@ -100,19 +247,39 @@ fn gcd(a: i64, b: i64) -> i64 {
   x
 }
 
+## Least common multiple, always non-negative; 0 when either argument is 0.
+## Raises `OverflowError` when the result does not fit an i64.
 fn lcm(a: i64, b: i64) -> i64 {
   if a == 0 || b == 0 { return 0 }
   divisor := gcd(a, b)
-  normalized: i128 := ((a / divisor) as i128)
-  product: i128 := normalized * (b as i128)
-  min := (((-9223372036854775807_i64) - 1) as i128)
-  max := (9223372036854775807_i64 as i128)
-  if product < min || product > max {
+  product: i128 := ((a / divisor) as i128) * (b as i128)
+  if product < 0 { product = -product }
+  if product > (9223372036854775807_i64 as i128) {
     raise OverflowError { operation: "lcm" }
   }
-  abs_i64(product as i64)
+  product as i64
 }
 
+## Largest integer whose square is at most `value`. O(1). Raises
+## `MathDomainError` for negative `value`.
+fn isqrt(value: i64) -> i64 {
+  if value < 0 {
+    raise MathDomainError { message: "isqrt undefined for negative inputs", value: nil }
+  }
+  if value < 2 { return value }
+  root := host_sqrt(value as f64) as i64
+  while root > value // root { root = root - 1 }
+  while root + 1 <= value // (root + 1) { root = root + 1 }
+  root
+}
+
+## Linear interpolation: `start` at t = 0, `end` at t = 1.
+fn lerp(start: f64, end: f64, t: f64) -> f64 {
+  start + (end - start) * t
+}
+
+## The t for which `lerp(start, end, t)` is `value`. Raises
+## `MathDomainError` when `start == end`.
 fn inverse_lerp(start: f64, end: f64, value: f64) -> f64 {
   if start == end {
     raise MathDomainError {
@@ -123,11 +290,13 @@ fn inverse_lerp(start: f64, end: f64, value: f64) -> f64 {
   (value - start) / (end - start)
 }
 
+## Maps `value` from one range onto another, linearly.
 fn remap(value: f64, from_start: f64, from_end: f64, to_start: f64, to_end: f64) -> f64 {
   t := inverse_lerp(from_start, from_end, value)
   lerp(to_start, to_end, t)
 }
 
+## Like `remap`, but clamps the result to the target range.
 fn remap_clamped(
   value: f64,
   from_start: f64,
@@ -139,6 +308,8 @@ fn remap_clamped(
   lerp(to_start, to_end, t)
 }
 
+## Wraps `value` into [min_value, max_value). Raises `MathDomainError` when
+## `min_value >= max_value`.
 fn wrap(value: f64, min_value: f64, max_value: f64) -> f64 {
   if min_value >= max_value {
     raise MathDomainError {
@@ -160,76 +331,27 @@ fn wrap(value: f64, min_value: f64, max_value: f64) -> f64 {
   }
 }
 
+## Wraps an angle into [-π, π).
 fn wrap_angle_radians(value: f64) -> f64 {
-  wrap(value, -pi(), pi())
+  wrap(value, -PI, PI)
 }
 
-fn sign(value: f64) -> i32 {
-  if value > 0.0 { 1 }
-  elsif value < 0.0 { -1 }
-  else { 0 }
-}
-
-fn sign_i64(value: i64) -> i32 {
-  if value > 0 { 1 }
-  elsif value < 0 { -1 }
-  else { 0 }
-}
-
+## Degrees to radians.
 fn deg_to_rad(value: f64) -> f64 {
-  value * pi() / 180.0
+  value * PI / 180.0
 }
 
+## Radians to degrees.
 fn rad_to_deg(value: f64) -> f64 {
-  value * 180.0 / pi()
+  value * 180.0 / PI
 }
 
-fn lerp(start: f64, end: f64, t: f64) -> f64 {
-  start + (end - start) * t
-}
-
+## True when `a` and `b` differ by at most |tolerance|.
 fn approx_eq(a: f64, b: f64, tolerance: f64) -> bool {
   abs(a - b) <= abs(tolerance)
 }
 
+## `approx_eq` with a tolerance of 1e-10.
 fn approx_eq_default(a: f64, b: f64) -> bool {
   approx_eq(a, b, __math_default_compare_tolerance())
-}
-
-fn hypot(a: f64, b: f64) -> f64 {
-  sqrt(a * a + b * b)
-}
-
-fn sqrt(value: f64) -> f64 {
-  if value < 0.0 {
-    raise MathDomainError { message: "sqrt undefined for negative inputs", value }
-  }
-  if value == 0.0 { return 0.0 }
-  __able_f64_sqrt(value)
-}
-
-fn pow(base: f64, exponent: i32) -> f64 {
-  if exponent == 0 { return 1.0 }
-  if base == 0.0 {
-    if exponent < 0 {
-      raise MathDomainError {
-        message: "pow undefined for zero base with negative exponent",
-        value: base
-      }
-    }
-    return 0.0
-  }
-
-  negative := exponent < 0
-  exp_value: i64 := exponent as i64
-  if negative { exp_value = -exp_value }
-  result := 1.0
-  factor := base
-  while exp_value > 0 {
-    if exp_value % 2 == 1 { result = result * factor }
-    factor = factor * factor
-    exp_value = exp_value // 2
-  }
-
-  if negative { 1.0 / result } else { result }
 }

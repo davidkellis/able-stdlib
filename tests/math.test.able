@@ -33,7 +33,41 @@ import able.math.{
   approx_eq_default,
   hypot,
   sqrt,
-  pow
+  pow,
+  powi,
+  sin,
+  cos,
+  tan,
+  asin,
+  acos,
+  atan,
+  atan2,
+  sinh,
+  cosh,
+  tanh,
+  exp,
+  exp2,
+  exp_m1,
+  ln,
+  ln_1p,
+  log2,
+  log10,
+  log,
+  cbrt,
+  copysign,
+  signum,
+  fma,
+  isqrt,
+  is_nan,
+  is_finite,
+  is_infinite,
+  PI,
+  TAU,
+  E,
+  INFINITY,
+  NEG_INFINITY,
+  NAN,
+  EPSILON
 }
 import able.spec.*
 import able.kernel.{__able_f64_bits}
@@ -86,7 +120,8 @@ describe("able.math") { suite =>
     expect(sqrt(9.0)).to(be_within(1e-12, 3.0))
     expect(9.0.sqrt()).to(be_within(1e-12, 3.0))
     expect(sqrt(1e300)).to(eq(1e150))
-    expect(fn() { sqrt(-1.0) }).to(raise_error())
+    expect(is_nan(sqrt(-1.0))).to(be_truthy())
+    expect(__able_f64_bits(sqrt(-0.0))).to(eq(9223372036854775808_u64))
 
     infinite := 1e308 * 1e308
     expect(sqrt(infinite)).to(eq(infinite))
@@ -95,8 +130,14 @@ describe("able.math") { suite =>
     expect(nan_root != nan_root).to(be_truthy())
 
     expect(pow(2.0, 10)).to(eq(1024.0))
-    expect(pow(4.0, -2)).to(be_within(1e-12, 0.0625))
-    expect(fn() { pow(0.0, -1) }).to(raise_error())
+    expect(pow(4.0, -2)).to(eq(0.0625))
+    expect(pow(2.0, 0.5)).to(be_within(1e-15, 1.4142135623730951))
+    expect(pow(0.0, -1.0)).to(eq(INFINITY))
+    expect(is_nan(pow(-8.0, 1.0 / 3.0))).to(be_truthy())
+    expect(powi(2.0, 10)).to(eq(1024.0))
+    expect(powi(4.0, -2)).to(eq(0.0625))
+    expect(powi(1.5, 0)).to(eq(1.0))
+    expect(powi(0.0, -1)).to(eq(INFINITY))
 
     expect(hypot(3.0, 4.0)).to(be_within(1e-12, 5.0))
   }
@@ -154,10 +195,95 @@ describe("able.math") { suite =>
   suite.it("computes gcd/lcm for integers") { _ctx =>
     expect(gcd(54, 24)).to(eq(6))
     expect(gcd(-54, 24)).to(eq(6))
-    expect(fn() { gcd(0, 0) }).to(raise_error())
+    expect(gcd(0, 0)).to(eq(0))
+    expect(gcd(0, -7)).to(eq(7))
 
     expect(lcm(21, 6)).to(eq(42))
     expect(lcm(-21, 6)).to(eq(42))
     expect(lcm(0, 12)).to(eq(0))
+    expect(fn() { lcm(9223372036854775807_i64, 2) }).to(raise_error())
+  }
+
+  suite.it("computes integer square roots") { _ctx =>
+    expect(isqrt(0)).to(eq(0))
+    expect(isqrt(1)).to(eq(1))
+    expect(isqrt(15)).to(eq(3))
+    expect(isqrt(16)).to(eq(4))
+    expect(isqrt(9223372036854775807_i64)).to(eq(3037000499_i64))
+    expect(isqrt(9223372030926249001_i64)).to(eq(3037000499_i64))
+    expect(isqrt(9223372030926249000_i64)).to(eq(3037000498_i64))
+    expect(fn() { isqrt(-1) }).to(raise_error())
+  }
+
+  suite.it("exposes float constants and classification") { _ctx =>
+    expect(PI).to(eq(pi()))
+    expect(TAU).to(eq(2.0 * PI))
+    expect(E).to(eq(e()))
+    expect(1.0 + EPSILON > 1.0).to(be_truthy())
+    expect(1.0 + EPSILON / 2.0 == 1.0).to(be_truthy())
+    expect(is_infinite(INFINITY)).to(be_truthy())
+    expect(is_infinite(NEG_INFINITY)).to(be_truthy())
+    expect(NEG_INFINITY < 0.0).to(be_truthy())
+    expect(is_nan(NAN)).to(be_truthy())
+    expect(is_finite(1.0)).to(be_truthy())
+    expect(is_finite(NAN)).to(be_false())
+    expect(is_finite(INFINITY)).to(be_false())
+  }
+
+  suite.it("computes trigonometric functions") { _ctx =>
+    expect(sin(0.0)).to(eq(0.0))
+    expect(sin(PI / 6.0)).to(be_within(1e-15, 0.5))
+    expect(cos(0.0)).to(eq(1.0))
+    expect(cos(PI / 3.0)).to(be_within(1e-15, 0.5))
+    expect(tan(PI / 4.0)).to(be_within(1e-15, 1.0))
+    expect(asin(1.0)).to(eq(half_pi()))
+    expect(acos(1.0)).to(eq(0.0))
+    expect(atan(1.0)).to(be_within(1e-15, PI / 4.0))
+    expect(atan2(1.0, -1.0)).to(be_within(1e-15, 3.0 * PI / 4.0))
+    expect(atan2(0.0, -1.0)).to(eq(PI))
+    expect(is_nan(asin(2.0))).to(be_truthy())
+    expect(is_nan(sin(INFINITY))).to(be_truthy())
+    expect(sinh(0.0)).to(eq(0.0))
+    expect(cosh(0.0)).to(eq(1.0))
+    expect(tanh(1000.0)).to(eq(1.0))
+    expect(sinh(1.0)).to(be_within(1e-15, 1.1752011936438014))
+  }
+
+  suite.it("computes exponentials and logarithms") { _ctx =>
+    expect(exp(0.0)).to(eq(1.0))
+    expect(exp(1.0)).to(be_within(1e-15, E))
+    expect(exp2(10.0)).to(eq(1024.0))
+    expect(exp2(-1.0)).to(eq(0.5))
+    expect(exp_m1(1e-10)).to(be_within(1e-24, 1.00000000005e-10))
+    expect(ln(1.0)).to(eq(0.0))
+    expect(ln(0.0)).to(eq(NEG_INFINITY))
+    expect(is_nan(ln(-1.0))).to(be_truthy())
+    expect(ln_1p(1e-10)).to(be_within(1e-24, 9.999999999500001e-11))
+    expect(log2(8.0)).to(eq(3.0))
+    expect(log2(0.25)).to(eq(-2.0))
+    expect(log2(1e-310)).to(be_within(1e-12, -1029.7977094150824))
+    expect(log10(1000.0)).to(be_within(1e-15, 3.0))
+    expect(log(81.0, 3.0)).to(be_within(1e-14, 4.0))
+    expect(cbrt(-27.0)).to(eq(-3.0))
+    expect(hypot(1e300, 1e300)).to(be_within(1e286, 1.4142135623730952e300))
+  }
+
+  suite.it("handles signs, abs and fused multiply-add") { _ctx =>
+    negative_zero_bits := 9223372036854775808_u64
+    expect(__able_f64_bits(abs(-0.0))).to(eq(0_u64))
+    expect(abs(NEG_INFINITY)).to(eq(INFINITY))
+    expect(copysign(3.0, -0.0)).to(eq(-3.0))
+    expect(copysign(-3.0, 1.0)).to(eq(3.0))
+    expect(signum(-4.0)).to(eq(-1.0))
+    expect(signum(2.0)).to(eq(1.0))
+    expect(__able_f64_bits(signum(-0.0))).to(eq(negative_zero_bits))
+    expect(is_nan(signum(NAN))).to(be_truthy())
+    expect(is_nan(min(1.0, NAN))).to(be_truthy())
+    expect(is_nan(max(NAN, 1.0))).to(be_truthy())
+    expect(__able_f64_bits(min(0.0, -0.0))).to(eq(negative_zero_bits))
+    expect(__able_f64_bits(max(-0.0, 0.0))).to(eq(0_u64))
+    expect(fma(2.0, 3.0, 1.0)).to(eq(7.0))
+    tiny := 1.0 + EPSILON
+    expect(fma(tiny, tiny, -1.0 - 2.0 * EPSILON)).to(eq(EPSILON * EPSILON))
   }
 }
