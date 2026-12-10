@@ -47,6 +47,7 @@ describe("able.os") { suite =>
         case nil => expect(false).to(be_truthy())
       }
     }
+    void
   }
 
   suite.it("reads and writes environment variables") { _ctx =>

@@ -132,9 +132,11 @@ describe("able.spec hooks") { suite =>
   before_all_count := 0
   suite.before_all { _ctx =>
     before_all_count = before_all_count + 1
+    void
   }
   suite.before_each { _ctx =>
     before_each_count = before_each_count + 1
+    void
   }
 
   suite.it("runs before_each and before_all for first example") { _ctx =>
