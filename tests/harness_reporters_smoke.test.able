@@ -31,7 +31,11 @@ fn make_emit_buffer(out: Array String) -> (String -> void) {
   fn(message: String) -> void { out.push(message) }
 }
 
-fn main() -> void {
+## Exercises discovery and both reporters on a registry of its own. It runs
+## as an example, not while the file loads: clearing the registry at load
+## time would drop the tests of every file loaded before this one in a
+## directory run.
+fn check_harness_and_reporters() -> void {
   __clear_examples_for_tests()
 
   describe("harness/reporters smoke") { suite =>
@@ -66,8 +70,11 @@ fn main() -> void {
   progress.finish()
   assert(progress_lines.len() > 0, "ProgressReporter should emit at least one line after finish")
 
-  ## Keep this smoke module non-framework-facing for CLI gating.
   __clear_examples_for_tests()
 }
 
-main()
+describe("able.test harness and reporters") { suite =>
+  suite.it("discovers and reports on an isolated registry") { _ctx =>
+    check_harness_and_reporters()
+  }
+}
