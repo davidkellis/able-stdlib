@@ -2,7 +2,7 @@ package regex
 
 import able.kernel.{Array, __able_char_to_codepoint, __able_char_simple_fold_next}
 import able.core.iteration.{IteratorEnd}
-import able.text.automata.{NFA, NFAEpsilon, NFAStartAnchor, NFAEndAnchor, NFALineStartAnchor, NFALineEndAnchor, NFAGroupStart, NFAGroupEnd, NFAChar, NFASimpleFoldChar, NFAAny, NFACharRange, NFACharSet, NFASimpleFoldCharSet}
+import able.text.automata.{is_ascii_word_char, NFA, NFAEpsilon, NFAStartAnchor, NFAEndAnchor, NFALineStartAnchor, NFALineEndAnchor, NFAWordBoundary, NFAGroupStart, NFAGroupEnd, NFAChar, NFASimpleFoldChar, NFAAny, NFACharRange, NFACharSet, NFASimpleFoldCharSet}
 import able.text.automata_dsl.{AutomataExpr, AutomataCharRange, AutomataDSL}
 import able.text.string.{String}
 
@@ -10,28 +10,6 @@ struct RegexCodePoint {
   value: char,
   start: i32,
   end: i32
-}
-
-struct RegexCountParse {
-  value: i32,
-  next: i32
-}
-
-struct RegexQuantifierParse {
-  min: i32,
-  max: i32,
-  next: i32
-}
-
-struct RegexClassParse {
-  atom: RegexAtom,
-  next: i32
-}
-
-struct RegexExpressionParse {
-  expression: RegexExpression,
-  next: i32,
-  next_group: i32
 }
 
 struct RegexCaptureTag {
@@ -83,387 +61,6 @@ fn regex_codepoints_end(values: Array RegexCodePoint) -> i32 {
   values.read_slot(values.len() - 1).end
 }
 
-fn regex_is_quantifier(value: char) -> bool {
-  codepoint := regex_char_codepoint(value)
-  codepoint == 42 || codepoint == 43 || codepoint == 63 || codepoint == 123 || codepoint == 125
-}
-
-fn parse_regex_count(chars: Array RegexCodePoint, start: i32) -> ?RegexCountParse {
-  idx := start
-  if idx >= chars.len() { return nil }
-  digit := regex_char_codepoint(chars.read_slot(idx).value)
-  if digit < 48 || digit > 57 { return nil }
-  value := 0
-  loop {
-    if idx >= chars.len() { break }
-    digit = regex_char_codepoint(chars.read_slot(idx).value)
-    if digit < 48 || digit > 57 { break }
-    value = value * 10 + (digit - 48)
-    idx = idx + 1
-  }
-  RegexCountParse { value, next: idx }
-}
-
-fn parse_regex_class(chars: Array RegexCodePoint, start: i32) -> RegexClassParse | RegexInvalidPattern {
-  opening := chars.read_slot(start)
-  idx := start + 1
-  if idx >= chars.len() {
-    return invalid_pattern("unterminated character class", opening.start, opening.end)
-  }
-  negated := false
-  if regex_char_codepoint(chars.read_slot(idx).value) == 94 {
-    negated = true
-    idx = idx + 1
-  }
-
-  values: Array char := Array.new()
-  ranges: Array RegexCharRange := Array.new()
-  has_member := false
-  loop {
-    if idx >= chars.len() {
-      return invalid_pattern("unterminated character class", opening.start, regex_codepoints_end(chars))
-    }
-    source := chars.read_slot(idx)
-    if regex_char_codepoint(source.value) == 93 {
-      if !has_member {
-        return invalid_pattern("empty character class", opening.start, source.end)
-      }
-      return RegexClassParse {
-        atom: RegexCharClassAtom { chars: values, ranges, negated },
-        next: idx
-      }
-    }
-
-    value := source.value
-    if regex_char_codepoint(value) == 92 {
-      idx = idx + 1
-      if idx >= chars.len() {
-        return invalid_pattern("dangling escape", source.start, source.end)
-      }
-      source = chars.read_slot(idx)
-      value = source.value
-    }
-
-    if idx + 1 < chars.len() && regex_char_codepoint(chars.read_slot(idx + 1).value) == 45 {
-      end_idx := idx + 2
-      if end_idx < chars.len() && regex_char_codepoint(chars.read_slot(end_idx).value) != 93 {
-        finish := chars.read_slot(end_idx)
-        finish_value := finish.value
-        if regex_char_codepoint(finish_value) == 92 {
-          end_idx = end_idx + 1
-          if end_idx >= chars.len() {
-            return invalid_pattern("dangling escape", finish.start, finish.end)
-          }
-          finish = chars.read_slot(end_idx)
-          finish_value = finish.value
-        }
-        if regex_char_codepoint(finish_value) < regex_char_codepoint(value) {
-          return invalid_pattern("character class range is descending", source.start, finish.end)
-        }
-        ranges.push(RegexCharRange { start: value, end: finish_value })
-        has_member = true
-        idx = end_idx + 1
-        continue
-      }
-    }
-
-    values.push(value)
-    has_member = true
-    idx = idx + 1
-  }
-  invalid_pattern("unterminated character class", opening.start, regex_codepoints_end(chars))
-}
-
-fn parse_regex_quantifier(
-  chars: Array RegexCodePoint,
-  start: i32
-) -> RegexQuantifierParse | RegexInvalidPattern {
-  if start >= chars.len() {
-    return RegexQuantifierParse { min: 1, max: 1, next: start }
-  }
-  quantifier := chars.read_slot(start)
-  quantifier_codepoint := regex_char_codepoint(quantifier.value)
-  if quantifier_codepoint == 42 {
-    return RegexQuantifierParse { min: 0, max: -1, next: start + 1 }
-  }
-  if quantifier_codepoint == 43 {
-    return RegexQuantifierParse { min: 1, max: -1, next: start + 1 }
-  }
-  if quantifier_codepoint == 63 {
-    return RegexQuantifierParse { min: 0, max: 1, next: start + 1 }
-  }
-  if quantifier_codepoint != 123 {
-    return RegexQuantifierParse { min: 1, max: 1, next: start }
-  }
-
-  parse_regex_count(chars, start + 1) match {
-    case nil => invalid_pattern("invalid quantifier", quantifier.start, quantifier.end),
-    case parsed: RegexCountParse => {
-      min := parsed.value
-      idx := parsed.next
-      if idx >= chars.len() {
-        return invalid_pattern("unterminated quantifier", quantifier.start, regex_codepoints_end(chars))
-      }
-      separator := chars.read_slot(idx)
-      separator_codepoint := regex_char_codepoint(separator.value)
-      max := min
-      if separator_codepoint == 125 {
-        return RegexQuantifierParse { min, max, next: idx + 1 }
-      }
-      if separator_codepoint != 44 {
-        return invalid_pattern("invalid quantifier", quantifier.start, separator.end)
-      }
-      if idx + 1 >= chars.len() {
-        return invalid_pattern("unterminated quantifier", quantifier.start, separator.end)
-      }
-      if regex_char_codepoint(chars.read_slot(idx + 1).value) == 125 {
-        return RegexQuantifierParse { min, max: -1, next: idx + 2 }
-      }
-      parse_regex_count(chars, idx + 1) match {
-        case nil => invalid_pattern("invalid quantifier", quantifier.start, separator.end),
-        case parsed_max: RegexCountParse => {
-          max = parsed_max.value
-          idx = parsed_max.next
-          if idx >= chars.len() || regex_char_codepoint(chars.read_slot(idx).value) != 125 {
-            return invalid_pattern("unterminated quantifier", quantifier.start, regex_codepoints_end(chars))
-          }
-          if max < min {
-            return invalid_pattern("quantifier upper bound is smaller than lower bound", quantifier.start, chars.read_slot(idx).end)
-          }
-          RegexQuantifierParse { min, max, next: idx + 1 }
-        }
-      }
-    }
-  }
-}
-
-fn regex_repeat_expression(expression: RegexExpression, min: i32, max: i32) -> RegexExpression {
-  if min == 1 && max == 1 { return expression }
-  parts: Array RegexExpression := Array.with_capacity(1)
-  parts.push(expression)
-  RegexExpression { node: RegexRepeatExpression { parts, min, max } }
-}
-
-fn parse_regex_term(
-  chars: Array RegexCodePoint,
-  start: i32,
-  next_group: i32,
-  capture_infos: Array RegexCaptureInfo
-) -> RegexExpressionParse | RegexInvalidPattern | RegexUnsupportedFeature {
-  source := chars.read_slot(start)
-  value := source.value
-  codepoint := regex_char_codepoint(value)
-  expression: RegexExpression := RegexExpression { node: RegexAtomExpression { atom: RegexLiteralAtom { value } } }
-  next := start + 1
-  can_quantify := true
-  following_group := next_group
-
-  if codepoint == 92 {
-    if next >= chars.len() {
-      return invalid_pattern("dangling escape", source.start, source.end)
-    }
-    escaped := chars.read_slot(next)
-    expression = RegexExpression { node: RegexAtomExpression { atom: RegexLiteralAtom { value: escaped.value } } }
-    next = next + 1
-  } elsif regex_is_quantifier(value) {
-    return invalid_pattern("quantifier missing atom", source.start, source.end)
-  } elsif codepoint == 46 {
-    expression = RegexExpression { node: RegexAtomExpression { atom: RegexAnyAtom {} } }
-  } elsif codepoint == 94 {
-    expression = RegexExpression { node: RegexAtomExpression { atom: RegexStartAnchorAtom {} } }
-    can_quantify = false
-  } elsif codepoint == 36 {
-    expression = RegexExpression { node: RegexAtomExpression { atom: RegexEndAnchorAtom {} } }
-    can_quantify = false
-  } elsif codepoint == 91 {
-    parse_regex_class(chars, start) match {
-      case err: RegexInvalidPattern => { return err },
-      case parsed: RegexClassParse => {
-        expression = RegexExpression { node: RegexAtomExpression { atom: parsed.atom } }
-        next = parsed.next + 1
-      }
-    }
-  } elsif codepoint == 40 {
-    if next < chars.len() && regex_char_codepoint(chars.read_slot(next).value) == 63 {
-      if next + 1 < chars.len() && regex_char_codepoint(chars.read_slot(next + 1).value) == 58 {
-        parse_regex_alternation(chars, next + 2, following_group, capture_infos) match {
-          case err: RegexInvalidPattern => { return err },
-          case err: RegexUnsupportedFeature => { return err },
-          case parsed: RegexExpressionParse => {
-            if parsed.next >= chars.len() || regex_char_codepoint(chars.read_slot(parsed.next).value) != 41 {
-              return invalid_pattern("unterminated non-capturing group", source.start, regex_codepoints_end(chars))
-            }
-            expression = parsed.expression
-            next = parsed.next + 1
-            following_group = parsed.next_group
-          }
-        }
-      } elsif next + 2 < chars.len() &&
-          regex_char_codepoint(chars.read_slot(next + 1).value) == 80 &&
-          regex_char_codepoint(chars.read_slot(next + 2).value) == 60 {
-        parse_regex_named_capture(chars, next + 3, source) match {
-          case err: RegexInvalidPattern => { return err },
-          case named: RegexNamedCaptureParse => {
-            if regex_capture_name_seen(capture_infos, named.name) {
-              return invalid_pattern("duplicate named capture", source.start, chars.read_slot(named.next - 1).end)
-            }
-            capture_index := following_group
-            capture_infos.push(RegexCaptureInfo { name: named.name })
-            parse_regex_alternation(chars, named.next, capture_index + 1, capture_infos) match {
-              case err: RegexInvalidPattern => { return err },
-              case err: RegexUnsupportedFeature => { return err },
-              case parsed: RegexExpressionParse => {
-                if parsed.next >= chars.len() || regex_char_codepoint(chars.read_slot(parsed.next).value) != 41 {
-                  return invalid_pattern("unterminated named capture", source.start, regex_codepoints_end(chars))
-                }
-                parts: Array RegexExpression := Array.with_capacity(1)
-                parts.push(parsed.expression)
-                expression = RegexExpression { node: RegexCaptureExpression {
-                  parts,
-                  group_index: capture_index,
-                  name: named.name
-                } }
-                next = parsed.next + 1
-                following_group = parsed.next_group
-              }
-            }
-          }
-        }
-      } else {
-        return unsupported("group extensions")
-      }
-    } else {
-      capture_index := following_group
-      capture_infos.push(RegexCaptureInfo { name: nil })
-      parse_regex_alternation(chars, next, capture_index + 1, capture_infos) match {
-        case err: RegexInvalidPattern => { return err },
-        case err: RegexUnsupportedFeature => { return err },
-        case parsed: RegexExpressionParse => {
-          if parsed.next >= chars.len() || regex_char_codepoint(chars.read_slot(parsed.next).value) != 41 {
-            return invalid_pattern("unterminated capture group", source.start, regex_codepoints_end(chars))
-          }
-          parts: Array RegexExpression := Array.with_capacity(1)
-          parts.push(parsed.expression)
-          expression = RegexExpression { node: RegexCaptureExpression {
-            parts,
-            group_index: capture_index,
-            name: nil
-          } }
-          next = parsed.next + 1
-          following_group = parsed.next_group
-        }
-      }
-    }
-  } elsif codepoint == 93 {
-    return invalid_pattern("unmatched closing character class", source.start, source.end)
-  } elsif codepoint == 41 {
-    return invalid_pattern("unmatched closing group", source.start, source.end)
-  } elsif codepoint == 124 {
-    return invalid_pattern("alternation missing expression", source.start, source.end)
-  }
-
-  parse_regex_quantifier(chars, next) match {
-    case err: RegexInvalidPattern => err,
-    case quantifier: RegexQuantifierParse => {
-      if !can_quantify && (quantifier.min != 1 || quantifier.max != 1) {
-        return invalid_pattern("quantifier cannot repeat an anchor", source.start, chars.read_slot(quantifier.next - 1).end)
-      }
-      RegexExpressionParse {
-        expression: regex_repeat_expression(expression, quantifier.min, quantifier.max),
-        next: quantifier.next,
-        next_group: following_group
-      }
-    }
-  }
-}
-
-fn parse_regex_concat(
-  chars: Array RegexCodePoint,
-  start: i32,
-  next_group: i32,
-  capture_infos: Array RegexCaptureInfo
-) -> RegexExpressionParse | RegexInvalidPattern | RegexUnsupportedFeature {
-  parts: Array RegexExpression := Array.new()
-  idx := start
-  following_group := next_group
-  loop {
-    if idx >= chars.len() { break }
-    codepoint := regex_char_codepoint(chars.read_slot(idx).value)
-    if codepoint == 124 || codepoint == 41 { break }
-    parse_regex_term(chars, idx, following_group, capture_infos) match {
-      case err: RegexInvalidPattern => { return err },
-      case err: RegexUnsupportedFeature => { return err },
-      case parsed: RegexExpressionParse => {
-        parts.push(parsed.expression)
-        idx = parsed.next
-        following_group = parsed.next_group
-      }
-    }
-  }
-  if parts.len() == 0 {
-    return RegexExpressionParse { expression: RegexExpression { node: RegexEmptyExpression {} }, next: idx, next_group: following_group }
-  }
-  RegexExpressionParse { expression: RegexExpression { node: RegexConcatExpression { parts } }, next: idx, next_group: following_group }
-}
-
-fn parse_regex_alternation(
-  chars: Array RegexCodePoint,
-  start: i32,
-  next_group: i32,
-  capture_infos: Array RegexCaptureInfo
-) -> RegexExpressionParse | RegexInvalidPattern | RegexUnsupportedFeature {
-  parse_regex_concat(chars, start, next_group, capture_infos) match {
-    case err: RegexInvalidPattern => err,
-    case err: RegexUnsupportedFeature => err,
-    case first: RegexExpressionParse => {
-      choices: Array RegexExpression := Array.new()
-      choices.push(first.expression)
-      idx := first.next
-      following_group := first.next_group
-      loop {
-        if idx >= chars.len() || regex_char_codepoint(chars.read_slot(idx).value) != 124 { break }
-        parse_regex_concat(chars, idx + 1, following_group, capture_infos) match {
-          case err: RegexInvalidPattern => { return err },
-          case err: RegexUnsupportedFeature => { return err },
-          case parsed: RegexExpressionParse => {
-            choices.push(parsed.expression)
-            idx = parsed.next
-            following_group = parsed.next_group
-          }
-        }
-      }
-      if choices.len() == 1 {
-        RegexExpressionParse { expression: first.expression, next: idx, next_group: following_group }
-      } else {
-        RegexExpressionParse { expression: RegexExpression { node: RegexAlternationExpression { choices } }, next: idx, next_group: following_group }
-      }
-    }
-  }
-}
-
-fn parse_regex_expression(pattern: String) -> RegexParsedExpression | Error {
-  chars := regex_codepoints(pattern)
-  capture_infos: Array RegexCaptureInfo := Array.new()
-  parse_regex_alternation(chars, 0, 0, capture_infos) match {
-    case err: RegexInvalidPattern => err,
-    case err: RegexUnsupportedFeature => err,
-    case parsed: RegexExpressionParse => {
-      if parsed.next >= chars.len() {
-        return RegexParsedExpression {
-          expression: parsed.expression,
-          capture_count: parsed.next_group,
-          capture_infos
-        }
-      }
-      source := chars.read_slot(parsed.next)
-      if regex_char_codepoint(source.value) == 41 {
-        return invalid_pattern("unmatched closing group", source.start, source.end)
-      }
-      invalid_pattern("unexpected pattern metacharacter", source.start, source.end)
-    }
-  }
-}
-
 fn regex_atom_expression(atom: RegexAtom, options: RegexOptions) -> AutomataExpr {
   atom match {
     case RegexLiteralAtom { value } => {
@@ -482,6 +79,9 @@ fn regex_atom_expression(atom: RegexAtom, options: RegexOptions) -> AutomataExpr
     case RegexEndAnchorAtom {} => {
       if options.multiline { AutomataDSL.line_end_anchor() } else { AutomataDSL.end_anchor() }
     },
+    case RegexTextStartAtom {} => AutomataDSL.start_anchor(),
+    case RegexTextEndAtom {} => AutomataDSL.end_anchor(),
+    case RegexWordBoundaryAtom { negated } => AutomataDSL.word_boundary(negated),
     case RegexCharClassAtom { chars, ranges, negated } => {
       automata_ranges: Array AutomataCharRange := Array.with_capacity(ranges.len())
       idx := 0
@@ -663,7 +263,9 @@ fn regex_nfa_add_closure(
   boundary: i32,
   input_end: i32,
   at_line_start: bool,
-  at_line_end: bool
+  at_line_end: bool,
+  word_boundary: bool,
+  not_word_boundary: bool
 ) -> void {
   scratch.used = 0
   regex_nfa_upsert_thread(threads, scratch, state, start, captures)
@@ -700,6 +302,11 @@ fn regex_nfa_add_closure(
         },
         case NFALineEndAnchor {} => {
           if at_line_end {
+            regex_nfa_upsert_thread(threads, scratch, transition.to, current_start, current_captures)
+          }
+        },
+        case NFAWordBoundary { negated } => {
+          if (negated && not_word_boundary) || (!negated && word_boundary) {
             regex_nfa_upsert_thread(threads, scratch, transition.to, current_start, current_captures)
           }
         },
@@ -778,7 +385,9 @@ fn regex_nfa_move(
   boundary: i32,
   input_end: i32,
   at_line_start: bool,
-  at_line_end: bool
+  at_line_end: bool,
+  word_boundary: bool,
+  not_word_boundary: bool
 ) -> RegexNFAThreads {
   next.used = 0
   thread_idx := 0
@@ -795,27 +404,27 @@ fn regex_nfa_move(
       transition.symbol match {
         case NFAChar { value::symbol } => {
           if symbol == value {
-            regex_nfa_add_closure(nfa, index, scratch, next, transition.to, current_start, current_captures, boundary, input_end, at_line_start, at_line_end)
+            regex_nfa_add_closure(nfa, index, scratch, next, transition.to, current_start, current_captures, boundary, input_end, at_line_start, at_line_end, word_boundary, not_word_boundary)
           }
         },
         case NFASimpleFoldChar { value::symbol } => {
           if regex_simple_fold_equal(symbol, value) {
-            regex_nfa_add_closure(nfa, index, scratch, next, transition.to, current_start, current_captures, boundary, input_end, at_line_start, at_line_end)
+            regex_nfa_add_closure(nfa, index, scratch, next, transition.to, current_start, current_captures, boundary, input_end, at_line_start, at_line_end, word_boundary, not_word_boundary)
           }
         },
         case NFAAny { include_newline } => {
           if include_newline || regex_char_codepoint(value) != 10 {
-            regex_nfa_add_closure(nfa, index, scratch, next, transition.to, current_start, current_captures, boundary, input_end, at_line_start, at_line_end)
+            regex_nfa_add_closure(nfa, index, scratch, next, transition.to, current_start, current_captures, boundary, input_end, at_line_start, at_line_end, word_boundary, not_word_boundary)
           }
         },
         case NFACharSet { chars, ranges, negated } => {
           if regex_nfa_char_set_matches(chars, ranges, negated, value) {
-            regex_nfa_add_closure(nfa, index, scratch, next, transition.to, current_start, current_captures, boundary, input_end, at_line_start, at_line_end)
+            regex_nfa_add_closure(nfa, index, scratch, next, transition.to, current_start, current_captures, boundary, input_end, at_line_start, at_line_end, word_boundary, not_word_boundary)
           }
         },
         case NFASimpleFoldCharSet { chars, ranges, negated } => {
           if regex_simple_fold_char_set_matches(chars, ranges, negated, value) {
-            regex_nfa_add_closure(nfa, index, scratch, next, transition.to, current_start, current_captures, boundary, input_end, at_line_start, at_line_end)
+            regex_nfa_add_closure(nfa, index, scratch, next, transition.to, current_start, current_captures, boundary, input_end, at_line_start, at_line_end, word_boundary, not_word_boundary)
           }
         },
         case _ => {}
@@ -865,6 +474,13 @@ fn regex_nfa_has_thread_start(threads: RegexNFAThreads, start: i32) -> bool {
   false
 }
 
+## Whether the scalar at `idx` is an ASCII word character; positions outside
+## the input are non-word, so `\b` holds at the text edges next to a word.
+fn regex_word_at(values: Array RegexCodePoint, idx: i32) -> bool {
+  if idx < 0 || idx >= values.len() { return false }
+  is_ascii_word_char(values.read_slot(idx).value)
+}
+
 fn regex_input_start_index(values: Array RegexCodePoint, start: i32) -> i32 {
   idx := 0
   loop {
@@ -899,6 +515,7 @@ fn find_nfa_span(nfa: NFA, index: RegexNFAIndex, haystack: String, start: i32, c
     if idx < values.len() && regex_is_newline(values.read_slot(idx).value) {
       at_line_end = true
     }
+    word_boundary := regex_word_at(values, idx - 1) != regex_word_at(values, idx)
     regex_nfa_add_closure(
       nfa, index, scratch,
       threads,
@@ -908,7 +525,9 @@ fn find_nfa_span(nfa: NFA, index: RegexNFAIndex, haystack: String, start: i32, c
       boundary,
       input_end,
       at_line_start,
-      at_line_end
+      at_line_end,
+      word_boundary,
+      !word_boundary
     )
 
     regex_nfa_accepting_thread(nfa, threads) match {
@@ -931,8 +550,9 @@ fn find_nfa_span(nfa: NFA, index: RegexNFAIndex, haystack: String, start: i32, c
     if idx + 1 < values.len() && regex_is_newline(values.read_slot(idx + 1).value) {
       next_line_end = true
     }
+    next_word_boundary := regex_word_at(values, idx) != regex_word_at(values, idx + 1)
     previous_threads := threads
-    threads = regex_nfa_move(nfa, index, scratch, threads, spare_threads, value.value, value.end, input_end, next_line_start, next_line_end)
+    threads = regex_nfa_move(nfa, index, scratch, threads, spare_threads, value.value, value.end, input_end, next_line_start, next_line_end, next_word_boundary, !next_word_boundary)
     spare_threads = previous_threads
     regex_nfa_accepting_thread(nfa, threads) match {
       case nil => {},

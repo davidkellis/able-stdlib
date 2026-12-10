@@ -1,0 +1,238 @@
+package regex
+
+import able.kernel.{Array, __able_char_from_codepoint}
+
+## Backslash escapes follow RE2 (spec 14.2 "RE2-style"):
+## - `\d \w \s` are the ASCII classes `[0-9]`, `[0-9A-Za-z_]` and `[\t\n\f\r ]`;
+##   `\D \W \S` are their complements over all Unicode scalars.
+## - `\b` / `\B` assert an ASCII word boundary / non-boundary; `\A` / `\z`
+##   assert the absolute start / end of the text regardless of `multiline`.
+## - `\t \n \r \f \v \a`, `\xHH`, `\x{H...}` and octal `\0`, `\0o`, `\0oo` name scalars.
+## - Any escaped ASCII punctuation or symbol is itself.
+## - Backreferences (`\1`..`\9`, `\k<name>`) and Unicode properties (`\p`, `\P`)
+##   are `RegexUnsupportedFeature`; every other escape is `RegexInvalidPattern`.
+
+struct RegexEscapeChar { value: char, next: i32 }
+struct RegexEscapeClass { ranges: Array RegexCharRange, next: i32 }
+struct RegexEscapeAssertion { atom: RegexAtom, next: i32 }
+
+union RegexEscape = RegexEscapeChar | RegexEscapeClass | RegexEscapeAssertion
+
+fn regex_range(start: i32, finish: i32) -> RegexCharRange {
+  RegexCharRange { start: __able_char_from_codepoint(start), end: __able_char_from_codepoint(finish) }
+}
+
+fn regex_digit_ranges() -> Array RegexCharRange {
+  ranges: Array RegexCharRange := Array.with_capacity(1)
+  ranges.push(regex_range(48, 57))
+  ranges
+}
+
+fn regex_space_ranges() -> Array RegexCharRange {
+  ranges: Array RegexCharRange := Array.with_capacity(3)
+  ranges.push(regex_range(9, 10))
+  ranges.push(regex_range(12, 13))
+  ranges.push(regex_range(32, 32))
+  ranges
+}
+
+## `fold` adds the scalars whose simple-fold cycle meets `[0-9A-Za-z_]`
+## (U+017F LATIN SMALL LETTER LONG S and U+212A KELVIN SIGN), so the
+## complement taken for `\W` stays disjoint from `\w` under case folding.
+fn regex_word_ranges(fold: bool) -> Array RegexCharRange {
+  ranges: Array RegexCharRange := Array.with_capacity(6)
+  ranges.push(regex_range(48, 57))
+  ranges.push(regex_range(65, 90))
+  ranges.push(regex_range(95, 95))
+  ranges.push(regex_range(97, 122))
+  if fold {
+    ranges.push(regex_range(0x17F, 0x17F))
+    ranges.push(regex_range(0x212A, 0x212A))
+  }
+  ranges
+}
+
+## Complement of sorted, disjoint ranges over the Unicode scalar values.
+fn regex_complement_ranges(ranges: Array RegexCharRange) -> Array RegexCharRange {
+  result: Array RegexCharRange := Array.with_capacity(ranges.len() + 1)
+  next := 0
+  idx := 0
+  loop {
+    if idx >= ranges.len() { break }
+    range := ranges.read_slot(idx)
+    first := regex_char_codepoint(range.start)
+    if first > next { regex_push_scalar_range(result, next, first - 1) }
+    next = regex_char_codepoint(range.end) + 1
+    idx = idx + 1
+  }
+  if next <= 0x10FFFF { regex_push_scalar_range(result, next, 0x10FFFF) }
+  result
+}
+
+## Pushes [start, finish] minus the surrogate block, which holds no scalars.
+fn regex_push_scalar_range(result: Array RegexCharRange, start: i32, finish: i32) -> void {
+  if finish < 0xD800 || start > 0xDFFF {
+    result.push(regex_range(start, finish))
+    return
+  }
+  if start < 0xD800 { result.push(regex_range(start, 0xD7FF)) }
+  if finish > 0xDFFF { result.push(regex_range(0xE000, finish)) }
+}
+
+fn regex_perl_class(letter: i32, fold: bool) -> ?Array RegexCharRange {
+  if letter == 100 { return regex_digit_ranges() }
+  if letter == 68 { return regex_complement_ranges(regex_digit_ranges()) }
+  if letter == 115 { return regex_space_ranges() }
+  if letter == 83 { return regex_complement_ranges(regex_space_ranges()) }
+  if letter == 119 { return regex_word_ranges(false) }
+  if letter == 87 { return regex_complement_ranges(regex_word_ranges(fold)) }
+  nil
+}
+
+fn regex_hex_value(codepoint: i32) -> i32 {
+  if codepoint >= 48 && codepoint <= 57 { return codepoint - 48 }
+  if codepoint >= 65 && codepoint <= 70 { return codepoint - 55 }
+  if codepoint >= 97 && codepoint <= 102 { return codepoint - 87 }
+  -1
+}
+
+fn regex_is_ascii_alnum(codepoint: i32) -> bool {
+  (codepoint >= 48 && codepoint <= 57) ||
+    (codepoint >= 65 && codepoint <= 90) ||
+    (codepoint >= 97 && codepoint <= 122)
+}
+
+fn regex_scalar_escape(value: i32, next: i32, source: RegexCodePoint, last: RegexCodePoint) -> RegexEscapeChar | RegexInvalidPattern {
+  if value > 0x10FFFF || (value >= 0xD800 && value <= 0xDFFF) {
+    return invalid_pattern("escape names an invalid Unicode scalar", source.start, last.end)
+  }
+  RegexEscapeChar { value: __able_char_from_codepoint(value), next }
+}
+
+## `\x{H...}` (one to six hex digits) or `\xHH` (exactly two). `start` indexes the `x`.
+fn parse_regex_hex_escape(chars: Array RegexCodePoint, start: i32, source: RegexCodePoint) -> RegexEscapeChar | RegexInvalidPattern {
+  idx := start + 1
+  if idx < chars.len() && regex_char_codepoint(chars.read_slot(idx).value) == 123 {
+    idx = idx + 1
+    value := 0
+    digits := 0
+    loop {
+      if idx >= chars.len() {
+        return invalid_pattern("unterminated hex escape", source.start, regex_codepoints_end(chars))
+      }
+      current := regex_char_codepoint(chars.read_slot(idx).value)
+      if current == 125 { break }
+      digit := regex_hex_value(current)
+      if digit < 0 || digits >= 6 {
+        return invalid_pattern("invalid hex escape", source.start, chars.read_slot(idx).end)
+      }
+      value = value * 16 + digit
+      digits = digits + 1
+      idx = idx + 1
+    }
+    if digits == 0 {
+      return invalid_pattern("invalid hex escape", source.start, chars.read_slot(idx).end)
+    }
+    return regex_scalar_escape(value, idx + 1, source, chars.read_slot(idx))
+  }
+  if idx + 1 >= chars.len() {
+    return invalid_pattern("invalid hex escape", source.start, regex_codepoints_end(chars))
+  }
+  high := regex_hex_value(regex_char_codepoint(chars.read_slot(idx).value))
+  low := regex_hex_value(regex_char_codepoint(chars.read_slot(idx + 1).value))
+  if high < 0 || low < 0 {
+    return invalid_pattern("invalid hex escape", source.start, chars.read_slot(idx + 1).end)
+  }
+  regex_scalar_escape(high * 16 + low, idx + 2, source, chars.read_slot(idx + 1))
+}
+
+## `\0` followed by up to two more octal digits. `start` indexes the `0`.
+fn parse_regex_octal_escape(chars: Array RegexCodePoint, start: i32) -> RegexEscapeChar {
+  value := 0
+  idx := start + 1
+  loop {
+    if idx >= chars.len() || idx > start + 2 { break }
+    digit := regex_char_codepoint(chars.read_slot(idx).value)
+    if digit < 48 || digit > 55 { break }
+    value = value * 8 + (digit - 48)
+    idx = idx + 1
+  }
+  RegexEscapeChar { value: __able_char_from_codepoint(value), next: idx }
+}
+
+fn regex_control_escape(letter: i32) -> i32 {
+  if letter == 116 { return 9 }
+  if letter == 110 { return 10 }
+  if letter == 114 { return 13 }
+  if letter == 102 { return 12 }
+  if letter == 118 { return 11 }
+  if letter == 97 { return 7 }
+  -1
+}
+
+## Parses the escape whose backslash is at `start`. `in_class` rejects the
+## zero-width assertions; `fold` (case-insensitive) selects the folded
+## complement for `\W`.
+fn parse_regex_escape(
+  chars: Array RegexCodePoint,
+  start: i32,
+  in_class: bool,
+  fold: bool
+) -> RegexEscape | RegexInvalidPattern | RegexUnsupportedFeature {
+  source := chars.read_slot(start)
+  idx := start + 1
+  if idx >= chars.len() {
+    return invalid_pattern("dangling escape", source.start, source.end)
+  }
+  escaped := chars.read_slot(idx)
+  letter := regex_char_codepoint(escaped.value)
+  next := idx + 1
+
+  regex_perl_class(letter, fold) match {
+    case ranges: Array RegexCharRange => { return RegexEscapeClass { ranges, next } },
+    case nil => {}
+  }
+  control := regex_control_escape(letter)
+  if control >= 0 {
+    return RegexEscapeChar { value: __able_char_from_codepoint(control), next }
+  }
+  if letter == 98 || letter == 66 || letter == 65 || letter == 122 {
+    if in_class {
+      return invalid_pattern("assertion escape is not allowed in a character class", source.start, escaped.end)
+    }
+    if letter == 65 { return RegexEscapeAssertion { atom: RegexTextStartAtom {}, next } }
+    if letter == 122 { return RegexEscapeAssertion { atom: RegexTextEndAtom {}, next } }
+    return RegexEscapeAssertion { atom: RegexWordBoundaryAtom { negated: letter == 66 }, next }
+  }
+  if letter == 120 {
+    return parse_regex_hex_escape(chars, idx, source)
+  }
+  if letter == 48 {
+    return parse_regex_octal_escape(chars, idx)
+  }
+  if (letter >= 49 && letter <= 57) || letter == 107 {
+    return RegexUnsupportedFeature {
+      message: "regex backreferences are not supported",
+      hint: "RE2-style matching runs in linear time and cannot refer back to captured text"
+    }
+  }
+  if letter == 112 || letter == 80 {
+    return RegexUnsupportedFeature {
+      message: "regex Unicode property classes are not supported",
+      hint: "use explicit character ranges"
+    }
+  }
+  if letter < 128 && !regex_is_ascii_alnum(letter) {
+    return RegexEscapeChar { value: escaped.value, next }
+  }
+  invalid_pattern("invalid escape sequence", source.start, escaped.end)
+}
+
+fn regex_append_ranges(target: Array RegexCharRange, source: Array RegexCharRange) -> void {
+  idx := 0
+  loop {
+    if idx >= source.len() { break }
+    target.push(source.read_slot(idx))
+    idx = idx + 1
+  }
+}

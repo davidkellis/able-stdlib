@@ -44,6 +44,11 @@ struct RegexLiteralAtom { value: char }
 struct RegexAnyAtom {}
 struct RegexStartAnchorAtom {}
 struct RegexEndAnchorAtom {}
+## `\A` and `\z`: absolute text start/end, unaffected by `multiline`.
+struct RegexTextStartAtom {}
+struct RegexTextEndAtom {}
+## `\b` (ASCII word boundary) or `\B` when `negated`.
+struct RegexWordBoundaryAtom { negated: bool }
 struct RegexCharRange { start: char, end: char }
 struct RegexCharClassAtom {
   chars: Array char,
@@ -56,6 +61,9 @@ union RegexAtom =
   RegexAnyAtom |
   RegexStartAnchorAtom |
   RegexEndAnchorAtom |
+  RegexTextStartAtom |
+  RegexTextEndAtom |
+  RegexWordBoundaryAtom |
   RegexCharClassAtom
 
 struct RegexEmptyExpression {}
@@ -165,8 +173,8 @@ fn invalid_pattern(message: String, start: i32, end: i32) -> RegexInvalidPattern
   RegexInvalidPattern { message, span: Span { start: to_u64(start), end: to_u64(end) } }
 }
 
-fn parse_expression(pattern: String) -> RegexParsedExpression | Error {
-  parse_regex_expression(pattern)
+fn parse_expression(pattern: String, options: RegexOptions) -> RegexParsedExpression | Error {
+  parse_regex_expression(pattern, options.case_insensitive)
 }
 
 fn find_token_match(program: NFA, index: RegexNFAIndex, haystack: String, start: i32, capture_count: i32) -> ?RegexNFAMatch {
@@ -309,7 +317,7 @@ methods Regex {
   fn compile_with_options(pattern: String, options: RegexOptions) -> Regex | Error {
     validate_options(options) match {
       case err: RegexUnsupportedFeature => err,
-      case nil => parse_expression(pattern) match {
+      case nil => parse_expression(pattern, options) match {
         case err: Error => err,
       case parsed: RegexParsedExpression => {
         nfa := compile_expression_nfa(parsed.expression, options)

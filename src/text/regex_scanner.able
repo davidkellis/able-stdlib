@@ -3,6 +3,7 @@ package regex
 import able.kernel.{Array, __able_String_from_builtin, __able_String_to_builtin}
 import able.core.interfaces.{Error}
 import able.core.iteration.{IteratorEnd}
+import able.text.automata.{is_ascii_word_char}
 
 struct RegexScannerClosed {
   message: String
@@ -67,12 +68,31 @@ fn regex_scanner_at_line_start(previous: ?char) -> bool {
   }
 }
 
+## Word-boundary flags at the position between `previous` and `next`. An
+## unknown next scalar (`next_known` false: the chunk ended) passes neither
+## `\b` nor `\B`; the next feed or flush recloses threads once it is known.
+struct RegexScannerWordFlags { boundary: bool, not_boundary: bool }
+
+fn regex_scanner_word_flags(previous: ?char, next: ?char, next_known: bool) -> RegexScannerWordFlags {
+  if !next_known { return RegexScannerWordFlags { boundary: false, not_boundary: false } }
+  before := previous match {
+    case nil => false,
+    case value: char => is_ascii_word_char(value)
+  }
+  after := next match {
+    case nil => false,
+    case value: char => is_ascii_word_char(value)
+  }
+  RegexScannerWordFlags { boundary: before != after, not_boundary: before == after }
+}
+
 fn regex_scanner_reclose_threads(
   scanner: RegexScanner,
   boundary: i32,
   input_end: i32,
   at_line_start: bool,
-  at_line_end: bool
+  at_line_end: bool,
+  word: RegexScannerWordFlags
 ) -> void {
   old_threads := scanner.threads
   scanner.spare_threads.used = 0
@@ -90,7 +110,9 @@ fn regex_scanner_reclose_threads(
       boundary,
       input_end,
       at_line_start,
-      at_line_end
+      at_line_end,
+      word.boundary,
+      word.not_boundary
     )
     idx = idx + 1
   }
@@ -301,8 +323,9 @@ methods RegexScanner {
       value := self.values.read_slot(idx)
       at_line_start := regex_scanner_at_line_start(self.previous)
       at_line_end := regex_is_newline(value.value)
+      word := regex_scanner_word_flags(self.previous, value.value, true)
       if idx == start_idx {
-        regex_scanner_reclose_threads(self, value.start, -1, at_line_start, at_line_end)
+        regex_scanner_reclose_threads(self, value.start, -1, at_line_start, at_line_end, word)
       }
       regex_nfa_add_closure(
         self.regex.program.nfa,
@@ -315,15 +338,20 @@ methods RegexScanner {
         value.start,
         -1,
         at_line_start,
-        at_line_end
+        at_line_end,
+        word.boundary,
+        word.not_boundary
       )
       regex_scanner_consider_accept(self, value.start)
 
       next_line_start := regex_is_newline(value.value)
       next_line_end := false
+      next_value: ?char := nil
       if idx + 1 < self.values.len() {
         next_line_end = regex_is_newline(self.values.read_slot(idx + 1).value)
+        next_value = self.values.read_slot(idx + 1).value
       }
+      next_word := regex_scanner_word_flags(value.value, next_value, idx + 1 < self.values.len())
       previous_threads := self.threads
       self.threads = regex_nfa_move(
         self.regex.program.nfa,
@@ -335,7 +363,9 @@ methods RegexScanner {
         value.end,
         -1,
         next_line_start,
-        next_line_end
+        next_line_end,
+        next_word.boundary,
+        next_word.not_boundary
       )
       self.spare_threads = previous_threads
       self.previous = value.value
@@ -350,7 +380,8 @@ methods RegexScanner {
     if self.finished { return }
     boundary := regex_scanner_input_end(self)
     at_line_start := regex_scanner_at_line_start(self.previous)
-    regex_scanner_reclose_threads(self, boundary, boundary, at_line_start, false)
+    word := regex_scanner_word_flags(self.previous, nil, true)
+    regex_scanner_reclose_threads(self, boundary, boundary, at_line_start, false, word)
     regex_nfa_add_closure(
       self.regex.program.nfa,
       self.regex.program.transition_index,
@@ -362,7 +393,9 @@ methods RegexScanner {
       boundary,
       boundary,
       at_line_start,
-      false
+      false,
+      word.boundary,
+      word.not_boundary
     )
     regex_scanner_consider_accept(self, boundary)
     regex_scanner_finalize_eof(self, boundary)

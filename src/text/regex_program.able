@@ -2,7 +2,7 @@ package regex
 
 import able.kernel.{Array}
 import able.core.interfaces.{Error}
-import able.text.automata.{NFA, DFA, AutomataError, NFATransition, NFASymbol, NFAEpsilon, NFAStartAnchor, NFAEndAnchor, NFALineStartAnchor, NFALineEndAnchor, NFAGroupStart, NFAGroupEnd, NFAChar, NFASimpleFoldChar, NFAAny, NFACharRange, NFACharSet, NFASimpleFoldCharSet}
+import able.text.automata.{NFA, DFA, AutomataError, NFATransition, NFASymbol, NFAEpsilon, NFAStartAnchor, NFAEndAnchor, NFALineStartAnchor, NFALineEndAnchor, NFAWordBoundary, NFAGroupStart, NFAGroupEnd, NFAChar, NFASimpleFoldChar, NFAAny, NFACharRange, NFACharSet, NFASimpleFoldCharSet}
 
 struct RegexProgram {
   nfa: NFA,
@@ -54,6 +54,7 @@ fn regex_program_clone_symbol(symbol: NFASymbol) -> NFASymbol {
     case NFAEndAnchor {} => NFAEndAnchor {},
     case NFALineStartAnchor {} => NFALineStartAnchor {},
     case NFALineEndAnchor {} => NFALineEndAnchor {},
+    case NFAWordBoundary { negated } => NFAWordBoundary { negated },
     case NFAGroupStart { group_index } => NFAGroupStart { group_index },
     case NFAGroupEnd { group_index } => NFAGroupEnd { group_index },
     case NFAChar { value } => NFAChar { value },
