@@ -1,0 +1,303 @@
+package net
+
+## Go host bridge for able.net. Bodies marked `//able:blocking` may wait on
+## the network; the Go runtimes park the calling task while they run.
+
+prelude go {
+import (
+  "errors"
+  "io"
+  "net"
+  "os"
+  "sort"
+  "strconv"
+  "syscall"
+  "time"
+)
+
+type ableNetConn struct {
+  conn        *net.TCPConn
+  readTimeout time.Duration
+}
+
+type ableNetUDP struct {
+  conn        *net.UDPConn
+  readTimeout time.Duration
+}
+
+func ableNetErrorKind(err error) string {
+  var dnsErr *net.DNSError
+  switch {
+  case errors.Is(err, net.ErrClosed):
+    return "Closed"
+  case errors.Is(err, os.ErrDeadlineExceeded) || os.IsTimeout(err):
+    return "TimedOut"
+  case errors.Is(err, syscall.ECONNREFUSED):
+    return "ConnectionRefused"
+  case errors.Is(err, syscall.ECONNRESET):
+    return "ConnectionReset"
+  case errors.Is(err, syscall.ECONNABORTED):
+    return "ConnectionAborted"
+  case errors.Is(err, syscall.EADDRINUSE):
+    return "AddrInUse"
+  case errors.Is(err, syscall.EADDRNOTAVAIL):
+    return "AddrNotAvailable"
+  case errors.Is(err, syscall.EPIPE):
+    return "BrokenPipe"
+  case errors.As(err, &dnsErr):
+    return "HostNotFound"
+  case errors.Is(err, syscall.EINVAL):
+    return "InvalidInput"
+  default:
+    return "Other"
+  }
+}
+
+func ableNetError(err error) map[string]any {
+  return map[string]any{"kind": ableNetErrorKind(err), "message": err.Error()}
+}
+
+func ableNetInvalid(message string) map[string]any {
+  return map[string]any{"kind": "InvalidInput", "message": message}
+}
+
+func ableNetAddrText(addr net.Addr) string {
+  switch a := addr.(type) {
+  case *net.TCPAddr:
+    return a.IP.String() + "|" + strconv.Itoa(a.Port)
+  case *net.UDPAddr:
+    return a.IP.String() + "|" + strconv.Itoa(a.Port)
+  }
+  return "0.0.0.0|0"
+}
+
+func ableNetJoin(ip string, port int32) string {
+  return net.JoinHostPort(ip, strconv.Itoa(int(port)))
+}
+}
+
+extern go fn net_lookup(host: String) -> NetError | Array String {
+  //able:blocking
+  ips, err := net.LookupIP(host)
+  if err != nil {
+    return ableNetError(err)
+  }
+  sort.SliceStable(ips, func(a, b int) bool { return ips[a].To4() != nil && ips[b].To4() == nil })
+  out := make([]string, 0, len(ips))
+  for _, ip := range ips {
+    out = append(out, ip.String())
+  }
+  return out
+}
+
+extern go fn net_tcp_listen(ip: String, port: i32) -> NetError | IoHandle {
+  listener, err := net.Listen("tcp", ableNetJoin(ip, port))
+  if err != nil {
+    return ableNetError(err)
+  }
+  return listener.(*net.TCPListener)
+}
+
+extern go fn net_tcp_accept(listener: IoHandle) -> NetError | IoHandle {
+  //able:blocking
+  l, ok := listener.(*net.TCPListener)
+  if !ok {
+    return ableNetInvalid("not a TCP listener")
+  }
+  conn, err := l.AcceptTCP()
+  if err != nil {
+    return ableNetError(err)
+  }
+  return &ableNetConn{conn: conn}
+}
+
+extern go fn net_tcp_connect(ip: String, port: i32, timeout_nanos: i64) -> NetError | IoHandle {
+  //able:blocking
+  dialer := net.Dialer{Timeout: time.Duration(timeout_nanos)}
+  conn, err := dialer.Dial("tcp", ableNetJoin(ip, port))
+  if err != nil {
+    return ableNetError(err)
+  }
+  return &ableNetConn{conn: conn.(*net.TCPConn)}
+}
+
+extern go fn net_tcp_read(stream: IoHandle, max_bytes: i32) -> NetError | Array u8 {
+  //able:blocking
+  c, ok := stream.(*ableNetConn)
+  if !ok {
+    return ableNetInvalid("not a TCP stream")
+  }
+  if max_bytes <= 0 {
+    return []byte{}
+  }
+  if c.readTimeout > 0 {
+    c.conn.SetReadDeadline(time.Now().Add(c.readTimeout))
+  }
+  buf := make([]byte, max_bytes)
+  n, err := c.conn.Read(buf)
+  if n > 0 {
+    return buf[:n]
+  }
+  if err != nil && !errors.Is(err, io.EOF) {
+    return ableNetError(err)
+  }
+  return []byte{}
+}
+
+extern go fn net_tcp_write(stream: IoHandle, bytes: Array u8) -> NetError | void {
+  //able:blocking
+  c, ok := stream.(*ableNetConn)
+  if !ok {
+    return ableNetInvalid("not a TCP stream")
+  }
+  if _, err := c.conn.Write(bytes); err != nil {
+    return ableNetError(err)
+  }
+  return nil
+}
+
+extern go fn net_close(handle: IoHandle) -> NetError | void {
+  var err error
+  switch h := handle.(type) {
+  case *net.TCPListener:
+    err = h.Close()
+  case *ableNetConn:
+    err = h.conn.Close()
+  case *ableNetUDP:
+    err = h.conn.Close()
+  default:
+    return ableNetInvalid("not a socket")
+  }
+  if err != nil {
+    return ableNetError(err)
+  }
+  return nil
+}
+
+extern go fn net_tcp_shutdown(stream: IoHandle, how: i32) -> NetError | void {
+  c, ok := stream.(*ableNetConn)
+  if !ok {
+    return ableNetInvalid("not a TCP stream")
+  }
+  var err error
+  switch how {
+  case 0:
+    err = c.conn.CloseRead()
+  case 1:
+    err = c.conn.CloseWrite()
+  default:
+    err = c.conn.CloseRead()
+    if err == nil {
+      err = c.conn.CloseWrite()
+    }
+  }
+  if err != nil {
+    return ableNetError(err)
+  }
+  return nil
+}
+
+extern go fn net_tcp_set_nodelay(stream: IoHandle, enabled: bool) -> NetError | void {
+  c, ok := stream.(*ableNetConn)
+  if !ok {
+    return ableNetInvalid("not a TCP stream")
+  }
+  if err := c.conn.SetNoDelay(enabled); err != nil {
+    return ableNetError(err)
+  }
+  return nil
+}
+
+extern go fn net_set_read_timeout(handle: IoHandle, nanos: i64) -> NetError | void {
+  switch h := handle.(type) {
+  case *ableNetConn:
+    h.readTimeout = time.Duration(nanos)
+    if nanos <= 0 {
+      h.conn.SetReadDeadline(time.Time{})
+    }
+  case *ableNetUDP:
+    h.readTimeout = time.Duration(nanos)
+    if nanos <= 0 {
+      h.conn.SetReadDeadline(time.Time{})
+    }
+  default:
+    return ableNetInvalid("not a socket")
+  }
+  return nil
+}
+
+extern go fn net_local_addr(handle: IoHandle) -> String {
+  switch h := handle.(type) {
+  case *net.TCPListener:
+    return ableNetAddrText(h.Addr())
+  case *ableNetConn:
+    return ableNetAddrText(h.conn.LocalAddr())
+  case *ableNetUDP:
+    return ableNetAddrText(h.conn.LocalAddr())
+  }
+  return "0.0.0.0|0"
+}
+
+extern go fn net_peer_addr(handle: IoHandle) -> String {
+  if h, ok := handle.(*ableNetConn); ok {
+    return ableNetAddrText(h.conn.RemoteAddr())
+  }
+  return "0.0.0.0|0"
+}
+
+extern go fn net_udp_bind(ip: String, port: i32) -> NetError | IoHandle {
+  addr, err := net.ResolveUDPAddr("udp", ableNetJoin(ip, port))
+  if err != nil {
+    return ableNetError(err)
+  }
+  conn, err := net.ListenUDP("udp", addr)
+  if err != nil {
+    return ableNetError(err)
+  }
+  return &ableNetUDP{conn: conn}
+}
+
+extern go fn net_udp_send_to(socket: IoHandle, bytes: Array u8, ip: String, port: i32) -> NetError | i32 {
+  //able:blocking
+  s, ok := socket.(*ableNetUDP)
+  if !ok {
+    return ableNetInvalid("not a UDP socket")
+  }
+  target := &net.UDPAddr{IP: net.ParseIP(ip), Port: int(port)}
+  n, err := s.conn.WriteToUDP(bytes, target)
+  if err != nil {
+    return ableNetError(err)
+  }
+  return int32(n)
+}
+
+## The datagram with a sender header: address length (4 or 16), address,
+## port (big endian u16), then the payload.
+extern go fn net_udp_recv_from(socket: IoHandle, max_bytes: i32) -> NetError | Array u8 {
+  //able:blocking
+  s, ok := socket.(*ableNetUDP)
+  if !ok {
+    return ableNetInvalid("not a UDP socket")
+  }
+  if s.readTimeout > 0 {
+    s.conn.SetReadDeadline(time.Now().Add(s.readTimeout))
+  }
+  if max_bytes < 0 {
+    max_bytes = 0
+  }
+  buf := make([]byte, 19+int(max_bytes))
+  n, from, err := s.conn.ReadFromUDP(buf[19:])
+  if err != nil {
+    return ableNetError(err)
+  }
+  ip := from.IP.To4()
+  if ip == nil {
+    ip = from.IP.To16()
+  }
+  start := 19 - 3 - len(ip)
+  buf[start] = byte(len(ip))
+  copy(buf[start+1:], ip)
+  buf[start+1+len(ip)] = byte(from.Port >> 8)
+  buf[start+2+len(ip)] = byte(from.Port)
+  return buf[start : 19+n]
+}

@@ -1,0 +1,168 @@
+package net_tcp_specs
+
+import able.spec.*
+import able.kernel.{Array}
+import able.collections.array
+import able.time.{Duration}
+import able.net.{TcpListener, TcpStream, SocketAddr, IpAddr, NetError, ShutdownWrite, ShutdownBoth, Closed, TimedOut, ConnectionRefused, InvalidInput}
+
+fn kind_of(result: NetError | TcpStream) -> String {
+  result match {
+    case error: NetError => error.kind match {
+      case _: ConnectionRefused => "refused",
+      case _: TimedOut => "timed out",
+      case _: Closed => "closed",
+      case _: InvalidInput => "invalid",
+      case _ => `other: ${error.message}`
+    },
+    case _: TcpStream => "connected"
+  }
+}
+
+## Echoes every byte of one connection back until the peer shuts down.
+fn echo_once(listener: TcpListener) -> i32 {
+  conn := listener.accept()!!
+  total := 0
+  loop {
+    chunk := conn.read(4096)!!
+    if chunk.is_empty() { break }
+    conn.write(chunk)!!
+    total = total + chunk.len()
+  }
+  conn.close()!!
+  total
+}
+
+describe("able.net TCP") { suite =>
+  suite.it("binds to a free loopback port") { _ctx =>
+    listener := TcpListener.bind(SocketAddr.localhost(0))!!
+    addr := listener.local_addr()
+    expect(addr.ip.is_loopback()).to(eq(true))
+    expect(addr.port > 0).to(eq(true))
+    listener.close()!!
+  }
+
+  suite.it("echoes bytes and strings through a server task") { _ctx =>
+    listener := TcpListener.bind(SocketAddr.localhost(0))!!
+    server := spawn { echo_once(listener) }
+    client := TcpStream.connect(listener.local_addr())!!
+    client.set_nodelay(true)!!
+    expect(client.peer_addr() == listener.local_addr()).to(eq(true))
+    expect(client.local_addr().port > 0).to(eq(true))
+    client.write_string("héllo ")!!
+    client.write([1_u8, 2_u8, 255_u8])!!
+    client.shutdown(ShutdownWrite {})!!
+    echoed := client.read_to_end()!!
+    expect(echoed.len()).to(eq(10))
+    expect(echoed.read_slot(7)).to(eq(1_u8))
+    expect(echoed.read_slot(9)).to(eq(255_u8))
+    expect(server.value()!!).to(eq(10))
+    client.close()!!
+    listener.close()!!
+  }
+
+  suite.it("moves a large payload in both directions") { _ctx =>
+    listener := TcpListener.bind(SocketAddr.localhost(0))!!
+    server := spawn { echo_once(listener) }
+    client := TcpStream.connect_timeout(listener.local_addr(), Duration.from_secs(5))!!
+    payload: Array u8 := Array.with_capacity(300000)
+    for index in 0...300000 { payload.push((index % 251) as u8) }
+    writer := spawn {
+      client.write(payload)!!
+      client.shutdown(ShutdownWrite {})!!
+      true
+    }
+    echoed := client.read_to_end()!!
+    expect(writer.value()!!).to(eq(true))
+    expect(server.value()!!).to(eq(300000))
+    expect(echoed.len()).to(eq(300000))
+    expect(echoed == payload).to(eq(true))
+    client.close()!!
+    listener.close()!!
+  }
+
+  suite.it("serves several clients concurrently") { _ctx =>
+    listener := TcpListener.bind(SocketAddr.localhost(0))!!
+    server := spawn {
+      handlers: Array (Future i32) := Array.new()
+      for _ in 0...3 {
+        conn := listener.accept()!!
+        handlers.push(spawn {
+          text := conn.read_to_string()!!
+          conn.write_string(`<${text}>`)!!
+          conn.close()!!
+          1
+        })
+      }
+      total := 0
+      for handler in handlers { total = total + handler.value()!! }
+      total
+    }
+    clients: Array (Future String) := Array.new()
+    for name in ["a", "bb", "ccc"] {
+      clients.push(spawn {
+        stream := TcpStream.connect(listener.local_addr())!!
+        stream.write_string(name)!!
+        stream.shutdown(ShutdownWrite {})!!
+        reply := stream.read_to_string()!!
+        stream.close()!!
+        reply
+      })
+    }
+    replies: Array String := Array.new()
+    for client in clients { replies.push(client.value()!!) }
+    expect(replies.read_slot(0)).to(eq("<a>"))
+    expect(replies.read_slot(1)).to(eq("<bb>"))
+    expect(replies.read_slot(2)).to(eq("<ccc>"))
+    expect(server.value()!!).to(eq(3))
+    listener.close()!!
+  }
+
+  suite.it("reports refused connections, timeouts and closed sockets") { _ctx =>
+    listener := TcpListener.bind(SocketAddr.localhost(0))!!
+    addr := listener.local_addr()
+    listener.close()!!
+    expect(kind_of(TcpStream.connect(addr))).to(eq("refused"))
+    expect(kind_of(TcpStream.connect(SocketAddr.new(IpAddr.localhost(), 70000)))).to(eq("invalid"))
+
+    open := TcpListener.bind(SocketAddr.localhost(0))!!
+    client := TcpStream.connect(open.local_addr())!!
+    peer := open.accept()!!
+    client.set_read_timeout(Duration.from_millis(50))!!
+    timed_out := client.read(16) match {
+      case error: NetError => error.kind match { case _: TimedOut => true, case _ => false },
+      case _ => false
+    }
+    expect(timed_out).to(eq(true))
+    peer.write_string("late")!!
+    expect(client.read(16)!!.len()).to(eq(4))
+    client.set_read_timeout(nil)!!
+    peer.close()!!
+    expect(client.read(16)!!.is_empty()).to(eq(true))
+    client.close()!!
+    after_close := client.read(16) match {
+      case _: NetError => true,
+      case _ => false
+    }
+    expect(after_close).to(eq(true))
+    open.close()!!
+  }
+
+  suite.it("stops a blocked accept when the listener closes") { _ctx =>
+    listener := TcpListener.bind(SocketAddr.localhost(0))!!
+    waiting := spawn {
+      listener.accept() match {
+        case error: NetError => error.kind match { case _: Closed => "closed", case _ => `other: ${error.message}` },
+        case _: TcpStream => "accepted"
+      }
+    }
+    closer := spawn {
+      ## Let the accept start first; the outcome is the same either way.
+      future_yield()
+      listener.close()!!
+      true
+    }
+    expect(closer.value()!!).to(eq(true))
+    expect(waiting.value()!!).to(eq("closed"))
+  }
+}
