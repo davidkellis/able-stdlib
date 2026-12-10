@@ -1,0 +1,93 @@
+package net_url_specs
+
+import able.spec.*
+import able.kernel.{Array}
+import able.net.url.{Url, UrlError, QueryParam, parse_query, encode_query}
+
+fn parts(text: String) -> String {
+  Url.parse(text) match {
+    case error: UrlError => `error: ${error.message}`,
+    case url: Url => `${url.scheme}|${url.username}|${url.password}|${url.host}|${url.port}|${url.path}|${url.query}|${url.fragment}`
+  }
+}
+
+fn round_trip(text: String) -> String {
+  Url.parse(text) match {
+    case error: UrlError => `error: ${error.message}`,
+    case url: Url => url.to_string()
+  }
+}
+
+describe("able.net.url") { suite =>
+  suite.it("splits absolute URLs into parts") { _ctx =>
+    expect(parts("https://user:p%40ss@Example.COM:8443/a%20b/c?q=1&r=x+y#frag")).to(eq("https|user|p@ss|example.com|8443|/a%20b/c|q=1&r=x+y|frag"))
+    expect(parts("HTTP://example.com")).to(eq("http|nil|nil|example.com|nil||nil|nil"))
+    expect(parts("http://[::1]:8080/x")).to(eq("http|nil|nil|::1|8080|/x|nil|nil"))
+    expect(parts("http://host:/p")).to(eq("http|nil|nil|host|nil|/p|nil|nil"))
+    expect(parts("mailto:someone@example.com")).to(eq("mailto|nil|nil||nil|someone@example.com|nil|nil"))
+    expect(parts("file:///etc/hosts")).to(eq("file|nil|nil||nil|/etc/hosts|nil|nil"))
+    expect(parts("http://h/p?#")).to(eq("http|nil|nil|h|nil|/p||"))
+  }
+
+  suite.it("accepts relative references") { _ctx =>
+    expect(parts("/just/path?x=1")).to(eq("|nil|nil||nil|/just/path|x=1|nil"))
+    expect(parts("page.html#top")).to(eq("|nil|nil||nil|page.html|nil|top"))
+    expect(parts("//cdn.example/lib.js")).to(eq("|nil|nil|cdn.example|nil|/lib.js|nil|nil"))
+    expect(parts("")).to(eq("|nil|nil||nil||nil|nil"))
+  }
+
+  suite.it("rejects malformed URLs") { _ctx =>
+    expect(parts("http://host:99999/")).to(eq("error: invalid port in URL: http://host:99999/"))
+    expect(parts("http://host:8x/")).to(eq("error: invalid port in URL: http://host:8x/"))
+    expect(parts("http://bad host/")).to(eq("error: invalid character in URL: http://bad host/"))
+    expect(parts("http://[::1/")).to(eq("error: unclosed \"[\" in URL: http://[::1/"))
+    expect(parts("http://[::1]x/")).to(eq("error: unexpected text after \"]\" in URL: http://[::1]x/"))
+    expect(parts("http://us%zzer@h/")).to(eq("error: invalid percent escape at offset 2"))
+  }
+
+  suite.it("formats URLs back to text") { _ctx =>
+    samples := [
+      "https://user:p%40ss@example.com:8443/a%20b/c?q=1&r=x+y#frag",
+      "http://[::1]:8080/",
+      "/just/path?x",
+      "mailto:someone@example.com",
+      "file:///etc/hosts",
+      "http://h/p?#"
+    ]
+    for sample in samples { expect(round_trip(sample)).to(eq(sample)) }
+    expect(round_trip("HTTP://EXAMPLE.com/Path")).to(eq("http://example.com/Path"))
+  }
+
+  suite.it("reads and replaces query parameters") { _ctx =>
+    url := Url.parse("http://h/p?a=1&b=two+words&c=%26&d&&a=2")!!
+    params := url.query_params()!!
+    expect(params.len()).to(eq(5))
+    expect(params.read_slot(1) == QueryParam { name: "b", value: "two words" }).to(eq(true))
+    expect(params.read_slot(3) == QueryParam { name: "d", value: "" }).to(eq(true))
+    expect(url.query_param("a")).to(eq("1"))
+    expect(url.query_param("c")).to(eq("&"))
+    expect(url.query_param("zz")).to(eq(nil))
+    expect(url.port_or_default()).to(eq(80))
+    expect(Url.parse("https://h")!!.port_or_default()).to(eq(443))
+    expect(Url.parse("gopher://h")!!.port_or_default()).to(eq(nil))
+    replaced := url.with_query_params([QueryParam { name: "k", value: "a b&c" }, QueryParam { name: "é", value: "1" }])
+    expect(replaced.to_string()).to(eq("http://h/p?k=a+b%26c&%C3%A9=1"))
+    expect(replaced.request_target()).to(eq("/p?k=a+b%26c&%C3%A9=1"))
+    expect(url.with_query_params([]).query).to(eq(nil))
+    expect(Url.parse("http://h")!!.request_target()).to(eq("/"))
+    expect(Url.parse("http://h/a%20b")!!.decoded_path()!!).to(eq("/a b"))
+    expect(url == Url.parse("http://h/p?a=1&b=two+words&c=%26&d&&a=2")!!).to(eq(true))
+    expect(url == replaced).to(eq(false))
+  }
+
+  suite.it("encodes and decodes query strings") { _ctx =>
+    encoded := encode_query([QueryParam { name: "q", value: "100% sure" }, QueryParam { name: "x", value: "" }])
+    expect(encoded).to(eq("q=100%25+sure&x="))
+    decoded := parse_query(encoded)!!
+    expect(decoded.len()).to(eq(2))
+    expect(decoded.read_slot(0).value).to(eq("100% sure"))
+    expect(parse_query("")!!.len()).to(eq(0))
+    bad := parse_query("a=%G1") match { case _: UrlError => true, case _ => false }
+    expect(bad).to(eq(true))
+  }
+}
