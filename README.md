@@ -22,7 +22,7 @@ Or, if you don't have a manifest, run `able setup` to install the stdlib globall
 ## Modules
 
 - **core** — errors, interfaces (Display, Clone, Eq, Hash, Iterator, etc.), options (Option, Result), iteration, numeric
-- **collections** — Array, HashMap, HashSet, LinkedList, Vector, Deque, Queue, Heap, TreeMap, TreeSet, BitSet, LazySeq
+- **collections** — Array, HashMap, HashSet, LinkedList, Vector, Deque, Queue, Heap, TreeMap, TreeSet, BitSet, LazySeq; [docs/collections.md](docs/collections.md) lists every operation's cost
 - **text** — strings (search, trim, case, split, pad; chars vs graphemes explicit), Unicode char classification, number formatting (`text.format`), RE2-style regex (linear-time NFA; ASCII `\d \w \s \b` escapes; no backreferences), ASCII helpers
 - **numbers** — integer/float parsing (`numbers.parse`), float classification (`numbers.float`), numeric bounds (`numbers.bounds`), BigInt, BigUInt, Rational, extended integer types
 - **concurrency** — Future, Channel, Mutex wrappers

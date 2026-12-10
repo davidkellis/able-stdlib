@@ -4,47 +4,56 @@ import able.core.interfaces.{Clone, Default, Extend}
 import able.kernel.{PartialEq, Eq, Hash, Hasher}
 import able.core.iteration.{Iterable, Iterator, Enumerable}
 
-## A mutable first-in, first-out queue. Operations are amortized O(1).
+## A mutable first-in, first-out queue on a Deque. `enqueue` is amortized
+## O(1); `dequeue`, `peek` and `len` are O(1).
 struct Queue T {
   data: Deque T
 }
 
 methods Queue T {
+  ## O(1).
   fn new() -> Queue T {
     Queue { data: Deque.new() }
   }
 
-  ## A queue of `items`; the first item is dequeued first.
+  ## A queue of `items`; the first item is dequeued first. O(n).
   fn from(items: Iterable T) -> Queue T {
     result: Queue T := Queue.new()
     for item in items { result.enqueue(item) }
     result
   }
 
+  ## O(capacity).
   fn with_capacity(capacity: i32) -> Queue T {
     Queue { data: Deque.with_capacity(capacity) }
   }
 
+  ## Adds `value` at the back. Amortized O(1).
   fn enqueue(self: Self, value: T) -> void {
     self.data.push_back(value)
   }
 
+  ## Removes the front value. O(1).
   fn dequeue(self: Self) -> ?T {
     self.data.pop_front()
   }
 
+  ## The front value. O(1).
   fn peek(self: Self) -> ?T {
     self.data.first()
   }
 
+  ## O(1).
   fn len(self: Self) -> i32 {
     self.data.len()
   }
 
+  ## O(1).
   fn is_empty(self: Self) -> bool {
     self.data.len() == 0
   }
 
+  ## O(capacity).
   fn clear(self: Self) -> void {
     self.data.clear()
   }

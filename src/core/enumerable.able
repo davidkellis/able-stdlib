@@ -1,0 +1,208 @@
+package iteration
+import able.core.interfaces.{Default, Extend, Hash, Eq}
+import able.kernel.{Array, HashMap}
+
+## What a persistent collection's `pop` or `dequeue` returns: the removed
+## element and the collection without it.
+struct Popped T C {
+  value: T,
+  rest: C
+}
+
+## Eager, type-preserving transforms for collections: each builds a new
+## collection of the same kind through Default + Extend (`set.map(f)` is a
+## set). `lazy()` switches to the lazy adapters on Iterator; terminal
+## operations (fold, find, count, min, join, ...) come from Iterable. Each
+## transform visits the elements once and adds them to the new collection,
+## so it costs O(n) times the target's `extend` (O(1) amortized for Array
+## and Deque, O(log32 n) for Vector, expected O(1) for hash sets).
+interface Enumerable A for C _ : Iterable A {
+  ## A new collection of `f` applied to each element.
+  fn map<B>(self: C A, f: A -> B) -> C B
+    where C B: Default + Extend B {
+    acc: C B := C.default()
+    for value in self { acc = acc.extend(f(value)) }
+    acc
+  }
+
+  ## A new collection of the elements for which `predicate` is true.
+  fn filter(self: C A, predicate: A -> bool) -> C A
+    where C A: Default + Extend A {
+    acc: C A := C.default()
+    for value in self {
+      if predicate(value) { acc = acc.extend(value) }
+    }
+    acc
+  }
+
+  ## A new collection of the non-nil results of `f`.
+  fn filter_map<B>(self: C A, f: A -> ?B) -> C B
+    where C B: Default + Extend B {
+    acc: C B := C.default()
+    for value in self {
+      f(value) match {
+        case nil => {},
+        case mapped: B => { acc = acc.extend(mapped) }
+      }
+    }
+    acc
+  }
+
+  ## A new collection of every element of each result of `f`.
+  fn flat_map<B>(self: C A, f: A -> Iterable B) -> C B
+    where C B: Default + Extend B {
+    acc: C B := C.default()
+    for value in self {
+      for inner in f(value) { acc = acc.extend(inner) }
+    }
+    acc
+  }
+
+  ## A new collection of at most the first `count` elements.
+  fn take(self: C A, count: i32) -> C A
+    where C A: Default + Extend A {
+    acc: C A := C.default()
+    remaining := count
+    for value in self {
+      if remaining <= 0 { break }
+      acc = acc.extend(value)
+      remaining = remaining - 1
+    }
+    acc
+  }
+
+  ## A new collection without the first `count` elements.
+  fn drop(self: C A, count: i32) -> C A
+    where C A: Default + Extend A {
+    acc: C A := C.default()
+    skipped := 0
+    for value in self {
+      if skipped < count {
+        skipped = skipped + 1
+      } else {
+        acc = acc.extend(value)
+      }
+    }
+    acc
+  }
+
+  ## A new collection of the leading elements for which `predicate` holds.
+  fn take_while(self: C A, predicate: A -> bool) -> C A
+    where C A: Default + Extend A {
+    acc: C A := C.default()
+    for value in self {
+      if !predicate(value) { break }
+      acc = acc.extend(value)
+    }
+    acc
+  }
+
+  ## A new collection without the leading elements for which `predicate`
+  ## holds.
+  fn drop_while(self: C A, predicate: A -> bool) -> C A
+    where C A: Default + Extend A {
+    acc: C A := C.default()
+    dropping := true
+    for value in self {
+      if dropping && predicate(value) {
+        ## still skipping
+      } else {
+        dropping = false
+        acc = acc.extend(value)
+      }
+    }
+    acc
+  }
+
+  ## Each element with its zero-based index, in an array.
+  fn enumerate(self: C A) -> Array (Indexed A) {
+    self.lazy().enumerate().to_array()
+  }
+
+  ## Corresponding elements of this collection and `other`, in an array; the
+  ## shorter side decides the length.
+  fn zip<B>(self: C A, other: Iterable B) -> Array (Pair A B) {
+    self.lazy().zip(other).to_array()
+  }
+
+  ## The elements in arrays of `size`; the last may be shorter.
+  fn chunks(self: C A, size: i32) -> Array (Array A) {
+    self.lazy().chunks(size).to_array()
+  }
+
+  ## Every run of `size` consecutive elements.
+  fn windows(self: C A, size: i32) -> Array (Array A) {
+    self.lazy().windows(size).to_array()
+  }
+
+  ## A new collection of these elements followed by those of `other`.
+  fn chain(self: C A, other: Iterable A) -> C A
+    where C A: Default + Extend A {
+    acc: C A := C.default()
+    for value in self { acc = acc.extend(value) }
+    for value in other { acc = acc.extend(value) }
+    acc
+  }
+
+  ## A new collection of the first element and every `step`-th one after
+  ## it. Raises if `step` is not positive.
+  fn step_by(self: C A, step: i32) -> C A
+    where C A: Default + Extend A {
+    if step <= 0 { raise "step_by: step must be positive" }
+    acc: C A := C.default()
+    skip := 0
+    for value in self {
+      if skip == 0 {
+        acc = acc.extend(value)
+        skip = step - 1
+      } else {
+        skip = skip - 1
+      }
+    }
+    acc
+  }
+
+  ## A new collection of each running result of `f`, starting from
+  ## `initial` (which is not included).
+  fn scan<B>(self: C A, initial: B, f: (B, A) -> B) -> C B
+    where C B: Default + Extend B {
+    acc: C B := C.default()
+    current := initial
+    for value in self {
+      current = f(current, value)
+      acc = acc.extend(current)
+    }
+    acc
+  }
+
+  ## A new collection of each element the first time it appears. O(n)
+  ## expected, O(distinct) extra space.
+  fn distinct(self: C A) -> C A
+    where A: Hash + Eq, C A: Default + Extend A {
+    acc: C A := C.default()
+    seen: HashMap A bool := HashMap.new()
+    for value in self {
+      if !seen.raw_contains(value) {
+        seen.raw_set(value, true)
+        acc = acc.extend(value)
+      }
+    }
+    acc
+  }
+
+  ## A new collection of each element whose `key` has not been seen before.
+  ## O(n) expected, O(distinct keys) extra space.
+  fn distinct_by<K>(self: C A, key: A -> K) -> C A
+    where K: Hash + Eq, C A: Default + Extend A {
+    acc: C A := C.default()
+    seen: HashMap K bool := HashMap.new()
+    for value in self {
+      k := key(value)
+      if !seen.raw_contains(k) {
+        seen.raw_set(k, true)
+        acc = acc.extend(value)
+      }
+    }
+    acc
+  }
+}

@@ -1,11 +1,15 @@
 package bit_set
 import able.kernel.{Array, KernelHasher, Eq, Hash, Hasher}
 import able.collections.array
+import able.collections.set.{Set}
 import able.core.interfaces.{Default, Extend, Clone}
 import able.core.iteration.{Iterable, Iterator}
 
-## A mutable set of non-negative i32 values stored as bits. Iterates in
-## ascending order.
+## A mutable set of non-negative i32 values stored as one bit each in 64-bit
+## words. Iterates in ascending order. `add`, `remove` and `contains` are
+## O(1) (`add` amortized: it grows the words up to the largest value); `len`
+## and the set algebra are O(words), where words = largest value / 64 + 1.
+## Space is O(largest value / 64), so it suits small, dense values.
 struct BitSet {
   words: Array u64
 }
@@ -91,6 +95,7 @@ methods BitSet {
     true
   }
 
+  ## Adds `bit` when absent, removes it when present. O(1) amortized.
   fn flip(self: Self, bit: i32) -> void {
     if bit < 0 { return }
     if self.contains(bit) {
@@ -100,6 +105,7 @@ methods BitSet {
     }
   }
 
+  ## O(1).
   fn contains(self: Self, bit: i32) -> bool {
     if bit < 0 { return false }
     idx := word_index(bit)
@@ -107,6 +113,7 @@ methods BitSet {
     (self.words.read_slot(idx) .& bit_mask(bit)) != 0
   }
 
+  ## Removes every value, keeping the words. O(words).
   fn clear(self: Self) -> void {
     i := 0
     while i < self.words.len() {
@@ -115,7 +122,7 @@ methods BitSet {
     }
   }
 
-  ## The number of values. O(words).
+  ## The number of values. O(words + values).
   fn len(self: Self) -> i32 {
     total := 0
     for word in self.words {
@@ -127,6 +134,93 @@ methods BitSet {
   fn is_empty(self: Self) -> bool {
     self.words.all { word => word == 0 }
   }
+}
+
+## Set algebra, a word at a time.
+methods BitSet {
+  ## Values in either set, as a new set. O(words).
+  fn union(self: Self, other: BitSet) -> BitSet {
+    longer := if self.words.len() >= other.words.len() { self } else { other }
+    shorter := if self.words.len() >= other.words.len() { other } else { self }
+    result := longer.clone()
+    i := 0
+    while i < shorter.words.len() {
+      result.words.write_slot(i, result.words.read_slot(i) .| shorter.words.read_slot(i))
+      i = i + 1
+    }
+    result
+  }
+
+  ## Values in both sets, as a new set. O(words).
+  fn intersection(self: Self, other: BitSet) -> BitSet {
+    count := if self.words.len() <= other.words.len() { self.words.len() } else { other.words.len() }
+    words: Array u64 := Array.with_capacity(count)
+    i := 0
+    while i < count {
+      words.push(self.words.read_slot(i) .& other.words.read_slot(i))
+      i = i + 1
+    }
+    BitSet { words: words }
+  }
+
+  ## Values in this set but not in `other`, as a new set. O(words).
+  fn difference(self: Self, other: BitSet) -> BitSet {
+    result := self.clone()
+    count := if self.words.len() <= other.words.len() { self.words.len() } else { other.words.len() }
+    i := 0
+    while i < count {
+      result.words.write_slot(i, result.words.read_slot(i) .& .~other.words.read_slot(i))
+      i = i + 1
+    }
+    result
+  }
+
+  ## Values in exactly one of the sets, as a new set. O(words).
+  fn symmetric_difference(self: Self, other: BitSet) -> BitSet {
+    longer := if self.words.len() >= other.words.len() { self } else { other }
+    shorter := if self.words.len() >= other.words.len() { other } else { self }
+    result := longer.clone()
+    i := 0
+    while i < shorter.words.len() {
+      result.words.write_slot(i, result.words.read_slot(i) .^ shorter.words.read_slot(i))
+      i = i + 1
+    }
+    result
+  }
+
+  ## True when every value is also in `other`. O(words).
+  fn is_subset(self: Self, other: BitSet) -> bool {
+    i := 0
+    while i < self.words.len() {
+      mine := self.words.read_slot(i)
+      theirs := if i < other.words.len() { other.words.read_slot(i) } else { 0_u64 }
+      if (mine .& .~theirs) != 0 { return false }
+      i = i + 1
+    }
+    true
+  }
+
+  ## True when every value of `other` is also in this set. O(words).
+  fn is_superset(self: Self, other: BitSet) -> bool { other.is_subset(self) }
+
+  ## True when the sets share no value. O(words).
+  fn is_disjoint(self: Self, other: BitSet) -> bool {
+    count := if self.words.len() <= other.words.len() { self.words.len() } else { other.words.len() }
+    i := 0
+    while i < count {
+      if (self.words.read_slot(i) .& other.words.read_slot(i)) != 0 { return false }
+      i = i + 1
+    }
+    true
+  }
+}
+
+impl Set i32 for BitSet {
+  fn add(self: Self, value: i32) -> bool { self.add(value) }
+  fn remove(self: Self, value: i32) -> bool { self.remove(value) }
+  fn contains(self: Self, value: i32) -> bool { self.contains(value) }
+  fn len(self: Self) -> i32 { self.len() }
+  fn clear(self: Self) -> void { self.clear() }
 }
 
 impl Default for BitSet {

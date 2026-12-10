@@ -1,7 +1,12 @@
 package set
+import able.core.iteration.{Iterable}
 
-## A mutable set.
-interface Set T for S {
+## A mutable set that iterates its values. Implementations choose their
+## element requirements and costs (HashSet: Hash + Eq, O(1) expected;
+## TreeSet: Ord, sorted; BitSet: small non-negative i32). The relations with
+## bodies are written once here in terms of `contains`; concrete sets may
+## answer them faster.
+interface Set T for S : Iterable T {
   ## Adds the value; true when it was not already present.
   fn add(self: Self, value: T) -> bool;
   ## Removes the value; true when it was present.
@@ -10,4 +15,22 @@ interface Set T for S {
   fn len(self: Self) -> i32;
   fn clear(self: Self) -> void;
   fn is_empty(self: Self) -> bool { self.len() == 0 }
+
+  ## True when every value is also in `other`. O(n) lookups in `other`.
+  fn is_subset(self: Self, other: Self) -> bool {
+    if self.len() > other.len() { return false }
+    self.all { value => other.contains(value) }
+  }
+
+  ## True when every value of `other` is also in this set. O(m) lookups.
+  fn is_superset(self: Self, other: Self) -> bool { other.is_subset(self) }
+
+  ## True when the sets share no value. O(min(n, m)) lookups.
+  fn is_disjoint(self: Self, other: Self) -> bool {
+    if self.len() <= other.len() {
+      !self.any { value => other.contains(value) }
+    } else {
+      !other.any { value => self.contains(value) }
+    }
+  }
 }

@@ -1,4 +1,6 @@
 package map
+import able.core.iteration.{Iterable}
+import able.kernel.{Array}
 
 ## One key and its value. Maps iterate their entries.
 struct MapEntry K V {
@@ -6,9 +8,13 @@ struct MapEntry K V {
   value: V
 }
 
-## A mutable map. Implementations choose their key requirements
-## (HashMap: Hash + Eq; TreeMap: Ord).
-interface Map K V for M {
+## A mutable map that iterates its entries. Implementations choose their
+## key requirements and costs (HashMap: Hash + Eq, O(1) expected; TreeMap:
+## Ord, sorted). The operations with bodies are written once here in terms
+## of `get`, `set`, `remove` and iteration, so they cost a small number of
+## those calls each. Concrete maps also offer lazy `keys()` and `values()`;
+## generic code reaches them through iteration (`m.lazy().map { e => e.key }`).
+interface Map K V for M : Iterable (MapEntry K V) {
   fn get(self: Self, key: K) -> ?V;
   fn set(self: Self, key: K, value: V) -> void;
   ## Removes the key, returning its value if it was present.
@@ -16,4 +22,56 @@ interface Map K V for M {
   fn contains(self: Self, key: K) -> bool;
   fn len(self: Self) -> i32;
   fn is_empty(self: Self) -> bool { self.len() == 0 }
+
+  ## The value for `key`, or `fallback` when the key is absent. One lookup.
+  fn get_or(self: Self, key: K, fallback: V) -> V {
+    self.get(key) match {
+      case nil => fallback,
+      case value: V => value
+    }
+  }
+
+  ## The value for `key`; when the key is absent, stores `make()` first and
+  ## returns it. One lookup, plus one store when absent.
+  fn get_or_insert_with(self: Self, key: K, make: () -> V) -> V {
+    self.get(key) match {
+      case nil => {
+        made := make()
+        self.set(key, made)
+        made
+      },
+      case value: V => value
+    }
+  }
+
+  ## Stores `f(current)` for `key`, where `current` is nil when the key is
+  ## absent, and returns the stored value
+  ## (`counts.update(word) { n => (n or { 0 }) + 1 }`). One lookup and one store.
+  fn update(self: Self, key: K, f: ?V -> V) -> V {
+    updated := f(self.get(key))
+    self.set(key, updated)
+    updated
+  }
+
+  ## Keeps only the entries for which `predicate` is true. O(n) visits plus
+  ## one `remove` per dropped entry.
+  fn retain(self: Self, predicate: MapEntry K V -> bool) -> void {
+    doomed: Array K := Array.new()
+    for entry: MapEntry K V in self {
+      if !predicate(entry) { doomed.push(entry.key) }
+    }
+    for key in doomed { self.remove(key) }
+  }
+
+  ## Stores every entry of `other`; when a key is already present the stored
+  ## value becomes `combine(current, incoming)`. One lookup and one store per
+  ## entry of `other`.
+  fn merge(self: Self, other: Iterable (MapEntry K V), combine: (V, V) -> V) -> void {
+    for entry: MapEntry K V in other {
+      self.get(entry.key) match {
+        case nil => self.set(entry.key, entry.value),
+        case current: V => self.set(entry.key, combine(current, entry.value))
+      }
+    }
+  }
 }
