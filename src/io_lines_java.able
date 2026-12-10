@@ -16,15 +16,32 @@ extern java fn io_java_line_invalid(state: IoHandle) -> ?Array u8 {
   return ((FileText.Reader)state).invalidBytes();
 }
 
-fn io_native_read_line(state: IoHandle) -> ?String {
+## Bytes the JVM line scanner has read ahead, then fresh reads; nil at EOF.
+extern java fn io_java_line_read(state: IoHandle, max_bytes: i32) -> !(?Array u8) {
+  try { return ((FileText.Reader)state).read(max_bytes); }
+  catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
+}
+
+fn io_native_read_line(state: IoHandle) -> !(?String) {
   io_java_line_next(state) match {
     case error: Error => {
       io_java_line_invalid(state) match {
-        ## Retain StringEncodingError, including its byte offset and message.
-        case bytes: Array u8 => bytes_to_string(bytes),
-        case nil => { raise io_java_error(error.message()) }
+        ## Return StringEncodingError, including its byte offset and message.
+        case bytes: Array u8 => decode_utf8(bytes),
+        case nil => io_java_error(error.message())
       }
     },
     case value: ?String => value
+  }
+}
+
+fn io_native_read(state: IoHandle, into: Array u8, max_bytes: i32) -> !i32 {
+  io_java_line_read(state, max_bytes) match {
+    case error: Error => io_java_error(error.message()),
+    case nil => 0,
+    case chunk: Array u8 => {
+      into.push_all(chunk)
+      chunk.len()
+    }
   }
 }

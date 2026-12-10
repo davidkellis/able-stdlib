@@ -1,0 +1,219 @@
+package io
+
+import able.kernel.{Array}
+import able.collections.array
+import able.core.interfaces.{Error}
+import able.core.iteration.{Iterator, IteratorEnd}
+import able.text.string.{String}
+
+## Buffered reading over any Reader. Mutable; not safe to share between
+## tasks. Each refill asks the source for up to `chunk_size` bytes, so a
+## stream of n bytes costs about n / chunk_size source reads.
+##
+## Lines end at LF, CRLF or a bare CR, and the terminator is removed. A final
+## line without a terminator is still returned.
+##
+## A reader made by `BufferedReader.new(handle)` on the JVM scans lines in the
+## host (one copy per line instead of one Able step per byte); it behaves the
+## same.
+struct BufferedReader {
+  source: Reader,
+  buffer: Array u8,
+  offset: i32,
+  eof: bool,
+  chunk_size: i32,
+  line_state: ?IoHandle
+}
+
+## The lines of a BufferedReader, as an Iterator String. Read errors raise
+## from `next()` after the iterator marks itself finished.
+struct BufferedLines {
+  reader: BufferedReader,
+  done: bool
+}
+
+private fn buffer_size(size: ?i32) -> i32 {
+  size match { case nil => 4096, case n: i32 => if n <= 0 { 4096 } else { n } }
+}
+
+methods BufferedReader {
+  ## Buffers reads from a host handle. `chunk_size` defaults to 4096 bytes.
+  fn new(handle: IoHandle, chunk_size: ?i32) -> BufferedReader {
+    size := buffer_size(chunk_size)
+    BufferedReader {
+      source: Stream { handle },
+      buffer: Array.new(),
+      offset: 0,
+      eof: false,
+      chunk_size: size,
+      line_state: io_line_state(handle, size)
+    }
+  }
+
+  ## Buffers reads from any Reader. `chunk_size` defaults to 4096 bytes.
+  fn wrap(source: Reader, chunk_size: ?i32) -> BufferedReader {
+    BufferedReader { source, buffer: Array.new(), offset: 0, eof: false, chunk_size: buffer_size(chunk_size), line_state: nil }
+  }
+
+  ## Refills the buffer with one source read. O(chunk_size).
+  fn fill(self: Self) -> !void {
+    ## The JVM line scanner buffers for itself; filling here would skip what
+    ## it has already read ahead.
+    self.line_state match { case _: IoHandle => { return void }, case nil => {} }
+    if self.eof { return void }
+    self.buffer.clear()
+    self.offset = 0
+    count := self.source.read(self.buffer, self.chunk_size)!
+    if count == 0 { self.eof = true }
+    void
+  }
+
+  ## The next line without its terminator, or nil at end of input. O(line
+  ## length) plus any refills. Returns StringEncodingError for invalid UTF-8
+  ## and the source's error for a failed read.
+  fn read_line(self: Self) -> !(?String) {
+    self.line_state match {
+      case state: IoHandle => io_native_read_line(state),
+      case nil => self.read_line_buffered()
+    }
+  }
+
+  fn read_line_buffered(self: Self) -> !(?String) {
+    line: Array u8 := Array.new()
+    loop {
+      if self.offset < self.buffer.len() {
+        byte := self.buffer.read_slot(self.offset)
+        self.offset = self.offset + 1
+        if byte == 10_u8 { break }
+        if byte == 13_u8 {
+          if self.offset >= self.buffer.len() { self.fill()! }
+          if self.offset < self.buffer.len() && self.buffer.read_slot(self.offset) == 10_u8 {
+            self.offset = self.offset + 1
+          }
+          break
+        }
+        line.push(byte)
+        continue
+      }
+      if self.eof { break }
+      self.fill()!
+      if self.eof && self.buffer.len() == 0 { break }
+    }
+    if line.len() == 0 && self.eof { return nil }
+    decode_utf8(line)
+  }
+
+  ## A lazy iterator over the remaining lines.
+  fn lines(self: Self) -> BufferedLines {
+    BufferedLines { reader: self, done: false }
+  }
+}
+
+impl Reader for BufferedReader {
+  ## Serves buffered bytes first. A request of at least `chunk_size` bytes
+  ## with an empty buffer reads straight from the source.
+  fn read(self: Self, into: Array u8, max: i32) -> !i32 {
+    if max <= 0 { return 0 }
+    self.line_state match {
+      case state: IoHandle => { return io_native_read(state, into, max) },
+      case nil => {}
+    }
+    if self.offset >= self.buffer.len() {
+      if self.eof { return 0 }
+      if max >= self.chunk_size {
+        count := self.source.read(into, max)!
+        if count == 0 { self.eof = true }
+        return count
+      }
+      self.fill()!
+      if self.offset >= self.buffer.len() { return 0 }
+    }
+    available := self.buffer.len() - self.offset
+    count := if max < available { max } else { available }
+    stop := self.offset + count
+    while self.offset < stop {
+      into.push(self.buffer.read_slot(self.offset))
+      self.offset = self.offset + 1
+    }
+    count
+  }
+}
+
+impl Iterator String for BufferedLines {
+  fn next(self: Self) -> String | IteratorEnd {
+    if self.done { return IteratorEnd {} }
+    self.reader.read_line() match {
+      case nil => {
+        self.done = true
+        IteratorEnd {}
+      },
+      case err: Error => {
+        self.done = true
+        raise err
+      },
+      case line: String => line
+    }
+  }
+}
+
+## Buffered writing to any Writer. Mutable; not safe to share between tasks.
+## Bytes collect in memory until `capacity` would be exceeded, so n bytes of
+## small writes cost about n / capacity sink writes. Writes of at least
+## `capacity` bytes go straight to the sink. Call `flush()` before dropping
+## the writer: buffered bytes are not written otherwise.
+struct BufferedWriter {
+  sink: Writer,
+  buffer: Array u8,
+  capacity: i32
+}
+
+methods BufferedWriter {
+  ## Buffers writes to a host handle. `capacity` defaults to 4096 bytes.
+  fn new(handle: IoHandle, capacity: ?i32) -> BufferedWriter {
+    size := buffer_size(capacity)
+    BufferedWriter { sink: Stream { handle }, buffer: Array.with_capacity(size), capacity: size }
+  }
+
+  ## Buffers writes to any Writer. `capacity` defaults to 4096 bytes.
+  fn wrap(sink: Writer, capacity: ?i32) -> BufferedWriter {
+    size := buffer_size(capacity)
+    BufferedWriter { sink, buffer: Array.with_capacity(size), capacity: size }
+  }
+
+  ## Same as `write`. Kept for older callers.
+  fn write_bytes(self: Self, bytes: Array u8) -> !void { self.write(bytes) }
+
+  ## Bytes waiting in the buffer.
+  fn buffered(self: Self) -> i32 { self.buffer.len() }
+
+  fn drain(self: Self) -> !void {
+    if self.buffer.len() == 0 { return void }
+    ## Clear first so a failed write does not repeat these bytes later.
+    pending := self.buffer
+    self.buffer = Array.with_capacity(self.capacity)
+    self.sink.write(pending)
+  }
+}
+
+impl Writer for BufferedWriter {
+  ## Amortized O(bytes.len()).
+  fn write(self: Self, bytes: Array u8) -> !void {
+    if self.buffer.len() + bytes.len() > self.capacity { self.drain()! }
+    if bytes.len() >= self.capacity { return self.sink.write(bytes) }
+    self.buffer.push_all(bytes)
+    void
+  }
+
+  ## Writes the buffer to the sink, then flushes the sink.
+  fn flush(self: Self) -> !void {
+    self.drain()!
+    self.sink.flush()
+  }
+
+  fn write_line(self: Self, text: String) -> !void {
+    self.write(string_to_bytes(text))!
+    if self.buffer.len() + 1 > self.capacity { self.drain()! }
+    self.buffer.push(10_u8)
+    void
+  }
+}

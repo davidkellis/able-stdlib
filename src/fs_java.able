@@ -7,8 +7,33 @@ extern java fn fs_java_open(path: String, read: bool, write: bool, append: bool,
   catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
 }
 
-extern java fn fs_java_stat(path: String) -> !Array i64 {
-  try { return FileSystem.stat(path); }
+extern java fn fs_java_metadata(path: String, follow: bool) -> !Array i64 {
+  try { return FileSystem.metadata(path, follow); }
+  catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
+}
+
+extern java fn fs_java_symlink(target: String, link: String) -> !void {
+  try { FileSystem.symlink(target, link); }
+  catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
+}
+
+extern java fn fs_java_read_link(path: String) -> !String {
+  try { return FileSystem.readLink(path); }
+  catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
+}
+
+extern java fn fs_java_set_permissions(path: String, bits: i32) -> !void {
+  try { FileSystem.setPermissions(path, bits); }
+  catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
+}
+
+extern java fn fs_java_seek(handle: IoHandle, offset: i64, whence: i32) -> !i64 {
+  try { return FileSystem.seek(handle, offset, whence); }
+  catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
+}
+
+extern java fn fs_java_handle_size(handle: IoHandle) -> !i64 {
+  try { return FileSystem.handleSize(handle); }
   catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
 }
 
@@ -52,6 +77,11 @@ fn fs_java_error(message: String, path: String) -> IOError {
   io_error_from_host(status.read_slot(0), status.read_slot(1), path)
 }
 
+fn fs_java_handle_error(message: String) -> IOError {
+  status := io_java_decode_error(message)
+  io_error_from_host(status.read_slot(0), status.read_slot(1), nil)
+}
+
 fn fs_java_status(status: Array String) -> IOError | void {
   if status.read_slot(0) == "" {} else { io_error_from_host(status.read_slot(0), status.read_slot(1), status.read_slot(2)) }
 }
@@ -67,12 +97,53 @@ fn fs_open(path: String, flags: FsOpenFlags, mode: ?FsMode) -> IOError | IoHandl
   }
 }
 
-fn fs_stat(path: String) -> IOError | FsMetadata {
-  fs_java_stat(path) match {
+fn fs_metadata(path: String, follow: bool) -> IOError | FsMetadata {
+  fs_java_metadata(path, follow) match {
     case error: Error => fs_java_error(error.message(), path),
     case data: Array i64 => FsMetadata {
-      size: data.read_slot(0), is_dir: data.read_slot(1) != 0_i64, is_file: data.read_slot(2) != 0_i64, modified_ms: data.read_slot(3)
+      size: data.read_slot(0),
+      is_dir: data.read_slot(1) != 0_i64,
+      is_file: data.read_slot(2) != 0_i64,
+      is_symlink: data.read_slot(3) != 0_i64,
+      modified_ms: data.read_slot(4),
+      modified_nanos: data.read_slot(5),
+      permissions: data.read_slot(6) as i32
     }
+  }
+}
+
+fn fs_symlink(target: String, link: String) -> IOError | void {
+  fs_java_symlink(target, link) match {
+    case error: Error => fs_java_error(error.message(), link),
+    case _ => void
+  }
+}
+
+fn fs_read_link(path: String) -> IOError | String {
+  fs_java_read_link(path) match {
+    case error: Error => fs_java_error(error.message(), path),
+    case target: String => target
+  }
+}
+
+fn fs_set_permissions(path: String, bits: i32) -> IOError | void {
+  fs_java_set_permissions(path, bits) match {
+    case error: Error => fs_java_error(error.message(), path),
+    case _ => void
+  }
+}
+
+fn fs_seek(handle: IoHandle, offset: i64, whence: i32) -> IOError | i64 {
+  fs_java_seek(handle, offset, whence) match {
+    case error: Error => fs_java_handle_error(error.message()),
+    case position: i64 => position
+  }
+}
+
+fn fs_handle_size(handle: IoHandle) -> IOError | i64 {
+  fs_java_handle_size(handle) match {
+    case error: Error => fs_java_handle_error(error.message()),
+    case size: i64 => size
   }
 }
 
@@ -82,7 +153,7 @@ fn fs_read_dir(path: String) -> IOError | Array DirEntry {
     case rows: Array (Array String) => {
       entries: Array DirEntry := Array.new()
       for row in rows {
-        entries.push(DirEntry { name: row.read_slot(0), path: row.read_slot(1), is_dir: row.read_slot(2) == "1", is_file: row.read_slot(3) == "1" })
+        entries.push(DirEntry { name: row.read_slot(0), path: row.read_slot(1), is_dir: row.read_slot(2) == "1", is_file: row.read_slot(3) == "1", is_symlink: row.read_slot(4) == "1" })
       }
       entries
     }

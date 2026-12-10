@@ -14,26 +14,12 @@ fn next_temp_path(label: String) -> Path {
   PATH_TEMP_SEQ = PATH_TEMP_SEQ + 1
   base := path.parse(os.temp_dir())
   temp_path := base.join(`able-path-${label}-${PATH_TEMP_SEQ}`)
-  if fs.exists(temp_path) { fs.remove(temp_path, true) }
+  if fs.exists(temp_path) { fs.remove_all(temp_path)!! }
   temp_path
 }
 
 fn cleanup_path(path: Path) -> void {
-  do {
-    fs.remove(path, true)
-  } rescue {
-    case err: Error => {
-      err.value match {
-        case io_err: IOError => {
-          io_err.kind match {
-            case NotFound => {},
-            case _ => { raise io_err }
-          }
-        },
-        case _ => { raise err }
-      }
-    }
-  }
+  fs.remove_all(path)!!
 }
 
 describe("able.io Path") { suite =>
@@ -102,7 +88,7 @@ describe("able.io Path") { suite =>
     root := next_temp_path("cwd")
     original := os.cwd()
     do {
-      fs.mkdir(root, true)
+      fs.mkdir(root, true)!
       os.chdir(root.to_native())
       expect(path.current().to_string()).to(eq(root.to_string()))
     } ensure {
@@ -129,7 +115,7 @@ describe("able.io Path") { suite =>
     root := next_temp_path("absolute")
     original := os.cwd()
     do {
-      fs.mkdir(root, true)
+      fs.mkdir(root, true)!
       os.chdir(root.to_native())
       relative := path.parse("nested/dir/../file.txt")
       expected := root.join("nested/file.txt")
@@ -172,16 +158,16 @@ describe("able.io Path") { suite =>
     file := root.join("file.txt")
     dir := root.join("nested")
     do {
-      file.write_text("hello", true)
-      fs.mkdir(dir, true)
+      file.write_text("hello", true)!
+      fs.mkdir(dir, true)!
       expect(file.exists()).to(be_truthy())
       expect(file.is_file()).to(be_truthy())
       expect(file.is_dir()).to(be_false())
       expect(dir.exists()).to(be_truthy())
       expect(dir.is_dir()).to(be_truthy())
-      stat := file.stat()
+      stat := file.stat()!
       expect(stat.is_file).to(be_truthy())
-      expect(file.read_text()).to(eq("hello"))
+      expect(file.read_text()!).to(eq("hello"))
       expect(root.join("missing.txt").exists()).to(be_false())
     } ensure {
       cleanup_path(root)

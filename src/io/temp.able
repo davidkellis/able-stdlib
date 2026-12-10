@@ -2,7 +2,8 @@ package temp
 
 import able.core.interfaces.{Error}
 import able.fs
-import able.io.{IOError, NotFound, close, unwrap, io_java_error}
+import able.io
+import able.io.{IOError, io_java_error}
 import able.text.string.{String}
 
 prelude go {
@@ -19,6 +20,12 @@ func ioErrorKind(err error) string {
     return "Other"
   }
   switch {
+  case errors.Is(err, syscall.EISDIR):
+    return "IsADirectory"
+  case errors.Is(err, syscall.ENOTDIR):
+    return "NotADirectory"
+  case errors.Is(err, syscall.ENOTEMPTY):
+    return "DirectoryNotEmpty"
   case os.IsPermission(err) || errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) || strings.Contains(strings.ToLower(err.Error()), "permission denied"):
     return "PermissionDenied"
   case errors.Is(err, os.ErrNotExist):
@@ -89,7 +96,10 @@ function tempFilePath(prefix) {
 }
 }
 
+## A temporary directory. Nothing removes it automatically: call `cleanup`.
 struct TempDir { path: String }
+## A temporary file and its open read-write handle. Call `cleanup` to close
+## and remove it.
 struct TempFile { path: String, handle: IoHandle }
 
 fn temp_prefix(prefix: ?String) -> String {
@@ -150,67 +160,31 @@ extern go fn io_temp_file(prefix: String) -> IOError | TempFile {
   }
 }
 
-fn try_dir(prefix: ?String) -> IOError | TempDir {
-  io_temp_dir(temp_prefix(prefix)) match {
-    case err: IOError => err,
-    case path: String => TempDir { path }
-  }
+## Creates a new, empty directory under the system temp directory (TMPDIR)
+## named `prefix` (default "able-temp-") plus a random suffix, readable only
+## by the owner. Remove it with `cleanup`.
+fn dir(prefix: ?String) -> IOError | TempDir {
+  TempDir { path: io_temp_dir(temp_prefix(prefix))! }
 }
 
-fn dir(prefix: ?String) -> TempDir {
-  unwrap(try_dir(prefix))
+## Creates and opens (read-write) a new file under the system temp
+## directory, named `prefix` plus a random suffix, readable only by the
+## owner. Close and remove it with `cleanup`.
+fn file(prefix: ?String) -> IOError | TempFile {
+  io_temp_file(temp_prefix(prefix))
 }
 
-fn try_file(prefix: ?String) -> IOError | TempFile {
-  io_temp_file(temp_prefix(prefix)) match {
-    case err: IOError => err,
-    case value: TempFile => value
-  }
-}
-
-fn file(prefix: ?String) -> TempFile {
-  unwrap(try_file(prefix))
-}
-
-fn cleanup(target: TempFile | TempDir | String) -> void {
+## Closes a TempFile's handle (ignoring an already-closed handle) and removes
+## its path; removes a TempDir or path recursively. A missing path is not an
+## error.
+fn cleanup(target: TempFile | TempDir | String) -> IOError | void {
   target match {
     case value: TempFile => {
-      close_quiet(value.handle)
-      cleanup_path(value.path)
+      io.try_close(value.handle)
+      fs.remove_all(value.path)
     },
-    case value: TempDir => cleanup_path(value.path),
-    case value: String => cleanup_path(value)
-  }
-}
-
-fn cleanup_path(path: String) -> void {
-  do {
-    fs.remove(path, true)
-  } rescue {
-    case err: Error => {
-      err.value match {
-        case io_err: IOError => {
-          io_err.kind match {
-            case NotFound => {},
-            case _ => { raise io_err }
-          }
-        },
-        case _ => { raise err }
-      }
-    }
-  }
-}
-
-fn close_quiet(handle: IoHandle) -> void {
-  do {
-    close(handle)
-  } rescue {
-    case err: Error => {
-      err.value match {
-        case _: IOError => {},
-        case _ => { raise err }
-      }
-    }
+    case value: TempDir => fs.remove_all(value.path),
+    case value: String => fs.remove_all(value)
   }
 }
 

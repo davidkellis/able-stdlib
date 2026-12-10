@@ -19,6 +19,12 @@ func ioErrorKind(err error) string {
     return "Other"
   }
   switch {
+  case errors.Is(err, syscall.EISDIR):
+    return "IsADirectory"
+  case errors.Is(err, syscall.ENOTDIR):
+    return "NotADirectory"
+  case errors.Is(err, syscall.ENOTEMPTY):
+    return "DirectoryNotEmpty"
   case os.IsPermission(err) || errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) || strings.Contains(strings.ToLower(err.Error()), "permission denied"):
     return "PermissionDenied"
   case errors.Is(err, os.ErrNotExist):
@@ -65,6 +71,9 @@ function ioErrorKind(err) {
     case "EPERM": return "PermissionDenied";
     case "EEXIST": return "AlreadyExists";
     case "EINVAL": return "InvalidInput";
+    case "EISDIR": return "IsADirectory";
+    case "ENOTDIR": return "NotADirectory";
+    case "ENOTEMPTY": return "DirectoryNotEmpty";
     case "ETIMEDOUT": return "TimedOut";
     case "EPIPE": return "BrokenPipe";
     case "EBADF": return "Closed";
@@ -216,21 +225,40 @@ function flushStream(stream) {
 }
 }
 
+## The path, or a component of it, does not exist.
 struct NotFound {}
+## The operating system refused access.
 struct PermissionDenied {}
+## The path already exists (for example creating a file exclusively).
 struct AlreadyExists {}
+## An operation that needs a file met a directory.
+struct IsADirectory {}
+## A path component that must be a directory is not one.
+struct NotADirectory {}
+## Removing a directory that still has entries without `recursive`.
+struct DirectoryNotEmpty {}
+## An argument was rejected (an empty path, a NUL byte, a bad flag set).
 struct InvalidInput {}
 struct TimedOut {}
+## Writing to a pipe or socket whose reader has gone.
 struct BrokenPipe {}
+## The handle was already closed.
 struct Closed {}
 struct EOF {}
+## The host or platform does not provide the operation.
 struct Unsupported {}
+## Any other host failure; `IOError.message` has the host's text.
 struct Other {}
 
+## What went wrong in an `IOError`. Match on it to handle specific failures:
+## `case IOError { kind: NotFound } => ...`.
 union IOErrorKind =
   NotFound |
   PermissionDenied |
   AlreadyExists |
+  IsADirectory |
+  NotADirectory |
+  DirectoryNotEmpty |
   InvalidInput |
   TimedOut |
   BrokenPipe |
@@ -239,6 +267,10 @@ union IOErrorKind =
   Unsupported |
   Other
 
+## The error of every host-backed file, stream and process operation.
+## `path` names the file the operation was about, when there is one.
+## Fallible operations return `IOError | T`, which `!`, `!!` and `or` treat
+## like `!T`.
 struct IOError {
   kind: IOErrorKind,
   message: String,
@@ -279,6 +311,9 @@ fn io_error_from_host(kind: String, message: String, path: ?String) -> IOError {
     case "NotFound" => NotFound {},
     case "PermissionDenied" => PermissionDenied {},
     case "AlreadyExists" => AlreadyExists {},
+    case "IsADirectory" => IsADirectory {},
+    case "NotADirectory" => NotADirectory {},
+    case "DirectoryNotEmpty" => DirectoryNotEmpty {},
     case "InvalidInput" => InvalidInput {},
     case "TimedOut" => TimedOut {},
     case "BrokenPipe" => BrokenPipe {},
@@ -446,6 +481,69 @@ extern go fn io_close(handle: IoHandle) -> IOError | void {
   return nil
 }
 
+## A source of bytes: a file, a pipe, a standard stream, memory, or a
+## BufferedReader over any of these.
+interface Reader for Self {
+  ## Appends at most `max` bytes to `into` and returns how many it appended.
+  ## Returns 0 at end of stream, or when `max` <= 0. A short count is not an
+  ## end of stream. Cost: O(count), plus one host call for host-backed
+  ## readers.
+  fn read(self: Self, into: Array u8, max: i32) -> !i32
+
+  ## Every remaining byte. O(n) time and space.
+  fn read_to_end(self: Self) -> !Array u8 {
+    out: Array u8 := Array.new()
+    loop {
+      if self.read(out, 65536)! == 0 { break }
+    }
+    out
+  }
+
+  ## Every remaining byte as UTF-8 text. O(n). Returns StringEncodingError for
+  ## invalid UTF-8.
+  fn read_to_string(self: Self) -> !String {
+    decode_utf8(self.read_to_end()!)
+  }
+}
+
+## A sink for bytes: a file, a pipe, a standard stream, memory, or a
+## BufferedWriter over any of these.
+interface Writer for Self {
+  ## Writes all of `bytes` or returns the error. O(bytes.len()), plus host
+  ## calls for host-backed writers.
+  fn write(self: Self, bytes: Array u8) -> !void
+
+  ## Pushes buffered bytes on to the underlying sink. Unbuffered writers do
+  ## nothing. Flushing does not force data to disk; see `fs.File.sync`.
+  fn flush(self: Self) -> !void
+
+  ## Writes `text` as UTF-8. O(text length).
+  fn write_string(self: Self, text: String) -> !void {
+    self.write(string_to_bytes(text))
+  }
+
+  ## Writes `text` and a "\n". O(text length).
+  fn write_line(self: Self, text: String) -> !void {
+    self.write(string_to_bytes(text))!
+    self.write([10_u8])
+  }
+}
+
+## Copies everything from `source` to `sink` in 64 KiB steps and returns the
+## byte count. Does not flush `sink`. O(n) time, O(64 KiB) space.
+fn copy(source: Reader, sink: Writer) -> !i64 {
+  total := 0_i64
+  chunk: Array u8 := Array.with_capacity(65536)
+  loop {
+    chunk.clear()
+    count := source.read(chunk, 65536)!
+    if count == 0 { break }
+    sink.write(chunk)!
+    total = total + (count as i64)
+  }
+  total
+}
+
 fn stdin() -> IoHandle { io_stdin() }
 fn stdout() -> IoHandle { io_stdout() }
 fn stderr() -> IoHandle { io_stderr() }
@@ -469,16 +567,42 @@ fn write(handle: IoHandle, bytes: Array u8) -> i32 {
   unwrap(io_write(handle, bytes))
 }
 
+## Writes every byte, retrying after short writes. Raises IOError.
 fn write_all(handle: IoHandle, bytes: Array u8) -> void {
+  unwrap_void(try_write_all(handle, bytes))
+}
+
+## Writes every byte, retrying after short writes; one host call per write.
+fn try_write_all(handle: IoHandle, bytes: Array u8) -> IOError | void {
   offset := 0
   total := bytes.len()
-  loop {
-    if offset >= total { break }
-    remaining := if offset == 0 { bytes } else { slice_bytes_from_offset(bytes, offset) }
-    written := write(handle, remaining)
-    if written <= 0 { raise IOError { kind: BrokenPipe {}, message: "io_write returned 0", path: nil } }
+  while offset < total {
+    remaining := if offset == 0 { bytes } else { bytes_from(bytes, offset) }
+    written := io_write(handle, remaining) match {
+      case err: IOError => { return err },
+      case count: i32 => count
+    }
+    if written <= 0 { return IOError { kind: BrokenPipe {}, message: "write returned 0 bytes", path: nil } }
     offset = offset + written
   }
+  void
+}
+
+## A copy of `bytes` from `offset` to the end. O(len - offset).
+private fn bytes_from(bytes: Array u8, offset: i32) -> Array u8 {
+  out: Array u8 := Array.with_capacity(bytes.len() - offset)
+  idx := offset
+  while idx < bytes.len() {
+    out.push(bytes.read_slot(idx))
+    idx = idx + 1
+  }
+  out
+}
+
+## Decodes UTF-8 bytes, returning StringEncodingError for invalid input.
+fn decode_utf8(bytes: Array u8) -> !String {
+  text := String.from_bytes(bytes)!
+  text.to_builtin()
 }
 
 fn try_flush(handle: IoHandle) -> IOError | void { io_flush(handle) }
@@ -500,9 +624,14 @@ fn read_all(handle: IoHandle, chunk_size: ?i32) -> Array u8 {
   out
 }
 
+## Reads one line from `handle` a byte at a time, so nothing past the line
+## is consumed. Raises on read or UTF-8 errors. Use BufferedReader for bulk
+## reading: one host call per byte here.
 fn read_line(handle: IoHandle) -> ?String {
-  reader := BufferedReader.new(handle, 1)
-  reader.read_line()
+  BufferedReader.new(handle, 1).read_line() match {
+    case err: Error => { raise err },
+    case line: ?String => line
+  }
 }
 
 fn write_line(handle: IoHandle, line: String) -> void {
@@ -516,122 +645,6 @@ fn gets() -> ?String {
 
 fn puts(line: String) -> void {
   write_line(stdout(), line)
-}
-
-struct BufferedReader {
-  handle: IoHandle,
-  buffer: Array u8,
-  offset: i32,
-  eof: bool,
-  chunk_size: i32,
-  line_state: ?IoHandle
-}
-
-methods BufferedReader {
-  fn new(handle: IoHandle, chunk_size: ?i32) -> BufferedReader {
-    size := chunk_size match { case nil => 4096, case n: i32 => if n <= 0 { 4096 } else { n } }
-    BufferedReader { handle, buffer: Array.new(), offset: 0, eof: false, chunk_size: size, line_state: io_line_state(handle, size) }
-  }
-
-  fn fill(self: Self) -> void {
-    ## The JVM line scanner buffers for itself; filling here would skip what
-    ## it has already read ahead.
-    self.line_state match { case _: IoHandle => { return }, case nil => {} }
-    if self.eof { return }
-    read(self.handle, self.chunk_size) match {
-      case nil => {
-        self.eof = true
-        self.buffer.clear()
-        self.offset = 0
-      },
-      case data: Array u8 => {
-        self.buffer = data
-        self.offset = 0
-      }
-    }
-  }
-
-  fn read_line(self: Self) -> ?String {
-    self.line_state match {
-      case state: IoHandle => { return io_native_read_line(state) },
-      case nil => self.read_line_fallback()
-    }
-  }
-
-  fn read_line_fallback(self: Self) -> ?String {
-    line := Array.new()
-    loop {
-      if self.offset < self.buffer.len() {
-        byte := self.buffer.read_slot(self.offset)
-        self.offset = self.offset + 1
-        if byte == 10_u8 { break }
-        if byte == 13_u8 {
-          if self.offset >= self.buffer.len() {
-            self.fill()
-          }
-          if self.offset < self.buffer.len() {
-            next := self.buffer.read_slot(self.offset)
-            if next == 10_u8 { self.offset = self.offset + 1 }
-          }
-          break
-        }
-        line.push(byte)
-        continue
-      }
-      if self.eof { break }
-      self.fill()
-      if self.eof && self.buffer.len() == 0 { break }
-    }
-    if line.len() == 0 && self.eof { return nil }
-    bytes_to_string(line)
-  }
-}
-
-struct BufferedWriter {
-  handle: IoHandle,
-  buffer: Array u8,
-  capacity: i32
-}
-
-methods BufferedWriter {
-  fn new(handle: IoHandle, capacity: ?i32) -> BufferedWriter {
-    size := capacity match { case nil => 4096, case n: i32 => if n <= 0 { 4096 } else { n } }
-    BufferedWriter { handle, buffer: Array.new(), capacity: size }
-  }
-
-  fn write_bytes(self: Self, bytes: Array u8) -> void {
-    for byte in bytes {
-      self.buffer.push(byte)
-      if self.buffer.len() >= self.capacity {
-        self.flush()
-      }
-    }
-  }
-
-  fn write_line(self: Self, line: String) -> void {
-    self.write_bytes(string_to_bytes(line))
-    self.write_bytes([10_u8])
-  }
-
-  fn flush(self: Self) -> void {
-    if self.buffer.len() == 0 { return }
-    write_all(self.handle, self.buffer)
-    self.buffer.clear()
-  }
-}
-
-fn slice_bytes_from_offset(bytes: Array u8, offset: i32) -> Array u8 {
-  out := Array.new()
-  idx := offset
-  loop {
-    if idx >= bytes.len() { break }
-    bytes.get(idx) match {
-      case nil => { break },
-      case value: u8 => out.push(value)
-    }
-    idx = idx + 1
-  }
-  out
 }
 
 extern java fn io_stdin() -> IoHandle { return ProcessIO.standardInput(); }

@@ -1,0 +1,268 @@
+package fs_walk_specs
+
+import able.spec.*
+import able.collections.array
+import able.fs
+import able.fs.{DirEntry, File, FsMetadata, SeekCurrent, SeekEnd, SeekStart}
+import able.io
+import able.io.{IOError, Reader, Writer, NotFound, AlreadyExists, IsADirectory, NotADirectory, DirectoryNotEmpty, InvalidInput, PermissionDenied, Closed, Other}
+import able.io.temp
+import able.kernel.{Array}
+
+fn joined(items: Array String) -> String { fs.join_lines(items, "|") }
+
+fn relative(root: String, full: String) -> String { full.replace(`${root}/`, "") }
+
+fn kind_name(err: IOError) -> String {
+  err.kind match {
+    case NotFound => "NotFound",
+    case AlreadyExists => "AlreadyExists",
+    case IsADirectory => "IsADirectory",
+    case NotADirectory => "NotADirectory",
+    case DirectoryNotEmpty => "DirectoryNotEmpty",
+    case InvalidInput => "InvalidInput",
+    case PermissionDenied => "PermissionDenied",
+    case Closed => "Closed",
+    case _ => "Other"
+  }
+}
+
+fn rel_glob(root: String, pattern: String) -> String {
+  fs.glob(`${root}/${pattern}`) match {
+    case err: IOError => `error ${err.message}`,
+    case paths: Array String => joined(paths.map({ p => relative(root, p) }))
+  }
+}
+
+fn kind_of(result: IOError | void) -> String {
+  result match { case err: IOError => kind_name(err), case _ => "ok" }
+}
+
+## root/
+##   a.txt  b.log  .hidden
+##   sub/ c.txt  deep/ d.txt  e.log
+##   empty/
+fn make_tree() -> !String {
+  root := temp.dir("able-fs-walk-")!.path
+  fs.write_text(`${root}/a.txt`, "a", false)!
+  fs.write_text(`${root}/b.log`, "bb", false)!
+  fs.write_text(`${root}/.hidden`, "h", false)!
+  fs.write_text(`${root}/sub/c.txt`, "c", true)!
+  fs.write_text(`${root}/sub/deep/d.txt`, "d", true)!
+  fs.write_text(`${root}/sub/deep/e.log`, "e", true)!
+  fs.create_dir(`${root}/empty`)!
+  root
+}
+
+describe("able.fs walk, glob and metadata") { suite =>
+  suite.it("walks depth-first in sorted pre-order") { _ctx =>
+    root := make_tree()!
+    do {
+      seen: Array String := Array.new()
+      walk := fs.walk(root)!
+      for entry in walk { seen.push(`${walk.depth()}:${relative(root, entry.path)}`) }
+      expect(joined(seen)).to(eq("1:.hidden|1:a.txt|1:b.log|1:empty|1:sub|2:sub/c.txt|2:sub/deep|3:sub/deep/d.txt|3:sub/deep/e.log"))
+    } ensure {
+      fs.remove_all(root)!!
+    }
+  }
+
+  suite.it("limits depth and skips directories on request") { _ctx =>
+    root := make_tree()!
+    do {
+      shallow: Array String := Array.new()
+      for entry in fs.walk(root)!.with_max_depth(1) { shallow.push(entry.name) }
+      expect(joined(shallow)).to(eq(".hidden|a.txt|b.log|empty|sub"))
+      pruned: Array String := Array.new()
+      walk := fs.walk(root)!
+      for entry in walk {
+        if entry.name == "deep" { walk.skip_dir() }
+        pruned.push(entry.name)
+      }
+      expect(joined(pruned)).to(eq(".hidden|a.txt|b.log|empty|sub|c.txt|deep"))
+    } ensure {
+      fs.remove_all(root)!!
+    }
+  }
+
+  suite.it("returns root errors and walks empty directories") { _ctx =>
+    root := make_tree()!
+    do {
+      expect(fs.walk(`${root}/missing`) match { case err: IOError => kind_name(err), case _ => "walk" }).to(eq("NotFound"))
+      expect(fs.walk(`${root}/a.txt`) match { case err: IOError => kind_name(err), case _ => "walk" }).to(eq("NotADirectory"))
+      count := 0
+      for _ in fs.walk(`${root}/empty`)! { count = count + 1 }
+      expect(count).to(eq(0))
+    } ensure {
+      fs.remove_all(root)!!
+    }
+  }
+
+  suite.it("walks thousands of entries lazily") { _ctx =>
+    root := temp.dir("able-fs-walk-many-")!.path
+    do {
+      d := 0
+      while d < 20 {
+        f := 0
+        while f < 100 {
+          fs.write_text(`${root}/dir${d}/file${f}.txt`, "x", f == 0)!
+          f = f + 1
+        }
+        d = d + 1
+      }
+      files := 0
+      dirs := 0
+      for entry in fs.walk(root)! {
+        if entry.is_file { files = files + 1 }
+        if entry.is_dir { dirs = dirs + 1 }
+      }
+      expect(files).to(eq(2000))
+      expect(dirs).to(eq(20))
+    } ensure {
+      fs.remove_all(root)!!
+    }
+  }
+
+  suite.it("globs with *, ?, classes and **") { _ctx =>
+    root := make_tree()!
+    do {
+      expect(rel_glob(root, "*.txt")).to(eq("a.txt"))
+      expect(rel_glob(root, "*")).to(eq("a.txt|b.log|empty|sub"))
+      expect(rel_glob(root, ".*")).to(eq(".hidden"))
+      expect(rel_glob(root, "?.log")).to(eq("b.log"))
+      expect(rel_glob(root, "[ab].*")).to(eq("a.txt|b.log"))
+      expect(rel_glob(root, "[!a].*")).to(eq("b.log"))
+      expect(rel_glob(root, "sub/*/*.log")).to(eq("sub/deep/e.log"))
+      expect(rel_glob(root, "**/*.txt")).to(eq("a.txt|sub/c.txt|sub/deep/d.txt"))
+      expect(rel_glob(root, "sub/**")).to(eq("sub|sub/deep"))
+      expect(rel_glob(root, "nothing*")).to(eq(""))
+      expect(rel_glob(root, "sub/c.txt")).to(eq("sub/c.txt"))
+      expect(rel_glob(root, "sub/missing.txt")).to(eq(""))
+      bad := fs.glob(`${root}/[ab`) match { case err: IOError => kind_name(err), case _ => "ok" }
+      expect(bad).to(eq("InvalidInput"))
+    } ensure {
+      fs.remove_all(root)!!
+    }
+  }
+
+  suite.it("matches single glob segments") { _ctx =>
+    expect(fs.glob_match("*.able", "main.able")).to(be_truthy())
+    expect(fs.glob_match("*.able", "main.able.bak")).to(be_false())
+    expect(fs.glob_match("m??n.*", "main.c")).to(be_truthy())
+    expect(fs.glob_match("[a-c]x", "bx")).to(be_truthy())
+    expect(fs.glob_match("[a-c]x", "dx")).to(be_false())
+    expect(fs.glob_match("[^a-c]x", "dx")).to(be_truthy())
+    expect(fs.glob_match("[]]", "]")).to(be_truthy())
+    expect(fs.glob_match("a\\*", "a*")).to(be_truthy())
+    expect(fs.glob_match("a\\*", "ab")).to(be_false())
+    expect(fs.glob_match("*", "")).to(be_truthy())
+    expect(fs.glob_match("", "")).to(be_truthy())
+    expect(fs.glob_match("*", ".profile")).to(be_false())
+    expect(fs.glob_match(".*", ".profile")).to(be_truthy())
+    expect(fs.glob_match("*a*b*c", "xaybzc")).to(be_truthy())
+    expect(fs.glob_match("*a*b*c", "xaybz")).to(be_false())
+  }
+
+  suite.it("reports metadata, symlinks and permissions") { _ctx =>
+    root := make_tree()!
+    do {
+      meta := fs.stat(`${root}/b.log`)!
+      expect(meta.size).to(eq(2_i64))
+      expect(meta.is_file && !meta.is_dir && !meta.is_symlink).to(be_truthy())
+      expect(meta.modified_nanos > 0_i64).to(be_truthy())
+      expect(meta.modified_ms == meta.modified_nanos // 1000000_i64).to(be_truthy())
+      expect(fs.stat(`${root}/sub`)!.is_dir).to(be_truthy())
+      fs.symlink("sub/c.txt", `${root}/link`)!
+      expect(fs.read_link(`${root}/link`)!).to(eq("sub/c.txt"))
+      expect(fs.is_symlink(`${root}/link`)).to(be_truthy())
+      expect(fs.symlink_metadata(`${root}/link`)!.is_symlink).to(be_truthy())
+      expect(fs.stat(`${root}/link`)!.is_file).to(be_truthy())
+      expect(fs.read_text(`${root}/link`)!).to(eq("c"))
+      expect(fs.read_link(`${root}/a.txt`) match { case err: IOError => kind_name(err), case _ => "link" }).to(eq("InvalidInput"))
+      expect(fs.read_link(`${root}/nope`) match { case err: IOError => kind_name(err), case _ => "link" }).to(eq("NotFound"))
+      fs.symlink("missing-target", `${root}/dangling`)!
+      expect(fs.exists(`${root}/dangling`)).to(be_false())
+      expect(fs.is_symlink(`${root}/dangling`)).to(be_truthy())
+      fs.set_permissions(`${root}/a.txt`, 0o640)!
+      expect(fs.stat(`${root}/a.txt`)!.permissions).to(eq(0o640))
+      fs.set_permissions(`${root}/a.txt`, 0o444)!
+      expect(fs.stat(`${root}/a.txt`)!.readonly()).to(be_truthy())
+      fs.set_permissions(`${root}/a.txt`, 0o644)!
+      links: Array String := Array.new()
+      for entry in fs.walk(root)! { if entry.is_symlink { links.push(entry.name) } }
+      expect(joined(links)).to(eq("dangling|link"))
+    } ensure {
+      fs.remove_all(root)!!
+    }
+  }
+
+  suite.it("returns typed errors instead of raising") { _ctx =>
+    root := make_tree()!
+    do {
+      expect(fs.read_text(`${root}/missing`) match { case err: IOError => kind_name(err), case _ => "read" }).to(eq("NotFound"))
+      expect(fs.read_text(`${root}/sub`) match { case err: IOError => kind_name(err), case _ => "read" }).to(eq("IsADirectory"))
+      expect(kind_of(fs.remove(`${root}/sub`, false))).to(eq("DirectoryNotEmpty"))
+      expect(kind_of(fs.create_dir(`${root}/sub`))).to(eq("AlreadyExists"))
+      expect(kind_of(fs.create_dir_all(`${root}/a.txt/x`))).to(eq("NotADirectory"))
+      expect(kind_of(fs.create_dir_all(`${root}/sub/new/deeper`))).to(eq("ok"))
+      expect(kind_of(fs.remove_all(`${root}/not-there`))).to(eq("ok"))
+      expect(kind_of(fs.remove_file(`${root}/not-there`))).to(eq("NotFound"))
+      err := fs.read_bytes(`${root}/missing`) match { case e: IOError => e, case _ => IOError { kind: Other {}, message: "", path: nil } }
+      expect(err.path == `${root}/missing`).to(be_truthy())
+      expect(err.message.contains("missing")).to(be_truthy())
+      expect(fs.is_file(`${root}/missing`) || fs.is_dir(`${root}/missing`)).to(be_false())
+    } ensure {
+      fs.remove_all(root)!!
+    }
+  }
+
+  suite.it("appends text") { _ctx =>
+    root := make_tree()!
+    do {
+      fs.append_text(`${root}/new.txt`, "one")!
+      fs.append_text(`${root}/new.txt`, " two")!
+      expect(fs.read_text(`${root}/new.txt`)!).to(eq("one two"))
+    } ensure {
+      fs.remove_all(root)!!
+    }
+  }
+
+  suite.it("reads, writes and seeks Files") { _ctx =>
+    root := make_tree()!
+    target := `${root}/seek.bin`
+    do {
+      out := File.create(target)!
+      out.write_string("0123456789")!
+      expect(out.position()!).to(eq(10_i64))
+      expect(out.seek(4_i64, SeekStart {})!).to(eq(4_i64))
+      out.write_string("ab")!
+      expect(out.size()!).to(eq(10_i64))
+      out.seek(2_i64, SeekEnd {})!
+      out.write_string("Z")!
+      out.sync()!
+      out.close()!
+      expect(kind_of(out.close())).to(eq("Closed"))
+      data := fs.read_bytes(target)!
+      expect(data.len()).to(eq(13))
+      expect(data.read_slot(11)).to(eq(0_u8))
+      input := File.open(target)!
+      buf: Array u8 := Array.new()
+      input.seek(3_i64, SeekStart {})!
+      input.read(buf, 4)!
+      expect(io.bytes_to_string(buf)).to(eq("3ab6"))
+      expect(input.seek(-1_i64, SeekCurrent {})!).to(eq(6_i64))
+      expect(input.seek(-100_i64, SeekCurrent {}) match { case err: IOError => kind_name(err), case _ => "moved" }).to(eq("InvalidInput"))
+      input.rewind()!
+      expect(input.read_to_end()!.len()).to(eq(13))
+      expect(input.metadata()!.size).to(eq(13_i64))
+      input.close()!
+      appender := File.append(target)!
+      appender.write_string("!")!
+      appender.close()!
+      expect(fs.stat(target)!.size).to(eq(14_i64))
+      expect(File.open(`${root}/missing`) match { case err: IOError => kind_name(err), case _ => "open" }).to(eq("NotFound"))
+    } ensure {
+      fs.remove_all(root)!!
+    }
+  }
+}

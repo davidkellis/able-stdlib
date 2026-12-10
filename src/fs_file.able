@@ -1,0 +1,106 @@
+package fs
+
+import able.kernel.{Array}
+import able.collections.array
+import able.io
+import able.io.{IOError, Reader, Writer, try_write_all}
+import able.io.path.{Path}
+import able.text.string.{String}
+
+## Seek from the start of the file.
+struct SeekStart {}
+## Seek relative to the current position.
+struct SeekCurrent {}
+## Seek relative to the end of the file.
+struct SeekEnd {}
+
+## Where `File.seek` measures its offset from.
+union SeekFrom = SeekStart | SeekCurrent | SeekEnd
+
+## An open file: a Reader and Writer with a position. Unbuffered: each
+## `read`, `write` and `seek` is one host call (a system call on the Go
+## runtimes), so wrap it in `io.BufferedReader.wrap` or
+## `io.BufferedWriter.wrap` for many small operations. Close it when done;
+## closing twice returns a Closed error. Not safe to use from several tasks
+## at once.
+struct File {
+  handle: IoHandle,
+  path: String
+}
+
+methods File {
+  ## Opens an existing file for reading.
+  fn open(path: Path | String) -> IOError | File {
+    File.open_with(path, read_only(), nil)
+  }
+
+  ## Opens a file for writing, creating it or emptying an existing one.
+  fn create(path: Path | String) -> IOError | File {
+    File.open_with(path, write_only(true, true), nil)
+  }
+
+  ## Opens a file for appending, creating it if needed.
+  fn append(path: Path | String) -> IOError | File {
+    File.open_with(path, append_only(true), nil)
+  }
+
+  ## Opens a file with explicit flags and creation mode (default 0o644).
+  fn open_with(path: Path | String, flags: FsOpenFlags, mode: ?FsMode) -> IOError | File {
+    native := fs_path(path)
+    File { handle: fs_open(native, flags, mode)!, path: native }
+  }
+
+  ## Moves the position to `offset` bytes from `from` and returns the new
+  ## position from the start. A position before the start is InvalidInput.
+  ## Seeking past the end is allowed; a later write fills the gap with zeros.
+  fn seek(self: Self, offset: i64, from: SeekFrom) -> IOError | i64 {
+    whence := from match {
+      case SeekStart => 0,
+      case SeekCurrent => 1,
+      case SeekEnd => 2
+    }
+    fs_seek(self.handle, offset, whence)
+  }
+
+  ## Moves back to the start of the file.
+  fn rewind(self: Self) -> IOError | void {
+    fs_seek(self.handle, 0_i64, 0)!
+    void
+  }
+
+  ## The current position, in bytes from the start.
+  fn position(self: Self) -> IOError | i64 { fs_seek(self.handle, 0_i64, 1) }
+
+  ## The file's current size in bytes.
+  fn size(self: Self) -> IOError | i64 { fs_handle_size(self.handle) }
+
+  ## Metadata for the file's path.
+  fn metadata(self: Self) -> IOError | FsMetadata { fs_metadata(self.path, true) }
+
+  ## Forces written data to stable storage (fsync).
+  fn sync(self: Self) -> IOError | void { io.try_flush(self.handle) }
+
+  ## Closes the file. A second close returns a Closed error.
+  fn close(self: Self) -> IOError | void { io.try_close(self.handle) }
+}
+
+impl Reader for File {
+  fn read(self: Self, into: Array u8, max: i32) -> !i32 {
+    if max <= 0 { return 0 }
+    io.try_read(self.handle, max) match {
+      case err: IOError => err,
+      case nil => 0,
+      case chunk: Array u8 => {
+        into.push_all(chunk)
+        chunk.len()
+      }
+    }
+  }
+}
+
+impl Writer for File {
+  fn write(self: Self, bytes: Array u8) -> !void { try_write_all(self.handle, bytes) }
+
+  ## Files have no user-space buffer; use `sync` to force data to disk.
+  fn flush(self: Self) -> !void { void }
+}

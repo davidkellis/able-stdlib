@@ -18,6 +18,12 @@ func fsErrorKind(err error) string {
     return "Other"
   }
   switch {
+  case errors.Is(err, syscall.EISDIR):
+    return "IsADirectory"
+  case errors.Is(err, syscall.ENOTDIR):
+    return "NotADirectory"
+  case errors.Is(err, syscall.ENOTEMPTY):
+    return "DirectoryNotEmpty"
   case os.IsPermission(err) || errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) || strings.Contains(strings.ToLower(err.Error()), "permission denied"):
     return "PermissionDenied"
   case errors.Is(err, os.ErrNotExist):
@@ -120,6 +126,9 @@ function fsErrorKind(err) {
     case "EPERM": return "PermissionDenied";
     case "EEXIST": return "AlreadyExists";
     case "EINVAL": return "InvalidInput";
+    case "EISDIR": return "IsADirectory";
+    case "ENOTDIR": return "NotADirectory";
+    case "ENOTEMPTY": return "DirectoryNotEmpty";
     case "ETIMEDOUT": return "TimedOut";
     case "EPIPE": return "BrokenPipe";
     case "EBADF": return "Closed";
@@ -189,15 +198,18 @@ extern go fn fs_open(path: String, flags: FsOpenFlags, mode: ?FsMode) -> IOError
   return file
 }
 
-extern typescript fn fs_stat(path: String) -> IOError | FsMetadata {
+extern typescript fn fs_metadata(path: String, follow: bool) -> IOError | FsMetadata {
   return (async () => {
     try {
-      const info = await fs.promises.stat(path);
+      const info = follow ? await fs.promises.stat(path, { bigint: true }) : await fs.promises.lstat(path, { bigint: true });
       return {
-        size: Math.trunc(info.size),
+        size: Number(info.size),
         is_dir: info.isDirectory(),
         is_file: info.isFile(),
-        modified_ms: info.mtimeMs ? Math.trunc(info.mtimeMs) : null,
+        is_symlink: info.isSymbolicLink(),
+        modified_ms: Number(info.mtimeNs / 1000000n),
+        modified_nanos: Number(info.mtimeNs),
+        permissions: Number(info.mode & 0o777n),
       };
     } catch (err) {
       return fsErrorFrom(err, path);
@@ -205,16 +217,26 @@ extern typescript fn fs_stat(path: String) -> IOError | FsMetadata {
   })();
 }
 
-extern go fn fs_stat(path: String) -> IOError | FsMetadata {
-  info, err := os.Stat(path)
+extern go fn fs_metadata(path: String, follow: bool) -> IOError | FsMetadata {
+  var info os.FileInfo
+  var err error
+  if follow {
+    info, err = os.Stat(path)
+  } else {
+    info, err = os.Lstat(path)
+  }
   if err != nil {
     return fsErrorFrom(err, &path)
   }
+  modified := info.ModTime()
   return map[string]any{
     "size": info.Size(),
     "is_dir": info.IsDir(),
     "is_file": info.Mode().IsRegular(),
-    "modified_ms": info.ModTime().UnixMilli(),
+    "is_symlink": info.Mode()&os.ModeSymlink != 0,
+    "modified_ms": modified.UnixMilli(),
+    "modified_nanos": modified.UnixNano(),
+    "permissions": int32(info.Mode().Perm()),
   }
 }
 
@@ -227,6 +249,7 @@ extern typescript fn fs_read_dir(path: String) -> IOError | Array DirEntry {
         path: path ? path + "/" + entry.name : entry.name,
         is_dir: entry.isDirectory(),
         is_file: entry.isFile(),
+        is_symlink: entry.isSymbolicLink(),
       }));
     } catch (err) {
       return fsErrorFrom(err, path);
@@ -241,15 +264,14 @@ extern go fn fs_read_dir(path: String) -> IOError | Array DirEntry {
   }
   results := make([]map[string]any, 0, len(entries))
   for _, entry := range entries {
-    info, infoErr := entry.Info()
-    if infoErr != nil {
-      return fsErrorFrom(infoErr, &path)
-    }
+    // The directory read already carries each entry's type; no stat needed.
+    kind := entry.Type()
     results = append(results, map[string]any{
       "name": entry.Name(),
       "path": filepath.Join(path, entry.Name()),
-      "is_dir": entry.IsDir(),
-      "is_file": info.Mode().IsRegular(),
+      "is_dir": kind.IsDir(),
+      "is_file": kind.IsRegular(),
+      "is_symlink": kind&os.ModeSymlink != 0,
     })
   }
   return results
@@ -618,4 +640,50 @@ extern go fn fs_read_lines_prefix_text_fast(path: String, count: i32) -> IOError
     return fsErrorFrom(err, &path)
   }
   return result.String()
+}
+
+extern go fn fs_symlink(target: String, link: String) -> IOError | void {
+  if err := os.Symlink(target, link); err != nil {
+    return fsErrorFrom(err, &link)
+  }
+  return nil
+}
+
+extern go fn fs_read_link(path: String) -> IOError | String {
+  target, err := os.Readlink(path)
+  if err != nil {
+    return fsErrorFrom(err, &path)
+  }
+  return target
+}
+
+extern go fn fs_set_permissions(path: String, bits: i32) -> IOError | void {
+  if err := os.Chmod(path, os.FileMode(bits)&os.ModePerm); err != nil {
+    return fsErrorFrom(err, &path)
+  }
+  return nil
+}
+
+extern go fn fs_seek(handle: IoHandle, offset: i64, whence: i32) -> IOError | i64 {
+  file, ok := handle.(*os.File)
+  if !ok {
+    return fsErrorFrom(errors.New("handle is not a file"), nil)
+  }
+  position, err := file.Seek(offset, int(whence))
+  if err != nil {
+    return fsErrorFrom(err, nil)
+  }
+  return position
+}
+
+extern go fn fs_handle_size(handle: IoHandle) -> IOError | i64 {
+  file, ok := handle.(*os.File)
+  if !ok {
+    return fsErrorFrom(errors.New("handle is not a file"), nil)
+  }
+  info, err := file.Stat()
+  if err != nil {
+    return fsErrorFrom(err, nil)
+  }
+  return info.Size()
 }

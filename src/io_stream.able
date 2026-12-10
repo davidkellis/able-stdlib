@@ -1,0 +1,113 @@
+package io
+
+import able.kernel.{Array}
+import able.collections.array
+import able.core.interfaces.{Error}
+import able.text.string.{String}
+
+## An unbuffered Reader and Writer over a host handle: a file, a pipe, or a
+## standard stream. Every `read` and `write` is a host call (a system call on
+## the Go runtimes); wrap it in BufferedReader or BufferedWriter for many
+## small operations. `flush` does nothing.
+struct Stream {
+  handle: IoHandle
+}
+
+methods Stream {
+  fn new(handle: IoHandle) -> Stream { Stream { handle } }
+
+  ## The process's standard input.
+  fn stdin() -> Stream { Stream { handle: io_stdin() } }
+
+  ## The process's standard output. Unbuffered: each write is a host call.
+  fn stdout() -> Stream { Stream { handle: io_stdout() } }
+
+  ## The process's standard error.
+  fn stderr() -> Stream { Stream { handle: io_stderr() } }
+
+  ## Closes the handle. A second close returns a Closed error.
+  fn close(self: Self) -> IOError | void { io_close(self.handle) }
+}
+
+impl Reader for Stream {
+  fn read(self: Self, into: Array u8, max: i32) -> !i32 {
+    if max <= 0 { return 0 }
+    io_read(self.handle, max) match {
+      case err: IOError => err,
+      case nil => 0,
+      case chunk: Array u8 => {
+        into.push_all(chunk)
+        chunk.len()
+      }
+    }
+  }
+}
+
+impl Writer for Stream {
+  fn write(self: Self, bytes: Array u8) -> !void { try_write_all(self.handle, bytes) }
+  fn flush(self: Self) -> !void { void }
+}
+
+## A Reader over bytes in memory. Mutable cursor; the bytes are not copied,
+## so later changes to the array are visible to the reader.
+struct BytesReader {
+  bytes: Array u8,
+  offset: i32
+}
+
+methods BytesReader {
+  ## Reads `bytes` from the start. O(1).
+  fn new(bytes: Array u8) -> BytesReader { BytesReader { bytes, offset: 0 } }
+
+  ## Reads the UTF-8 bytes of `text`. O(text length).
+  fn from_string(text: String) -> BytesReader { BytesReader { bytes: string_to_bytes(text), offset: 0 } }
+
+  ## Bytes not yet read. O(1).
+  fn remaining(self: Self) -> i32 { self.bytes.len() - self.offset }
+}
+
+impl Reader for BytesReader {
+  ## O(count).
+  fn read(self: Self, into: Array u8, max: i32) -> !i32 {
+    available := self.bytes.len() - self.offset
+    count := if max < available { max } else { available }
+    if count <= 0 { return 0 }
+    stop := self.offset + count
+    while self.offset < stop {
+      into.push(self.bytes.read_slot(self.offset))
+      self.offset = self.offset + 1
+    }
+    count
+  }
+}
+
+## A Writer that collects bytes in memory. Mutable; writes are amortized
+## O(bytes written).
+struct BytesWriter {
+  bytes: Array u8
+}
+
+methods BytesWriter {
+  fn new() -> BytesWriter { BytesWriter { bytes: Array.new() } }
+
+  ## The bytes written so far (the live array, not a copy). O(1).
+  fn to_bytes(self: Self) -> Array u8 { self.bytes }
+
+  ## The bytes written so far as UTF-8 text. O(n). Returns
+  ## StringEncodingError for invalid UTF-8.
+  fn text(self: Self) -> !String { decode_utf8(self.bytes) }
+
+  ## Number of bytes written. O(1).
+  fn len(self: Self) -> i32 { self.bytes.len() }
+
+  ## Forgets everything written. O(1).
+  fn clear(self: Self) -> void { self.bytes.clear() }
+}
+
+impl Writer for BytesWriter {
+  fn write(self: Self, bytes: Array u8) -> !void {
+    self.bytes.push_all(bytes)
+    void
+  }
+  fn flush(self: Self) -> !void { void }
+}
