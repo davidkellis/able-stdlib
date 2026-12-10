@@ -1,0 +1,118 @@
+import able.collections.deque.{Deque}
+import able.kernel.{Mutex::KernelMutex}
+
+## A counting semaphore: at most `permits` holders at once. `acquire` blocks
+## while no permit is free; waiters are served in FIFO order, and a `release`
+## hands its permit straight to the longest waiter, so a stream of new
+## arrivals cannot starve it. A `release` happens-before the `acquire` it
+## satisfies.
+##
+## Permits are not owned: any task may release, and releasing more often
+## than acquiring raises the count above its starting value (a semaphore
+## created with 0 permits works as a signal). Every operation takes one short
+## internal lock: O(1) amortized.
+struct Semaphore {
+  lock: KernelMutex,
+  permits: i64,
+  waiting: i64,
+  waiters: Deque SyncWaiter
+}
+
+methods Semaphore {
+  ## Creates a semaphore with `permits` free permits. O(1).
+  fn new(permits: i64) -> Semaphore {
+    Semaphore { lock: KernelMutex.new(), permits, waiting: 0, waiters: Deque.new() }
+  }
+
+  ## Takes a permit, blocking until one is free. O(1) amortized.
+  fn acquire(self: Self) -> void {
+    self.lock.lock()
+    if self.permits > 0 && self.waiting == 0 {
+      self.permits = self.permits - 1
+      self.lock.unlock()
+      return
+    }
+    waiter := new_waiter()
+    self.waiters.push_back(waiter)
+    self.waiting = self.waiting + 1
+    self.lock.unlock()
+    granted := false
+    do {
+      park(waiter.gate)
+      granted = true
+    } ensure {
+      if !granted { spawn do { abandon_semaphore_wait(self, waiter) } }
+    }
+  }
+
+  ## Takes a permit if one is free and nobody is queued; never blocks.
+  ## Returns whether it took one. O(1).
+  fn try_acquire(self: Self) -> bool {
+    self.lock.lock()
+    took := self.permits > 0 && self.waiting == 0
+    if took { self.permits = self.permits - 1 }
+    self.lock.unlock()
+    took
+  }
+
+  ## Returns a permit, waking the longest waiter if there is one. O(1)
+  ## amortized.
+  fn release(self: Self) -> void {
+    self.lock.lock()
+    next := next_semaphore_waiter(self)
+    if next == nil { self.permits = self.permits + 1 }
+    self.lock.unlock()
+    next match {
+      case waiter: SyncWaiter => signal_waiter(waiter),
+      case nil => {}
+    }
+  }
+
+  ## The number of free permits. O(1). Only a hint while other tasks use
+  ## the semaphore.
+  fn available(self: Self) -> i64 {
+    self.lock.lock()
+    free := self.permits
+    self.lock.unlock()
+    free
+  }
+
+  ## Runs `work` holding a permit and releases it when `work` returns or
+  ## raises.
+  fn with_permit<T>(self: Self, work: fn() -> T) -> T {
+    self.acquire()
+    do { work() } ensure { self.release() }
+  }
+}
+
+## Pops the first live waiter and marks it granted. Caller holds the lock.
+private fn next_semaphore_waiter(semaphore: Semaphore) -> ?SyncWaiter {
+  loop {
+    semaphore.waiters.pop_front() match {
+      case nil => { break nil },
+      case waiter: SyncWaiter => {
+        if !waiter.abandoned {
+          waiter.granted = true
+          semaphore.waiting = semaphore.waiting - 1
+          break waiter
+        }
+      }
+    }
+  }
+}
+
+## A waiting task stopped early (it was cancelled). If a permit already
+## reached it, pass the permit on; otherwise leave the queue entry behind for
+## `release` to skip.
+private fn abandon_semaphore_wait(semaphore: Semaphore, waiter: SyncWaiter) -> void {
+  semaphore.lock.lock()
+  if waiter.granted {
+    semaphore.lock.unlock()
+    semaphore.release()
+    return
+  }
+  waiter.abandoned = true
+  semaphore.waiting = semaphore.waiting - 1
+  semaphore.lock.unlock()
+  waiter.gate.close()
+}

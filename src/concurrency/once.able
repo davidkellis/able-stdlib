@@ -1,0 +1,88 @@
+import able.core.interfaces.{Error}
+import able.kernel.{Mutex::KernelMutex}
+
+## Runs an action exactly once, like Go's `sync.Once`. Concurrent callers of
+## `call` wait until the first caller's action finishes, and that action
+## happens-before every `call` returns. If the action raises, the error
+## reaches the first caller and the Once still counts as done.
+##
+## After the first call, `call` is one atomic load: O(1).
+struct Once {
+  done: AtomicBool,
+  lock: KernelMutex
+}
+
+methods Once {
+  ## Creates a Once that has not run. O(1).
+  fn new() -> Once { Once { done: AtomicBool.new(false), lock: KernelMutex.new() } }
+
+  ## Runs `action` if no call has run one yet; otherwise returns at once
+  ## (after waiting for a first call still in progress).
+  fn call(self: Self, action: fn() -> void) -> void {
+    if self.done.load() { return }
+    self.lock.lock()
+    do {
+      if !self.done.load() {
+        do { action() } ensure { self.done.store(true) }
+      }
+    } ensure { self.lock.unlock() }
+  }
+
+  ## Whether an action has run (or is no longer running). O(1).
+  fn is_done(self: Self) -> bool { self.done.load() }
+}
+
+## Holds a value computed on first use. Concurrent first `get` calls wait
+## for one computation; it happens-before every `get` that returns its
+## value. If `init` raises, the error reaches that caller and the next `get`
+## tries again.
+##
+## After initialization, `get` is one atomic load and a field read: O(1).
+struct Lazy T {
+  init: fn() -> T,
+  ready: AtomicBool,
+  lock: KernelMutex,
+  slot: ?(LazySlot T)
+}
+
+## Boxes a lazily computed value so a `nil` value stays distinct from "not
+## computed yet".
+private struct LazySlot T {
+  value: T
+}
+
+methods Lazy T {
+  ## Creates a Lazy that runs `init` on the first `get`. O(1).
+  fn new(init: fn() -> T) -> Lazy T {
+    Lazy { init, ready: AtomicBool.new(false), lock: KernelMutex.new(), slot: nil }
+  }
+
+  ## Returns the value, computing it on the first call.
+  fn get(self: Self) -> T {
+    if !self.ready.load() {
+      self.lock.lock()
+      do {
+        if !self.ready.load() {
+          compute := self.init
+          self.slot = LazySlot { value: compute() }
+          self.ready.store(true)
+        }
+      } ensure { self.lock.unlock() }
+    }
+    self.slot match {
+      case nil => { raise LazyUnset {} },
+      case filled => filled.value
+    }
+  }
+
+  ## Whether the value has been computed. O(1).
+  fn is_ready(self: Self) -> bool { self.ready.load() }
+}
+
+## Internal: a Lazy marked ready without a value. Never raised in practice.
+private struct LazyUnset {}
+
+private impl Error for LazyUnset {
+  fn message(self: Self) -> String { "Lazy value missing after initialization" }
+  fn cause(self: Self) -> ?Error { nil }
+}

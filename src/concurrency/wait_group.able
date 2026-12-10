@@ -1,0 +1,91 @@
+import able.core.interfaces.{Error}
+import able.kernel.{Mutex::KernelMutex, Channel::KernelChannel}
+
+## Raised when a WaitGroup's counter would drop below zero.
+struct WaitGroupNegative {}
+
+impl Error for WaitGroupNegative {
+  fn message(self: Self) -> String { "negative WaitGroup counter" }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+## Waits for a collection of tasks to finish, like Go's `sync.WaitGroup`.
+## Call `add` before starting work, `done` when each piece finishes, and
+## `wait` to block until the counter returns to zero. Every `done` that
+## brings the counter to zero happens-before the `wait` calls it releases.
+## A WaitGroup may be reused once the counter has returned to zero.
+##
+## `add` and `done` are one atomic update, O(1); the call that reaches zero
+## also wakes every waiter, O(waiters). `wait` is O(1) when the counter is
+## already zero.
+struct WaitGroup {
+  counter: AtomicI64,
+  lock: KernelMutex,
+  gate: ?(KernelChannel bool)
+}
+
+methods WaitGroup {
+  ## Creates a WaitGroup with a zero counter. O(1).
+  fn new() -> WaitGroup {
+    WaitGroup { counter: AtomicI64.new(0), lock: KernelMutex.new(), gate: nil }
+  }
+
+  ## Adds `delta` (which may be negative) to the counter. Raises
+  ## `WaitGroupNegative`, leaving the counter unchanged, if it would drop
+  ## below zero. O(1), plus waking the waiters when it reaches zero.
+  fn add(self: Self, delta: i64) -> void {
+    after := self.counter.fetch_add(delta) + delta
+    if after < 0 {
+      self.counter.fetch_add(-delta)
+      raise WaitGroupNegative {}
+    }
+    if after == 0 && delta != 0 { release_wait_group(self) }
+  }
+
+  ## Marks one piece of work finished: `add(-1)`. O(1).
+  fn done(self: Self) -> void { self.add(-1) }
+
+  ## The current counter. O(1). Only a hint while other tasks update it.
+  fn count(self: Self) -> i64 { self.counter.load() }
+
+  ## Blocks until the counter is zero. Returns at once when it already is.
+  fn wait(self: Self) -> void {
+    if self.counter.load() == 0 { return }
+    self.lock.lock()
+    if self.counter.load() == 0 {
+      self.lock.unlock()
+      return
+    }
+    gate := self.gate match {
+      case existing: KernelChannel bool => existing,
+      case nil => {
+        created: KernelChannel bool := KernelChannel.new(0)
+        self.gate = created
+        created
+      }
+    }
+    self.lock.unlock()
+    park(gate)
+  }
+
+  ## Adds one to the counter, runs `work` in a new task, and calls `done`
+  ## when it returns or raises. Returns the task's Future. O(1).
+  fn run<T>(self: Self, work: fn() -> T) -> Future T {
+    self.add(1)
+    spawn do {
+      do { work() } ensure { self.done() }
+    }
+  }
+}
+
+## Closing the current gate releases every task parked on it.
+private fn release_wait_group(group: WaitGroup) -> void {
+  group.lock.lock()
+  gate := group.gate
+  group.gate = nil
+  group.lock.unlock()
+  gate match {
+    case waiting: KernelChannel bool => waiting.close(),
+    case nil => {}
+  }
+}

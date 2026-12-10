@@ -1,0 +1,116 @@
+package tasks_specs
+
+import able.spec.*
+import able.collections.array.{Array}
+import able.concurrency.{EmptyTaskList, first_finished, join_all, parallel_map, pause}
+import able.time.{Duration}
+
+struct Boom {
+  at: i32
+}
+
+impl Error for Boom {
+  fn message(self: Self) -> String { `boom at ${self.at}` }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+fn numbers(count: i32) -> Array i32 {
+  values: Array i32 := Array.with_capacity(count)
+  index := 0
+  while index < count {
+    values.push(index)
+    index = index + 1
+  }
+  values
+}
+
+describe("join_all") { suite =>
+  suite.it("collects values in order") { _ctx =>
+    tasks: Array (Future i32) := [spawn do { 1 }, spawn do { 2 }, spawn do { 3 }]
+    joined := join_all(tasks)
+    joined match {
+      case values: Array i32 => expect(values == [1, 2, 3]).to(be_truthy()),
+      case _: Error => { raise "join_all failed" }
+    }
+  }
+
+  suite.it("returns an error after every task finishes") { _ctx =>
+    tasks: Array (Future i32) := [spawn do { 1 }, spawn do { raise Boom { at: 2 } }]
+    failed := join_all(tasks) match {
+      case _: Error => true,
+      case _ => false
+    }
+    expect(failed).to(be_truthy())
+  }
+
+  suite.it("joins an empty list") { _ctx =>
+    tasks: Array (Future i32) := []
+    count := join_all(tasks) match {
+      case values: Array i32 => values.len(),
+      case _: Error => -1
+    }
+    expect(count).to(eq(0))
+  }
+}
+
+describe("first_finished") { suite =>
+  suite.it("reports the first task to finish") { _ctx =>
+    tasks: Array (Future String) := [
+      spawn do {
+        pause(Duration.from_millis(200))
+        "slow"
+      },
+      spawn do { "fast" }
+    ]
+    winner := first_finished(tasks)
+    expect(winner.index).to(eq(1))
+    outcome := winner.outcome match {
+      case value: String => value,
+      case _: Error => "error"
+    }
+    expect(outcome).to(eq("fast"))
+  }
+
+  suite.it("raises for an empty list") { _ctx =>
+    tasks: Array (Future i32) := []
+    expect(fn() { first_finished(tasks) }).to(raise_error_with_message("no tasks to wait for"))
+  }
+}
+
+describe("parallel_map") { suite =>
+  suite.it("keeps input order for a large input") { _ctx =>
+    input := numbers(5000)
+    doubled := parallel_map(input, 4, fn(value: i32) -> i64 { (value as i64) * 2 })
+    expect(doubled.len()).to(eq(5000))
+    index := 0
+    ordered := true
+    while index < 5000 {
+      if doubled.read_slot(index) != (index as i64) * 2 { ordered = false }
+      index = index + 1
+    }
+    expect(ordered).to(be_truthy())
+  }
+
+  suite.it("handles empty, single-item and oversubscribed inputs") { _ctx =>
+    empty: Array i32 := []
+    expect(parallel_map(empty, 3, fn(value: i32) -> i32 { value }).len()).to(eq(0))
+    single: Array i32 := [41]
+    expect(parallel_map(single, 8, fn(value: i32) -> i32 { value + 1 }) == [42]).to(be_truthy())
+    few := numbers(3)
+    expect(parallel_map(few, 0, fn(value: i32) -> i32 { value * 10 }) == [0, 10, 20]).to(be_truthy())
+  }
+
+  suite.it("raises the transform's own error") { _ctx =>
+    input := numbers(200)
+    message := do {
+      parallel_map(input, 4, fn(value: i32) -> i32 {
+        if value == 120 { raise Boom { at: value } }
+        value
+      })
+      "no error"
+    } rescue {
+      case error: Boom => error.message()
+    }
+    expect(message).to(eq("boom at 120"))
+  }
+}

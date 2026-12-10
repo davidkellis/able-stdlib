@@ -1,0 +1,133 @@
+## Timers and timeouts built on `Await.sleep` arms.
+##
+## Timer tasks wait with `await` on a timer arm, which suspends only that
+## task on every runtime, so pending timers never hold up other work. Timers
+## have millisecond resolution.
+
+import able.core.interfaces.{Error}
+import able.kernel.{Channel::KernelChannel}
+import able.time.{Duration, Instant}
+
+## Returned by `value_timeout` when the Future did not finish in time.
+struct TimeoutError {
+  timeout: Duration
+}
+
+impl Error for TimeoutError {
+  fn message(self: Self) -> String { `timed out after ${self.timeout}` }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+## Suspends the calling task for `duration`. Must run inside a spawned task
+## (an `await` context); other tasks keep running meanwhile.
+fn pause(duration: Duration) -> void {
+  await [Await.sleep(duration, fn() { true })]
+}
+
+## A channel that receives the current Instant once, after `duration`, like
+## Go's `time.After`. The value waits in the channel's one-slot buffer, so it
+## is never lost; the channel is closed after it. Costs one short-lived task.
+fn after(duration: Duration) -> KernelChannel Instant {
+  fired: KernelChannel Instant := KernelChannel.new(1)
+  spawn do {
+    pause(duration)
+    fired.send(Instant.now())
+    fired.close()
+  }
+  fired
+}
+
+## Waits up to `timeout` for `future` to finish. Returns what `value()`
+## would (the value, or the task's FutureError), or a `TimeoutError` if the
+## task is still running at the deadline. A timeout does not cancel the
+## task; call `cancel()` for that. Uses two helper tasks; the one watching
+## `future` lives until `future` finishes.
+fn value_timeout<T>(future: Future T, timeout: Duration) -> !T {
+  finished: KernelChannel bool := KernelChannel.new(1)
+  spawn do {
+    future.value()
+    finished.send(true)
+  }
+  race := spawn do {
+    await [
+      finished.await_receive(fn(signal: ?bool) { true }),
+      Await.sleep(timeout, fn() { false })
+    ]
+  }
+  in_time := race.value() match {
+    case done: bool => done,
+    case _ => false
+  }
+  if in_time { future.value() } else { TimeoutError { timeout } }
+}
+
+## Receives from `channel`, waiting at most `timeout`. Returns the value,
+## `nil` once the channel is closed and drained, or `ChannelTimeout`. Must
+## run inside a spawned task (an `await` context).
+fn receive_timeout<T>(channel: KernelChannel T, timeout: Duration) -> ?T | ChannelTimeout {
+  ## The arms return bool rather than `?T | ChannelTimeout`: the Go
+  ## typechecker drops `T` from a lambda annotated with a union holding a
+  ## type parameter when one program is checked twice.
+  received: ?T := nil
+  arrived := await [
+    channel.await_receive(fn(value: ?T) -> bool {
+      received = value
+      true
+    }),
+    Await.sleep(timeout, fn() -> bool { false })
+  ]
+  if arrived { received } else { ChannelTimeout {} }
+}
+
+## Delivers the current Instant on `ticks` every `period`, like Go's
+## `time.Ticker`. A tick is dropped while the previous one is still unread,
+## so a slow reader sees fewer ticks rather than a backlog, and ticks stay
+## aligned to the start time rather than drifting. `stop` ends the ticker
+## and closes `ticks`, which ends a `for tick in ticker.ticks` loop.
+## Costs one task for the ticker's lifetime.
+struct Ticker {
+  ticks: KernelChannel Instant,
+  period: Duration,
+  stopped: AtomicBool,
+  stop_signal: KernelChannel bool
+}
+
+methods Ticker {
+  ## Starts a ticker; periods below one millisecond count as one.
+  fn new(period: Duration) -> Ticker {
+    floor := Duration.from_millis(1)
+    ticker := Ticker {
+      ticks: KernelChannel.new(1),
+      period: if period < floor { floor } else { period },
+      stopped: AtomicBool.new(false),
+      stop_signal: KernelChannel.new(0)
+    }
+    spawn do { run_ticker(ticker) }
+    ticker
+  }
+
+  ## Stops the ticker. Idempotent. Ticks already delivered stay readable.
+  fn stop(self: Self) -> void {
+    if !self.stopped.swap(true) { self.stop_signal.close() }
+  }
+
+  ## Whether `stop` has been called. O(1).
+  fn is_stopped(self: Self) -> bool { self.stopped.load() }
+}
+
+private fn run_ticker(ticker: Ticker) -> void {
+  next := Instant.now() + ticker.period
+  loop {
+    remaining := next.duration_since(Instant.now())
+    stopping := await [
+      ticker.stop_signal.await_receive(fn(signal: ?bool) { true }),
+      Await.sleep(remaining, fn() { false })
+    ]
+    if stopping { break }
+    now := Instant.now()
+    ticker.ticks.try_send(now)
+    next = next + ticker.period
+    while next <= now { next = next + ticker.period }
+  }
+  ticker.ticks.close()
+}
