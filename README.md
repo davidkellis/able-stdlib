@@ -23,8 +23,8 @@ Or, if you don't have a manifest, run `able setup` to install the stdlib globall
 
 - **core** — errors, interfaces (Display, Clone, Eq, Hash, Iterator, etc.), options (Option, Result), iteration, numeric
 - **collections** — Array, HashMap, HashSet, LinkedList, Vector, Deque, Queue, Heap, TreeMap, TreeSet, BitSet, LazySeq
-- **text** — string iteration/manipulation, regex (literal-only), ASCII classification
-- **numbers** — BigInt, BigUInt, Rational, extended integer types
+- **text** — strings (search, trim, case, split, pad; chars vs graphemes explicit), Unicode char classification, number formatting (`text.format`), regex, ASCII helpers
+- **numbers** — integer/float parsing (`numbers.parse`), float classification (`numbers.float`), numeric bounds (`numbers.bounds`), BigInt, BigUInt, Rational, extended integer types
 - **concurrency** — Future, Channel, Mutex wrappers
 - **io** — streams, filesystem, path helpers
 - **math** — math utilities

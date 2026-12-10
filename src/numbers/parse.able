@@ -1,16 +1,21 @@
 package parse
 
-## Decimal integer parsing.
+## Integer and float parsing.
 ##
-## Each function accepts an optional leading `+` (or `-` for signed types)
-## followed by one or more ASCII digits, with nothing else: no whitespace,
-## underscores or base prefixes. Anything else, or a value outside the
-## target type's range, returns a NumberParseError.
+## Integer functions accept an optional leading `+` (or `-` for signed types)
+## followed by one or more digits, with nothing else: no whitespace,
+## underscores or base prefixes. `parse_<type>` reads decimal digits;
+## `parse_<type>_radix(text, radix)` reads digits in base 2..=36 ('0'..'9'
+## then ASCII letters in either case) and raises RangeError for another radix.
+## Anything else, or a value outside the target type's range, returns a
+## NumberParseError. Every function is O(n) in the text length and allocates
+## nothing on success. Float parsing lives in parse_float.able.
 
 import able.core.interfaces.{Error}
+import able.core.errors.{RangeError}
 import able.text.string
 
-## Error returned when text is not a decimal integer in the target range.
+## Error returned when text is not a number in the target type's range.
 struct NumberParseError {
   message: String
 }
@@ -20,13 +25,28 @@ impl Error for NumberParseError {
   fn cause(self: Self) -> ?Error { nil }
 }
 
-## Sign and magnitude of a decimal integer whose magnitude is at most `limit`.
+## Sign and magnitude of an integer whose magnitude is at most its limit.
 struct ParsedMagnitude {
   negative: bool,
   magnitude: u64
 }
 
+## Sign and magnitude of a 128-bit integer.
+struct ParsedMagnitude128 {
+  negative: bool,
+  magnitude: u128
+}
+
+## Decimal form of `parse_magnitude_radix`.
 fn parse_magnitude(text: String, kind: String, allow_negative: bool, positive_limit: u64, negative_limit: u64) -> NumberParseError | ParsedMagnitude {
+  parse_magnitude_radix(text, kind, 10_u32, allow_negative, positive_limit, negative_limit)
+}
+
+## Parses an optional sign and base-`radix` digits whose magnitude is at most
+## `positive_limit` (or `negative_limit` after a `-`).
+fn parse_magnitude_radix(text: String, kind: String, radix: u32, allow_negative: bool, positive_limit: u64, negative_limit: u64) -> NumberParseError | ParsedMagnitude {
+  check_radix(radix)
+  base := radix as u64
   negative := false
   digits := 0
   magnitude := 0_u64
@@ -37,14 +57,15 @@ fn parse_magnitude(text: String, kind: String, allow_negative: bool, positive_li
       negative = byte == 45_u8
       if negative { limit = negative_limit }
     } else {
-      if byte < 48_u8 || byte > 57_u8 {
+      value := digit_value(byte)
+      if value < 0 || (value as u32) >= radix {
         return NumberParseError { message: `invalid digit in ${kind} literal: "${text}"` }
       }
-      digit := (byte - 48_u8) as u64
-      if magnitude > (limit - digit) // 10_u64 {
+      digit := value as u64
+      if magnitude > (limit - digit) // base {
         return NumberParseError { message: `value out of range for ${kind}: "${text}"` }
       }
-      magnitude = magnitude * 10_u64 + digit
+      magnitude = magnitude * base + digit
       digits = digits + 1
     }
     index = index + 1
@@ -55,27 +76,109 @@ fn parse_magnitude(text: String, kind: String, allow_negative: bool, positive_li
   ParsedMagnitude { negative, magnitude }
 }
 
-fn parse_i64(text: String) -> NumberParseError | i64 {
-  parsed := parse_magnitude(text, "i64", true, 9223372036854775807_u64, 9223372036854775808_u64)!
-  if !parsed.negative {
-    parsed.magnitude as i64
-  } elsif parsed.magnitude == 9223372036854775808_u64 {
-    (-9223372036854775807_i64) - 1_i64
-  } else {
-    0_i64 - (parsed.magnitude as i64)
+## 128-bit form of `parse_magnitude_radix`.
+fn parse_magnitude_radix_128(text: String, kind: String, radix: u32, allow_negative: bool, positive_limit: u128, negative_limit: u128) -> NumberParseError | ParsedMagnitude128 {
+  check_radix(radix)
+  base := radix as u128
+  negative := false
+  digits := 0
+  magnitude := 0_u128
+  limit := positive_limit
+  index := 0
+  for byte in text.bytes() {
+    if index == 0 && (byte == 43_u8 || (byte == 45_u8 && allow_negative)) {
+      negative = byte == 45_u8
+      if negative { limit = negative_limit }
+    } else {
+      value := digit_value(byte)
+      if value < 0 || (value as u32) >= radix {
+        return NumberParseError { message: `invalid digit in ${kind} literal: "${text}"` }
+      }
+      digit := value as u128
+      if magnitude > (limit - digit) // base {
+        return NumberParseError { message: `value out of range for ${kind}: "${text}"` }
+      }
+      magnitude = magnitude * base + digit
+      digits = digits + 1
+    }
+    index = index + 1
   }
+  if digits == 0 {
+    return NumberParseError { message: `no digits in ${kind} literal: "${text}"` }
+  }
+  ParsedMagnitude128 { negative, magnitude }
 }
 
-fn parse_i32(text: String) -> NumberParseError | i32 {
-  parsed := parse_magnitude(text, "i32", true, 2147483647_u64, 2147483648_u64)!
-  value := parsed.magnitude as i64
-  (if parsed.negative { 0_i64 - value } else { value }) as i32
+private fn check_radix(radix: u32) -> void {
+  if radix < 2_u32 || radix > 36_u32 { raise RangeError { message: `radix must be in 2..=36, got ${radix}` } }
 }
 
-fn parse_u64(text: String) -> NumberParseError | u64 {
-  parse_magnitude(text, "u64", false, 18446744073709551615_u64, 0_u64)!.magnitude
+## Digit value of an ASCII alphanumeric byte (0..35), or -1.
+private fn digit_value(byte: u8) -> i32 {
+  if byte >= 48_u8 && byte <= 57_u8 { return (byte - 48_u8) as i32 }
+  if byte >= 97_u8 && byte <= 122_u8 { return (byte - 87_u8) as i32 }
+  if byte >= 65_u8 && byte <= 90_u8 { return (byte - 55_u8) as i32 }
+  -1
 }
 
-fn parse_u32(text: String) -> NumberParseError | u32 {
-  parse_magnitude(text, "u32", false, 4294967295_u64, 0_u64)!.magnitude as u32
+## Signed value of a magnitude already checked against the type's limits.
+private fn signed_value(parsed: ParsedMagnitude) -> i64 {
+  if !parsed.negative { return parsed.magnitude as i64 }
+  if parsed.magnitude == 9223372036854775808_u64 { return (-9223372036854775807_i64) - 1_i64 }
+  0_i64 - (parsed.magnitude as i64)
+}
+
+fn parse_i8(text: String) -> NumberParseError | i8 { parse_i8_radix(text, 10_u32) }
+fn parse_i16(text: String) -> NumberParseError | i16 { parse_i16_radix(text, 10_u32) }
+fn parse_i32(text: String) -> NumberParseError | i32 { parse_i32_radix(text, 10_u32) }
+fn parse_i64(text: String) -> NumberParseError | i64 { parse_i64_radix(text, 10_u32) }
+fn parse_i128(text: String) -> NumberParseError | i128 { parse_i128_radix(text, 10_u32) }
+fn parse_u8(text: String) -> NumberParseError | u8 { parse_u8_radix(text, 10_u32) }
+fn parse_u16(text: String) -> NumberParseError | u16 { parse_u16_radix(text, 10_u32) }
+fn parse_u32(text: String) -> NumberParseError | u32 { parse_u32_radix(text, 10_u32) }
+fn parse_u64(text: String) -> NumberParseError | u64 { parse_u64_radix(text, 10_u32) }
+fn parse_u128(text: String) -> NumberParseError | u128 { parse_u128_radix(text, 10_u32) }
+
+fn parse_i8_radix(text: String, radix: u32) -> NumberParseError | i8 {
+  signed_value(parse_magnitude_radix(text, "i8", radix, true, 127_u64, 128_u64)!) as i8
+}
+
+fn parse_i16_radix(text: String, radix: u32) -> NumberParseError | i16 {
+  signed_value(parse_magnitude_radix(text, "i16", radix, true, 32767_u64, 32768_u64)!) as i16
+}
+
+fn parse_i32_radix(text: String, radix: u32) -> NumberParseError | i32 {
+  signed_value(parse_magnitude_radix(text, "i32", radix, true, 2147483647_u64, 2147483648_u64)!) as i32
+}
+
+fn parse_i64_radix(text: String, radix: u32) -> NumberParseError | i64 {
+  signed_value(parse_magnitude_radix(text, "i64", radix, true, 9223372036854775807_u64, 9223372036854775808_u64)!)
+}
+
+fn parse_i128_radix(text: String, radix: u32) -> NumberParseError | i128 {
+  max := 170141183460469231731687303715884105727_u128
+  parsed := parse_magnitude_radix_128(text, "i128", radix, true, max, max + 1_u128)!
+  if !parsed.negative { return parsed.magnitude as i128 }
+  if parsed.magnitude == max + 1_u128 { return (0_i128 - (max as i128)) - 1_i128 }
+  0_i128 - (parsed.magnitude as i128)
+}
+
+fn parse_u8_radix(text: String, radix: u32) -> NumberParseError | u8 {
+  parse_magnitude_radix(text, "u8", radix, false, 255_u64, 0_u64)!.magnitude as u8
+}
+
+fn parse_u16_radix(text: String, radix: u32) -> NumberParseError | u16 {
+  parse_magnitude_radix(text, "u16", radix, false, 65535_u64, 0_u64)!.magnitude as u16
+}
+
+fn parse_u32_radix(text: String, radix: u32) -> NumberParseError | u32 {
+  parse_magnitude_radix(text, "u32", radix, false, 4294967295_u64, 0_u64)!.magnitude as u32
+}
+
+fn parse_u64_radix(text: String, radix: u32) -> NumberParseError | u64 {
+  parse_magnitude_radix(text, "u64", radix, false, 18446744073709551615_u64, 0_u64)!.magnitude
+}
+
+fn parse_u128_radix(text: String, radix: u32) -> NumberParseError | u128 {
+  parse_magnitude_radix_128(text, "u128", radix, false, 340282366920938463463374607431768211455_u128, 0_u128)!.magnitude
 }

@@ -1,0 +1,72 @@
+package bounds
+
+## Smallest and largest values of each primitive numeric type, as static
+## methods: `i64.max_value()`, `u8.min_value()`, `T.max_value()` for any
+## `T: Bounded`. For floats these are the extreme finite values
+## (`f64.min_value()` is -1.7976931348623157e308); see able.numbers.float
+## for infinities and NaN.
+
+interface Bounded for T {
+  fn min_value() -> Self;
+  fn max_value() -> Self;
+}
+
+impl Bounded for i8 {
+  fn min_value() -> i8 { -128_i8 }
+  fn max_value() -> i8 { 127_i8 }
+}
+
+impl Bounded for i16 {
+  fn min_value() -> i16 { -32768_i16 }
+  fn max_value() -> i16 { 32767_i16 }
+}
+
+impl Bounded for i32 {
+  fn min_value() -> i32 { -2147483648_i32 }
+  fn max_value() -> i32 { 2147483647_i32 }
+}
+
+impl Bounded for i64 {
+  fn min_value() -> i64 { -9223372036854775807_i64 - 1_i64 }
+  fn max_value() -> i64 { 9223372036854775807_i64 }
+}
+
+impl Bounded for i128 {
+  fn min_value() -> i128 { -170141183460469231731687303715884105727_i128 - 1_i128 }
+  fn max_value() -> i128 { 170141183460469231731687303715884105727_i128 }
+}
+
+impl Bounded for u8 {
+  fn min_value() -> u8 { 0_u8 }
+  fn max_value() -> u8 { 255_u8 }
+}
+
+impl Bounded for u16 {
+  fn min_value() -> u16 { 0_u16 }
+  fn max_value() -> u16 { 65535_u16 }
+}
+
+impl Bounded for u32 {
+  fn min_value() -> u32 { 0_u32 }
+  fn max_value() -> u32 { 4294967295_u32 }
+}
+
+impl Bounded for u64 {
+  fn min_value() -> u64 { 0_u64 }
+  fn max_value() -> u64 { 18446744073709551615_u64 }
+}
+
+impl Bounded for u128 {
+  fn min_value() -> u128 { 0_u128 }
+  fn max_value() -> u128 { 340282366920938463463374607431768211455_u128 }
+}
+
+impl Bounded for f32 {
+  fn min_value() -> f32 { -3.4028235e38_f32 }
+  fn max_value() -> f32 { 3.4028235e38_f32 }
+}
+
+impl Bounded for f64 {
+  fn min_value() -> f64 { -1.7976931348623157e308 }
+  fn max_value() -> f64 { 1.7976931348623157e308 }
+}

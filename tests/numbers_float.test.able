@@ -1,0 +1,59 @@
+package numbers_float_specs
+
+import able.spec.*
+import able.numbers.float.*
+import able.numbers.bounds.*
+
+fn widest<T: Bounded>(value: T) -> T { T.max_value() }
+
+describe("float classification") { suite =>
+  suite.it("classifies f64 values") { _ctx =>
+    nan := f64.nan()
+    expect(nan.is_nan()).to(eq(true))
+    expect(nan.is_finite()).to(eq(false))
+    expect(f64.infinity().is_infinite()).to(eq(true))
+    expect(f64.neg_infinity().is_infinite()).to(eq(true))
+    expect(f64.neg_infinity() < 0.0).to(eq(true))
+    expect(1.5.is_finite()).to(eq(true))
+    expect(1.5.is_nan()).to(eq(false))
+    expect((-0.0).is_sign_negative()).to(eq(true))
+    expect(0.0.is_sign_negative()).to(eq(false))
+    expect(1.0 + f64.epsilon() > 1.0).to(eq(true))
+    expect(1.0 + f64.epsilon() / 2.0 == 1.0).to(eq(true))
+    expect(f64.min_positive() / 2.0 > 0.0).to(eq(true))
+  }
+
+  suite.it("classifies f32 values") { _ctx =>
+    expect(f32.nan().is_nan()).to(eq(true))
+    expect(f32.infinity().is_infinite()).to(eq(true))
+    expect(2.5_f32.is_finite()).to(eq(true))
+    expect((-0.0_f32).is_sign_negative()).to(eq(true))
+    expect(1.0_f32 + f32.epsilon() > 1.0_f32).to(eq(true))
+  }
+}
+
+describe("numeric bounds") { suite =>
+  suite.it("reports integer bounds") { _ctx =>
+    expect(i8.min_value()).to(eq(-128_i8))
+    expect(i8.max_value()).to(eq(127_i8))
+    expect(i16.max_value()).to(eq(32767_i16))
+    expect(i32.min_value()).to(eq(-2147483648_i32))
+    expect(i64.max_value()).to(eq(9223372036854775807_i64))
+    expect(i64.min_value() + 1_i64).to(eq(-9223372036854775807_i64))
+    expect(u8.max_value()).to(eq(255_u8))
+    expect(u16.max_value()).to(eq(65535_u16))
+    expect(u32.max_value()).to(eq(4294967295_u32))
+    expect(u64.max_value()).to(eq(18446744073709551615_u64))
+    expect(u64.min_value()).to(eq(0_u64))
+    expect(i128.max_value()).to(eq(170141183460469231731687303715884105727_i128))
+    expect(u128.max_value()).to(eq(340282366920938463463374607431768211455_u128))
+  }
+
+  suite.it("reports float bounds and works generically") { _ctx =>
+    expect(f64.max_value()).to(eq(1.7976931348623157e308))
+    expect(f64.min_value()).to(eq(-1.7976931348623157e308))
+    expect(f32.max_value()).to(eq(3.4028235e38_f32))
+    expect(widest(1_u16)).to(eq(65535_u16))
+    expect(widest(0_i32)).to(eq(2147483647))
+  }
+}

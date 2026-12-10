@@ -1,0 +1,55 @@
+package float
+
+## IEEE 754 classification and special values for f32 and f64.
+##
+## `x.is_nan()`, `x.is_infinite()` and `x.is_finite()` are O(1) instance
+## methods; `f64.infinity()`, `f64.nan()`, `f64.epsilon()` and friends are
+## static methods, so generic code can ask `T.nan()` for any `T: Float`.
+
+import able.kernel.{__able_f32_bits, __able_f64_bits}
+
+interface Float for T {
+  ## True for any NaN.
+  fn is_nan(self: Self) -> bool;
+  ## True for positive or negative infinity.
+  fn is_infinite(self: Self) -> bool;
+  ## True when neither NaN nor infinite.
+  fn is_finite(self: Self) -> bool;
+  ## True when the sign bit is set: negative values, -0.0, -inf and negative NaNs.
+  fn is_sign_negative(self: Self) -> bool;
+
+  ## Positive infinity.
+  fn infinity() -> Self;
+  ## Negative infinity.
+  fn neg_infinity() -> Self;
+  ## A quiet NaN.
+  fn nan() -> Self;
+  ## Difference between 1.0 and the next larger representable value.
+  fn epsilon() -> Self;
+  ## Smallest positive normal value.
+  fn min_positive() -> Self;
+}
+
+impl Float for f64 {
+  fn is_nan(self: Self) -> bool { self != self }
+  fn is_infinite(self: Self) -> bool { self == 1.0 / 0.0 || self == -1.0 / 0.0 }
+  fn is_finite(self: Self) -> bool { self == self && self != 1.0 / 0.0 && self != -1.0 / 0.0 }
+  fn is_sign_negative(self: Self) -> bool { (__able_f64_bits(self) .>> 63) == 1_u64 }
+  fn infinity() -> f64 { 1.0 / 0.0 }
+  fn neg_infinity() -> f64 { -1.0 / 0.0 }
+  fn nan() -> f64 { 0.0 / 0.0 }
+  fn epsilon() -> f64 { 2.220446049250313e-16 }
+  fn min_positive() -> f64 { 2.2250738585072014e-308 }
+}
+
+impl Float for f32 {
+  fn is_nan(self: Self) -> bool { self != self }
+  fn is_infinite(self: Self) -> bool { self == 1.0_f32 / 0.0_f32 || self == -1.0_f32 / 0.0_f32 }
+  fn is_finite(self: Self) -> bool { self == self && self != 1.0_f32 / 0.0_f32 && self != -1.0_f32 / 0.0_f32 }
+  fn is_sign_negative(self: Self) -> bool { (__able_f32_bits(self) .>> 31) == 1_u32 }
+  fn infinity() -> f32 { 1.0_f32 / 0.0_f32 }
+  fn neg_infinity() -> f32 { -1.0_f32 / 0.0_f32 }
+  fn nan() -> f32 { 0.0_f32 / 0.0_f32 }
+  fn epsilon() -> f32 { 1.1920929e-7_f32 }
+  fn min_positive() -> f32 { 1.17549435e-38_f32 }
+}

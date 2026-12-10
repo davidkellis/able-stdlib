@@ -1,6 +1,6 @@
 package numbers_parse_specs
 
-import able.numbers.parse.{parse_i32, parse_i64, parse_u32, parse_u64, NumberParseError}
+import able.numbers.parse.*
 import able.spec.*
 
 fn rejected(value: NumberParseError | i64) -> bool {
@@ -44,5 +44,87 @@ describe("decimal integer parsing") { suite =>
     expect(rejected(parse_i64("-9223372036854775809"))).to(be_truthy())
     expect(message_of(parse_u64("-1"))).to(eq_string("invalid digit in u64 literal: \"-1\""))
     expect(message_of(parse_u64("18446744073709551616"))).to(eq_string("value out of range for u64: \"18446744073709551616\""))
+  }
+}
+
+fn message_f64(value: NumberParseError | f64) -> String {
+  value match {
+    case e: NumberParseError => e.message,
+    case n: f64 => `parsed ${n}`
+  }
+}
+
+describe("other integer widths and radixes") { suite =>
+  suite.it("parses every width at its bounds") { _ctx =>
+    expect(parse_i8("-128")!).to(eq(-128_i8))
+    expect(parse_i8("127")!).to(eq(127_i8))
+    expect(parse_i16("-32768")!).to(eq(-32768_i16))
+    expect(parse_u8("255")!).to(eq(255_u8))
+    expect(parse_u16("65535")!).to(eq(65535_u16))
+    expect(parse_i128("-170141183460469231731687303715884105728")!).to(eq(-170141183460469231731687303715884105727_i128 - 1_i128))
+    expect(parse_i128("170141183460469231731687303715884105727")!).to(eq(170141183460469231731687303715884105727_i128))
+    expect(parse_u128("340282366920938463463374607431768211455")!).to(eq(340282366920938463463374607431768211455_u128))
+  }
+
+  suite.it("rejects values just outside each width") { _ctx =>
+    expect(parse_i8("128") match { case _: NumberParseError => true, case _ => false }).to(eq(true))
+    expect(parse_i8("-129") match { case _: NumberParseError => true, case _ => false }).to(eq(true))
+    expect(parse_u8("256") match { case e: NumberParseError => e.message, case _ => "" }).to(eq_string("value out of range for u8: \"256\""))
+    expect(parse_u16("-0") match { case _: NumberParseError => true, case _ => false }).to(eq(true))
+    expect(parse_i128("170141183460469231731687303715884105728") match { case _: NumberParseError => true, case _ => false }).to(eq(true))
+    expect(parse_u128("340282366920938463463374607431768211456") match { case _: NumberParseError => true, case _ => false }).to(eq(true))
+  }
+
+  suite.it("parses digits in a radix") { _ctx =>
+    expect(parse_i64_radix("-ff", 16)!).to(eq(-255_i64))
+    expect(parse_i64_radix("7FFFFFFFFFFFFFFF", 16)!).to(eq(9223372036854775807_i64))
+    expect(parse_i64_radix("-8000000000000000", 16)!).to(eq(-9223372036854775807_i64 - 1_i64))
+    expect(parse_u64_radix("ffffffffffffffff", 16)!).to(eq(18446744073709551615_u64))
+    expect(parse_u32_radix("101", 2)!).to(eq(5_u32))
+    expect(parse_i32_radix("zz", 36)!).to(eq(1295))
+    expect(parse_u8_radix("377", 8)!).to(eq(255_u8))
+    expect(parse_u128_radix("ffffffffffffffffffffffffffffffff", 16)!).to(eq(340282366920938463463374607431768211455_u128))
+    expect(parse_i32_radix("12", 2) match { case e: NumberParseError => e.message, case _ => "" }).to(eq_string("invalid digit in i32 literal: \"12\""))
+    expect(parse_i64_radix("0xff", 16) match { case _: NumberParseError => true, case _ => false }).to(eq(true))
+  }
+}
+
+describe("float parsing") { suite =>
+  suite.it("parses decimal and scientific text") { _ctx =>
+    expect(parse_f64("3.25")!).to(eq(3.25))
+    expect(parse_f64("-1e-3")!).to(eq(-0.001))
+    expect(parse_f64("+.5")!).to(eq(0.5))
+    expect(parse_f64("5.")!).to(eq(5.0))
+    expect(parse_f64("1E+2")!).to(eq(100.0))
+    expect(parse_f64("0.1")!).to(eq(0.1))
+    expect(parse_f64("2.2250738585072011e-308")!).to(eq(2.225073858507201e-308))
+    expect(parse_f64("1e-400")!).to(eq(0.0))
+    expect(parse_f64("179769313486231570000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000")!).to(eq(1.7976931348623157e308))
+  }
+
+  suite.it("parses infinities and NaN") { _ctx =>
+    expect(parse_f64("inf")!).to(eq(1.0 / 0.0))
+    expect(parse_f64("-Infinity")!).to(eq(-1.0 / 0.0))
+    value := parse_f64("NaN")!
+    expect(value != value).to(eq(true))
+  }
+
+  suite.it("rejects malformed and overflowing text") { _ctx =>
+    expect(message_f64(parse_f64(""))).to(eq_string("invalid f64 literal: \"\""))
+    expect(message_f64(parse_f64("1e"))).to(eq_string("invalid f64 literal: \"1e\""))
+    expect(message_f64(parse_f64(" 1"))).to(eq_string("invalid f64 literal: \" 1\""))
+    expect(message_f64(parse_f64("."))).to(eq_string("invalid f64 literal: \".\""))
+    expect(message_f64(parse_f64("0x10"))).to(eq_string("invalid f64 literal: \"0x10\""))
+    expect(message_f64(parse_f64("1_000.0"))).to(eq_string("invalid f64 literal: \"1_000.0\""))
+    expect(message_f64(parse_f64("1.5d"))).to(eq_string("invalid f64 literal: \"1.5d\""))
+    expect(message_f64(parse_f64("infinit"))).to(eq_string("invalid f64 literal: \"infinit\""))
+    expect(message_f64(parse_f64("1e400"))).to(eq_string("value out of range for f64: \"1e400\""))
+  }
+
+  suite.it("rounds f32 once from the decimal text") { _ctx =>
+    expect(parse_f32("0.1")!).to(eq(0.1_f32))
+    expect(parse_f32("3.4028235e38")!).to(eq(3.4028235e38_f32))
+    expect(parse_f32("3.4028236e38") match { case _: NumberParseError => true, case _ => false }).to(eq(true))
+    expect(parse_f32("1.00000005960464477539062500001")!).to(eq(1.0000001_f32))
   }
 }
