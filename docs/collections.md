@@ -235,6 +235,36 @@ answer them faster.
 described under Maps, and return the receiver itself when the result
 equals it (`a.union(b)` when `b` adds nothing).
 
+## The persistent premium
+
+Measured on the JVM backend (GraalVM CE, warmed), 10^6 `i64` elements or
+keys, from `v12/benchmarks/collections/persistent_vector` and
+`persistent_map` in the language repository; times in milliseconds for the
+whole phase, with a library-free Go port of the same trie for scale.
+
+| Phase (10^6 operations) | Vector | Array | Go port of Vector |
+|---|---|---|---|
+| push (one new version each) | 35 | 7 | 88 |
+| random get | 25-95 | 3-12 | 60 |
+| random set (path copy) | 640 | 7 | 850 |
+| iterate | 7 | 1 | 5 |
+| build with VectorBuilder | 2 | - | 6 |
+
+| Phase (10^6 operations) | PersistentMap | HashMap | Go port of PersistentMap |
+|---|---|---|---|
+| insert (one new version each) | 670 | 250 | 1040 |
+| get | 280 | 70 | 320 |
+| iterate | 34 | ~1300 (JVM HashMap iteration is slow today) | 55 |
+| remove (one new version each) | 650 | - | 1120 |
+| build with PersistentMapBuilder | 380 | - | 330 |
+| union of two 10^5-key maps sharing half their keys | 17 | - | 16 |
+
+Rule of thumb: a persistent read costs a few times a mutable one (it
+follows about log32 n pointers instead of one), a persistent update copies
+a path and costs tens of times a mutable write, and the builders bring
+bulk construction close to mutable speed. Prefer the persistent
+collections when versions are shared or kept; build them with a builder.
+
 ## Sorted collections
 
 `TreeMap` and `TreeSet` (mutable) and `PersistentSortedMap` and
