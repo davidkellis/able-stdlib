@@ -1,45 +1,44 @@
 package persistent_queue
 
-import able.collections.list.{List}
-import able.core.iteration.{Iterable, Enumerable, Popped}
-import able.core.interfaces.{Default, Extend}
+import able.kernel.{Array}
+import able.collections.vector.{Vector, vector_visit_range}
+import able.core.iteration.{Iterable, Iterator, IteratorEnd, Enumerable, Popped}
+import able.core.interfaces.{Default, Extend, Clone, Display}
 import able.kernel.{PartialEq, Eq, Hash, Hasher}
 
-## A persistent first-in, first-out queue (a front list and a reversed back
-## list). `enqueue`, `peek` and `len` are O(1); `dequeue` is amortized O(1)
-## when each version is dequeued once, but O(n) whenever it must reverse the
-## back list, so repeatedly dequeuing the same old version can cost O(n)
-## each time.
+## A persistent first-in, first-out queue (Clojure's design): the elements
+## still to leave from `front`, a Vector read from `start`, then those in
+## `rear`, a Vector that `enqueue` pushes onto. When the front runs out the
+## rear becomes the front in O(1). Every operation is O(log32 n) in the worst
+## case, not amortized, so the bounds hold however old versions are reused:
+## `enqueue` and `dequeue` are O(log32 n); `peek`, `len` and `is_empty` are
+## O(1). Dequeued elements stay reachable from the front Vector until it
+## runs out, so a queue holds at most about twice its peak size.
 struct PersistentQueue T {
-  front: List T,
-  back: List T,
+  front: Vector T,
+  start: i32,
+  rear: Vector T,
   count: i32
 }
 
-fn queue_normalize<T>(queue: PersistentQueue T) -> PersistentQueue T {
-  front := (queue).front
-  if !front.is_empty() {
-    return queue
-  }
-  back := (queue).back
-  PersistentQueue {
-    front: (back).reverse(),
-    back: List.new(),
-    count: queue.count
-  }
+## A walk over a queue: the front from `start`, then the rear.
+struct PersistentQueueIterator T {
+  queue: PersistentQueue T,
+  index: i32,
+  in_rear: bool
 }
 
 methods PersistentQueue T {
-  ## O(1).
+  ## An empty queue. O(1).
   fn new() -> PersistentQueue T {
-    PersistentQueue { front: List.new(), back: List.new(), count: 0 }
+    PersistentQueue { front: Vector.new(), start: 0, rear: Vector.new(), count: 0 }
   }
 
-  ## A queue of `items`; the first item is dequeued first. O(n).
+  ## A queue of `items`; the first item is dequeued first. O(n), built in
+  ## place.
   fn from(items: Iterable T) -> PersistentQueue T {
-    result: PersistentQueue T := PersistentQueue.new()
-    for item in items { result = result.enqueue(item) }
-    result
+    front := Vector.from(items)
+    PersistentQueue { front: front, start: 0, rear: Vector.new(), count: front.len() }
   }
 
   ## O(1).
@@ -48,35 +47,41 @@ methods PersistentQueue T {
   ## O(1).
   fn is_empty(self: Self) -> bool { self.count == 0 }
 
-  ## A new queue with `value` at the back. O(1).
+  ## A new queue with `value` at the back. O(log32 n).
   fn enqueue(self: Self, value: T) -> PersistentQueue T {
-    PersistentQueue {
-      front: self.front,
-      back: self.back.prepend(value),
-      count: self.count + 1
+    if self.count == 0 {
+      return PersistentQueue { front: Vector.new().push(value), start: 0, rear: Vector.new(), count: 1 }
     }
+    PersistentQueue { front: self.front, start: self.start, rear: self.rear.push(value), count: self.count + 1 }
   }
 
-  ## The front value. O(1).
+  ## The front value. O(log32 n) (O(1) while the front is short).
   fn peek(self: Self) -> ?T {
-    normalized := queue_normalize(self)
-    front := (normalized).front
-    (front).first()
+    if self.count == 0 { return nil }
+    self.front.get(self.start)
   }
 
-  ## The front element and the queue without it. Amortized O(1) (see the
-  ## type's comment).
+  ## The front element and the queue without it. O(log32 n), worst case.
   fn dequeue(self: Self) -> ?Popped T (PersistentQueue T) {
     if self.count == 0 { return nil }
-    normalized := queue_normalize(self)
-    front := (normalized).front
-    front.first() match {
+    self.front.get(self.start) match {
       case nil => nil,
-      case value: T => Popped {
-        value: value,
-        rest: PersistentQueue { front: front.tail(), back: normalized.back, count: self.count - 1 }
+      case value: T => {
+        next := self.start + 1
+        rest := if next < self.front.len() {
+          PersistentQueue { front: self.front, start: next, rear: self.rear, count: self.count - 1 }
+        } else {
+          PersistentQueue { front: self.rear, start: 0, rear: Vector.new(), count: self.count - 1 }
+        }
+        Popped { value: value, rest: rest }
       }
     }
+  }
+
+  ## The elements front to back, in a Vector. O(n).
+  fn to_vector(self: Self) -> Vector T {
+    if self.start == 0 && self.rear.is_empty() { return self.front }
+    self.front.drop(self.start).concat(self.rear)
   }
 }
 
@@ -85,39 +90,67 @@ impl Default for PersistentQueue T {
 }
 
 impl Extend T for PersistentQueue T {
-  fn extend(self: Self, value: T) -> Self {
-    self.enqueue(value)
+  ## A new queue with `value` enqueued. O(log32 n).
+  fn extend(self: Self, value: T) -> Self { self.enqueue(value) }
+}
+
+## The queue itself: it never changes. O(1).
+impl Clone for PersistentQueue T {
+  fn clone(self: Self) -> PersistentQueue T { self }
+}
+
+impl Iterator T for PersistentQueueIterator T {
+  fn next(self: Self) -> T | IteratorEnd {
+    if !self.in_rear && self.index >= self.queue.front.len() {
+      self.in_rear = true
+      self.index = 0
+    }
+    source := if self.in_rear { self.queue.rear } else { self.queue.front }
+    source.get(self.index) match {
+      case nil => IteratorEnd {},
+      case value: T => {
+        self.index = self.index + 1
+        value
+      }
+    }
   }
 }
 
 impl Iterable T for PersistentQueue T {
+  ## Front to back. O(n).
   fn each(self: Self, visit: T -> void) -> void {
-    normalized := queue_normalize(self)
-    for value in normalized.front { visit(value) }
-    for value in normalized.back.reverse() { visit(value) }
+    if self.count == 0 { return }
+    vector_visit_range(self.front, self.start, self.front.len(), visit)
+    vector_visit_range(self.rear, 0, self.rear.len(), visit)
+  }
+
+  ## Front to back, O(log32 n) per element.
+  fn iterator(self: Self) -> (Iterator T) {
+    PersistentQueueIterator { queue: self, index: if self.count == 0 { 0 } else { self.start }, in_rear: self.count == 0 }
   }
 }
 
 impl Enumerable A for PersistentQueue {}
 
+## Queues are equal when they hold equal elements in the same order. O(n).
 impl PartialEq (PersistentQueue T) for PersistentQueue T where T: PartialEq T {
   fn eq(self: Self, other: PersistentQueue T) -> bool {
-    self.count == other.count && queue_in_order(self) == queue_in_order(other)
+    self.count == other.count && self.to_vector() == other.to_vector()
   }
 }
 
 impl Eq for PersistentQueue T where T: Eq {
   fn eq(self: Self, other: Self) -> bool {
-    self.count == other.count && queue_in_order(self) == queue_in_order(other)
+    self.count == other.count && self.to_vector() == other.to_vector()
   }
 }
 
-## Hashes as the list of its elements, front to back.
+## Hashes as the Vector of its elements, front to back. O(n).
 impl Hash for PersistentQueue T where T: Hash {
-  fn hash(self: Self, hasher: Hasher) -> void { queue_in_order(self).hash(hasher) }
+  fn hash(self: Self, hasher: Hasher) -> void { self.to_vector().hash(hasher) }
 }
 
-## The elements front to back (the front list, then the back list reversed).
-private fn queue_in_order<T>(queue: PersistentQueue T) -> List T {
-  queue.front.concat(queue.back.reverse())
+## `[front, ..., back]`. O(n).
+impl Display for PersistentQueue T where T: Display {
+  fn to_string(self: Self) -> String { self.to_vector().to_string() }
 }

@@ -55,4 +55,56 @@ describe("PersistentQueue") { suite =>
     expect(counts.get(split)).to(eq(7))
     expect(counts.contains(PersistentQueue.from([1, 2]))).to(be_false())
   }
+
+  suite.it("keeps worst-case costs when an old version is dequeued again") { _ctx =>
+    queue: PersistentQueue i32 := PersistentQueue.new()
+    i := 0
+    while i < 2000 {
+      queue = queue.enqueue(i)
+      i = i + 1
+    }
+    ## Drain the first element so the rest sits in the rear vector.
+    old := (queue.dequeue() or { raise "empty" }).rest
+    total := 0
+    round := 0
+    while round < 50 {
+      popped := old.dequeue() or { raise "empty" }
+      total = total + popped.value
+      round = round + 1
+    }
+    expect(total).to(eq(50))
+    drained := old
+    expected := 1
+    ok := true
+    while !drained.is_empty() {
+      popped := drained.dequeue() or { raise "empty" }
+      if popped.value != expected { ok = false }
+      expected = expected + 1
+      drained = popped.rest
+      if expected % 500 == 0 && drained.len() > 0 {
+        ## Interleave: enqueue two and dequeue two keeps the order.
+        twice := drained.enqueue(-1).enqueue(-1)
+        drained = PersistentQueue.from(twice.lazy().take(twice.len() - 2).to_array())
+      }
+    }
+    expect(ok).to(be_truthy())
+    expect(old.len()).to(eq(1999))
+    expect(drained.dequeue() == nil).to(be_truthy())
+    expect(drained.peek()).to(eq(nil))
+  }
+
+  suite.it("iterates, converts and shows front to back") { _ctx =>
+    queue := (PersistentQueue.from(1..40).dequeue() or { raise "empty" }).rest.enqueue(41).enqueue(42)
+    values := queue.lazy().to_array()
+    expect(values.len()).to(eq(41))
+    expect(values.read_slot(0)).to(eq(2))
+    expect(values.read_slot(40)).to(eq(42))
+    total := 0
+    for value in queue { total = total + value }
+    expect(total).to(eq(902))
+    expect(queue.to_vector().len()).to(eq(41))
+    expect(PersistentQueue.from([1, 2]).to_string()).to(eq("[1, 2]"))
+    expect(PersistentQueue.new<i32>().lazy().to_array().len()).to(eq(0))
+    expect(PersistentQueue.from([1, 2, 3]).map { n => n * 2 } == PersistentQueue.from([2, 4, 6])).to(be_truthy())
+  }
 }
