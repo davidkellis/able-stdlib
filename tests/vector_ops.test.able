@@ -132,6 +132,24 @@ describe("Vector operations") { suite =>
     expect(holds_run(Vector.new().concat([0, 1, 2]), 0, 3)).to(be_truthy())
   }
 
+  suite.it("takes prefixes at every boundary, sharing the trie") { _ctx =>
+    big := pushed(40000)
+    ok := true
+    for cut in [0, 1, 31, 32, 33, 64, 1024, 1056, 1057, 2000, 32768, 32800, 33000, 39999, 40000, 50000] {
+      taken := big.take(cut)
+      expected := if cut > 40000 { 40000 } else { cut }
+      if !holds_run(taken, 0, expected) { ok = false }
+      ## The result keeps working as a vector.
+      grown := taken.push(-1).push(-2)
+      if grown.len() != expected + 2 || grown.last() != -2 { ok = false }
+      if expected > 0 && grown.get(expected - 1) != expected - 1 { ok = false }
+      if expected > 0 && taken.without_last().len() != expected - 1 { ok = false }
+    }
+    expect(ok).to(be_truthy())
+    expect(holds_run(big, 0, 40000)).to(be_truthy())
+    expect(big.take(-3).len()).to(eq(0))
+  }
+
   suite.it("inserts and removes at an index") { _ctx =>
     vec := pushed(70)
     inserted := vec.insert(35, -1)!

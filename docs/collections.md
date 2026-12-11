@@ -85,7 +85,7 @@ appends to a singly linked list, so eager transforms on a List are O(n^2)
 | remove last | `pop` O(1) | `pop` O(log32 n) | - | `pop_back` O(1) | `pop_back` O(1) |
 | remove first | `remove_at(0)` O(n) | `remove_at(0)` O(n) | `tail` O(1) | `pop_front` O(1) | `pop_front` O(1) |
 | insert / remove at i | `insert`, `remove_at` O(n - i) | `insert`, `remove_at` O(n) | - | - | next to a node O(1) |
-| `slice(start, end)`, `take(k)`, `drop(k)` | O(k) copy | O(k) (`take`/`slice` of everything: O(1)) | - | - | - |
+| `slice(start, end)`, `take(k)`, `drop(k)` | O(k) copy | `take`, `slice(0, k)`: O(log32 n), shared; others O(k) | - | - | - |
 | `concat(other)` | `push_all` O(m) amortized | O(m): pushes `other` in place | O(n) | - | - |
 | `map`, `filter` | O(n) | O(n), built in place | O(n) (`List.from(xs.lazy()...)`) | O(n) | - |
 | iteration | O(1) per element | O(1) per element (a leaf at a time) | O(1) per element | O(1) per element | O(1) per element |
@@ -95,8 +95,9 @@ appends to a singly linked list, so eager transforms on a List are O(n^2)
 Vector is a 32-way trie of full 32-element leaves plus a tail of up to 32
 elements (Clojure's and Scala's design): `push` copies the tail, and every
 32nd push copies one root-to-leaf path; `set` copies one path (about
-`log32 n` nodes of up to 32 slots, plus the leaf). Its `insert`,
-`remove_at`, `concat` and `slice` copy elements rather than share them; a
+`log32 n` nodes of up to 32 slots, plus the leaf); `take` shares every full
+leaf before the cut. Its `insert`, `remove_at`, `concat`, `drop` and
+slices not starting at 0 copy elements rather than share them; a
 relaxed radix balanced (RRB) trie would make them O(log n) and is not
 implemented. `VectorBuilder` (`VectorBuilder.new()`, or `v.builder()` to
 start from a vector) changes nodes it owns in place: `push` is O(1)

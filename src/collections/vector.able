@@ -28,8 +28,9 @@ struct VectorNode T {
 ## `get`, `set`, `push` and `pop` are O(log32 n), effectively constant (at
 ## most 7 levels for 2^31 elements); `len`, `first`, `last` are O(1);
 ## iteration is O(1) per element. Building, mapping and filtering go through
-## a VectorBuilder and cost O(n). Inserting or removing in the middle,
-## `concat` and `slice` copy elements: O(n) or O(k), as each says.
+## a VectorBuilder and cost O(n); `take` shares the prefix in O(log32 n).
+## Inserting or removing in the middle, `drop`, `concat` and other slices
+## copy elements: O(n) or O(k), as each says.
 struct Vector T {
   count: i32,
   shift: i32,
@@ -168,6 +169,27 @@ fn vector_pop_leaf<T>(level: i32, node: VectorNode T, last: i32) -> ?VectorNode 
   copy
 }
 
+## `node` cut down to the leaves up to the one holding `last`; copies the
+## right edge only.
+fn vector_trim<T>(level: i32, node: VectorNode T, last: i32) -> VectorNode T {
+  slot := (last .>> level) .& 31
+  copy: VectorNode T := vector_node_new(VECTOR_FROZEN)
+  i := 0
+  if level == 5 {
+    while i <= slot {
+      copy.leaves.push(node.leaves.read_slot(i))
+      i = i + 1
+    }
+    return copy
+  }
+  while i < slot {
+    copy.nodes.push(node.nodes.read_slot(i))
+    i = i + 1
+  }
+  copy.nodes.push(vector_trim(level - 5, node.nodes.read_slot(slot), last))
+  copy
+}
+
 ## Appends a full tail leaf to a trie of `count` elements (the leaf's
 ## included); returns the new root and shift.
 fn vector_grow<T>(root: VectorNode T, shift: i32, count: i32, leaf: Array T, edit: VectorEdit) -> VectorNode T {
@@ -287,19 +309,36 @@ methods Vector T {
   }
 
   ## The elements from `start` up to but not including `end`, as a new
-  ## vector. O(k) for k elements. Out-of-range bounds are clamped.
+  ## vector. O(k) for k elements, or O(log32 n) when `start` is 0 (see
+  ## `take`). Out-of-range bounds are clamped.
   fn slice(self: Self, start: i32, end: i32) -> Vector T {
     low := if start < 0 { 0 } else { start }
     high := if end > self.count { self.count } else { end }
-    if low == 0 && high == self.count { return self }
+    if low == 0 { return self.take(high) }
     builder: VectorBuilder T := VectorBuilder.new()
     vector_visit_range(self, low, high, fn(value: T) -> void { builder.push(value) })
     builder.finish()
   }
 
-  ## At most the first `count` elements. O(log32 n) when it keeps them all,
-  ## else O(count).
-  fn take(self: Self, count: i32) -> Vector T { self.slice(0, count) }
+  ## At most the first `count` elements. O(log32 n): shares the trie's
+  ## full leaves before the cut and copies its right edge and one leaf.
+  fn take(self: Self, count: i32) -> Vector T {
+    if count >= self.count { return self }
+    if count <= 0 { return vector_empty() }
+    base := ((count - 1) .>> 5) .<< 5
+    tail := vector_chunk_at(self, count - 1).slice(0, count - base) match {
+      case chunk: Array T => chunk,
+      case _ => Array.new()
+    }
+    if base == 0 { return Vector { count: count, shift: 5, root: vector_node_new(VECTOR_FROZEN), tail: tail } }
+    root := vector_trim(self.shift, self.root, base - 1)
+    shift := self.shift
+    while shift > 5 && root.nodes.len() == 1 {
+      root = root.nodes.read_slot(0)
+      shift = shift - 5
+    }
+    Vector { count: count, shift: shift, root: root, tail: tail }
+  }
 
   ## The elements after the first `count`. O(n - count).
   fn drop(self: Self, count: i32) -> Vector T { self.slice(count, self.count) }
