@@ -6,7 +6,7 @@ import able.core.interfaces.{Hash, Eq}
 import able.collections.map.{MapEntry}
 import able.collections.hamt.{
   HamtNode, HamtStatus, hamt_empty, hamt_frozen, hamt_status, hamt_hash, hamt_last_shift,
-  hamt_index, hamt_pair, hamt_insert, hamt_remove, hamt_entry_at, hamt_contains_at,
+  hamt_index, hamt_bit, hamt_pair, hamt_remove, hamt_entry_at, hamt_contains_at,
   hamt_is_single
 }
 
@@ -65,15 +65,45 @@ methods HamtParts K V {
 ## The lowest set bit.
 private fn lowest_bit(bits: u32) -> u32 { bits .& ((.~bits) + 1_u32) }
 
-## `node` (a subtree at `shift`) with `key` added; when the key is already
-## there the value becomes `pick(existing, value)` (`incoming_left`:
-## `pick(value, existing)`).
-private fn insert_picking<K, V>(node: HamtNode K V, hash: u64, key: K, value: V, shift: i32, pick: (V, V) -> V, incoming_left: bool) -> HamtNode K V where K: Hash + Eq {
-  stored := hamt_entry_at(node, hash, key, shift) match {
-    case nil => value,
-    case existing: MapEntry K V => if incoming_left { pick(value, existing.value) } else { pick(existing.value, value) }
+## A subtree at `shift` holding just one entry.
+private fn single<K, V>(key: K, value: V, hash: u64, shift: i32) -> HamtNode K V {
+  keys: Array K := Array.with_capacity(1)
+  values: Array V := Array.with_capacity(1)
+  keys.push(key)
+  values.push(value)
+  bitmap := if shift > hamt_last_shift() { 0_u32 } else { hamt_bit(hash, shift) }
+  HamtNode { datamap: bitmap, nodemap: 0_u32, keys: keys, values: values, nodes: Array.new(), size: 1, owner: hamt_frozen() }
+}
+
+## Two collision buckets merged; for a key in both, `pick(left, right)`.
+## (Union keeps its own insertion path rather than calling `hamt_insert`,
+## so the JIT's profile of the hot single-key insert stays clean.)
+private fn bucket_union<K, V>(left: HamtNode K V, right: HamtNode K V, pick: (V, V) -> V) -> HamtNode K V where K: Eq {
+  parts: HamtParts K V := parts_new()
+  count := left.keys.len()
+  i := 0
+  while i < count {
+    parts.add_entry(0_u32, left.keys.read_slot(i), left.values.read_slot(i))
+    i = i + 1
   }
-  hamt_insert(node, hash, key, stored, shift, hamt_frozen(), hamt_status())
+  other_count := right.keys.len()
+  j := 0
+  while j < other_count {
+    key := right.keys.read_slot(j)
+    found := -1
+    i = 0
+    while i < count {
+      if parts.keys.read_slot(i) == key { found = i }
+      i = i + 1
+    }
+    if found >= 0 {
+      parts.values.write_slot(found, pick(parts.values.read_slot(found), right.values.read_slot(j)))
+    } else {
+      parts.add_entry(0_u32, key, right.values.read_slot(j))
+    }
+    j = j + 1
+  }
+  bucket_of(parts)
 }
 
 ## The entries of both subtrees; for a key in both, `pick(left value, right
@@ -84,17 +114,7 @@ fn hamt_union<K, V>(left: HamtNode K V, right: HamtNode K V, shift: i32, pick: (
   if pick_is_one && same(left, right) { return left }
   if right.size == 0 { return left }
   if left.size == 0 && pick_is_one { return right }
-  if shift > hamt_last_shift() {
-    result := left
-    count := right.keys.len()
-    i := 0
-    while i < count {
-      key := right.keys.read_slot(i)
-      result = insert_picking(result, 0_u64, key, right.values.read_slot(i), shift, pick, false)
-      i = i + 1
-    }
-    return result
-  }
+  if shift > hamt_last_shift() { return bucket_union(left, right, pick) }
   parts: HamtParts K V := parts_new()
   changed := false
   remaining := left.datamap .| left.nodemap .| right.datamap .| right.nodemap
@@ -124,7 +144,7 @@ fn hamt_union<K, V>(left: HamtNode K V, right: HamtNode K V, shift: i32, pick: (
       } elsif right_node {
         changed = true
         other := right.nodes.read_slot(hamt_index(right.nodemap, bit))
-        parts.add_child(bit, insert_picking(other, hamt_hash(key), key, value, shift + 5, pick, true))
+        parts.add_child(bit, hamt_union(single(key, value, hamt_hash(key), shift + 5), other, shift + 5, pick, pick_is_one))
       } else {
         parts.add_entry(bit, key, value)
       }
@@ -133,7 +153,7 @@ fn hamt_union<K, V>(left: HamtNode K V, right: HamtNode K V, shift: i32, pick: (
       merged := if right_data {
         other_index := hamt_index(right.datamap, bit)
         other_key := right.keys.read_slot(other_index)
-        insert_picking(child, hamt_hash(other_key), other_key, right.values.read_slot(other_index), shift + 5, pick, false)
+        hamt_union(child, single(other_key, right.values.read_slot(other_index), hamt_hash(other_key), shift + 5), shift + 5, pick, pick_is_one)
       } elsif right_node {
         hamt_union(child, right.nodes.read_slot(hamt_index(right.nodemap, bit)), shift + 5, pick, pick_is_one)
       } else {
