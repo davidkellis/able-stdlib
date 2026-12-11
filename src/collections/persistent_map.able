@@ -4,444 +4,60 @@ import able.kernel.{Array, KernelHasher, PartialEq, Hasher}
 import able.collections.array
 import able.collections.map.{MapEntry}
 import able.core.iteration.{Iterable, Iterator, Enumerable}
-import able.core.interfaces.{Hash, Eq, Clone, Default, Extend}
-import able.core.options
-
-HAMT_BITS: i32 := 5
-HAMT_MASK: u64 := 31_u64
-
-struct HamtSlotEmpty {}
-struct HamtLeaf K V {
-  key: K,
-  value: V,
-  hash: u64
+import able.core.interfaces.{Hash, Eq, Clone, Default, Extend, Display}
+import able.collections.hamt.{
+  HamtNode, HamtEdit, HamtEntries, HamtKeys, HamtValues,
+  hamt_empty, hamt_frozen, hamt_status, hamt_hash, hamt_get, hamt_contains, hamt_entry_at,
+  hamt_insert, hamt_remove, hamt_each_pair, hamt_each_key, hamt_any_key,
+  hamt_cursor, hamt_equal, hamt_map_values
 }
-struct HamtSlotNode K V {
-  node: HamtNode K V
-}
-struct HamtSlotCollision K V {
-  hash: u64,
-  entries: Array (HamtLeaf K V)
-}
+import able.collections.hamt_ops.{hamt_union, hamt_intersection, hamt_difference, hamt_filter}
 
-union HamtSlot K V = HamtSlotEmpty | HamtLeaf<K, V> | HamtSlotNode<K, V> | HamtSlotCollision<K, V>
-
-struct HamtNode K V {
-  bitmap: u64,
-  children: Array (HamtSlot K V)
-}
-
-struct HamtAssocResult K V {
-  slot: HamtSlot K V,
-  added: bool
-}
-
-struct HamtDissocResult K V {
-  slot: HamtSlot K V,
-  removed: bool
-}
-
-fn empty_node_like<K, V>(_sample: HamtSlot K V) -> HamtNode K V {
-  HamtNode { bitmap: 0_u64, children: Array.with_capacity(0) }
-}
-
-fn hash_key<K>(key: K) -> u64 where K: Hash {
-  hasher := KernelHasher.new()
-  key.hash(hasher)
-  hasher.finish()
-}
-
-fn eq_key<K>(left: K, right: K) -> bool where K: Eq {
-  left == right
-}
-
-fn bitpos(hash: u64, shift: i32) -> u64 {
-  bit := (hash .>> (shift as u64)) .& HAMT_MASK
-  1_u64 .<< bit
-}
-
-fn bitcount(value: u64) -> i32 {
-  count := 0_i32
-  v := value
-  loop {
-    if v == 0_u64 { break }
-    count = count + ((v .& 1_u64) as i32)
-    v = v .>> 1_u64
-  }
-  count
-}
-
-fn bitmap_index(bitmap: u64, bit: u64) -> i32 {
-  bitcount(bitmap .& (bit - 1_u64))
-}
-
-fn empty_slot<K, V>() -> HamtSlot K V {
-  HamtSlotEmpty {}
-}
-
-fn node_children_clone<K, V>(children: Array (HamtSlot K V)) -> Array (HamtSlot K V) {
-  count := children.len()
-  cloned := Array.with_capacity(count)
-  idx := 0
-  loop {
-    if idx >= count { break }
-    cloned.push(children.read_slot(idx))
-    idx = idx + 1
-  }
-  cloned
-}
-
-methods HamtNode K V {
-  fn with_child(self: Self, bit: u64, child: HamtSlot K V) -> HamtNode K V {
-    if (self.bitmap .& bit) != 0_u64 {
-      idx := bitmap_index(self.bitmap, bit)
-      cloned := node_children_clone(self.children)
-      (cloned).write_slot(idx, child)
-      HamtNode { bitmap: self.bitmap, children: cloned }
-    } else {
-      idx := bitmap_index(self.bitmap, bit)
-      len := self.children.len()
-      new_children := Array.with_capacity(len + 1)
-      i := 0
-      loop {
-        if i >= len { break }
-        if i == idx {
-          new_children.push(child)
-        }
-        new_children.push(self.children.read_slot(i))
-        i = i + 1
-      }
-      if idx == len {
-        new_children.push(child)
-      }
-      HamtNode { bitmap: self.bitmap .| bit, children: new_children }
-    }
-  }
-}
-
-fn node_without_child<K, V>(node: HamtNode K V, bit: u64, idx: i32) -> HamtNode K V {
-  len := node.children.len()
-  new_children := Array.with_capacity(len + (-1_i32))
-  i := 0
-  loop {
-    if i >= len { break }
-    if i != idx {
-      new_children.push(node.children.read_slot(i))
-    }
-    i = i + 1
-  }
-  HamtNode { bitmap: node.bitmap .& (.~bit), children: new_children }
-}
-
-fn create_collision<K, V>(hash: u64, leaf: HamtLeaf K V, other: HamtLeaf K V) -> HamtSlot K V where K: Clone, V: Clone {
-  entries := Array.with_capacity(2)
-  (entries).push(leaf)
-  (entries).push(other)
-  HamtSlotCollision { hash: hash, entries: entries }
-}
-
-fn create_branching_node<K, V>(shift: i32, leaf: HamtLeaf K V, other: HamtLeaf K V) -> HamtSlot K V where K: Clone, V: Clone {
-  bit1 := bitpos(leaf.hash, shift)
-  bit2 := bitpos(other.hash, shift)
-  if bit1 == bit2 {
-    child: HamtSlot K V := create_branching_node(shift + HAMT_BITS, leaf, other)
-    node := empty_node_like(child)
-    node = (node).with_child(bit1, child)
-    HamtSlotNode { node }
-  } else {
-    leaf_slot: HamtSlot K V := leaf
-    other_slot: HamtSlot K V := other
-    node := empty_node_like(leaf_slot)
-    if bit1 < bit2 {
-      node = (node).with_child(bit1, leaf_slot)
-      node = (node).with_child(bit2, other_slot)
-    } else {
-      node = (node).with_child(bit2, other_slot)
-      node = (node).with_child(bit1, leaf_slot)
-    }
-    HamtSlotNode { node }
-  }
-}
-
-fn assoc_slot<K, V>(slot: HamtSlot K V, hash: u64, key: K, value: V, shift: i32) -> HamtAssocResult K V where K: Hash + Eq + Clone, V: Clone {
-  slot match {
-    case HamtSlotEmpty {} => {
-      HamtAssocResult {
-        slot: HamtLeaf { key: key, value: value, hash: hash },
-        added: true
-      }
-    },
-    case HamtLeaf { key::existing_key, value::existing_value, hash::existing_hash } => {
-      if eq_key(existing_key, key) {
-        new_leaf := HamtLeaf { key: key, value: value, hash: hash }
-        HamtAssocResult { slot: new_leaf, added: false }
-      } elsif existing_hash == hash {
-        collision := create_collision(hash, HamtLeaf { key: existing_key, value: existing_value, hash: existing_hash }, HamtLeaf { key: key, value: value, hash: hash })
-        HamtAssocResult { slot: collision, added: true }
-      } else {
-        branch := create_branching_node(shift, HamtLeaf { key: existing_key, value: existing_value, hash: existing_hash }, HamtLeaf { key: key, value: value, hash: hash })
-        HamtAssocResult { slot: branch, added: true }
-      }
-    },
-    case HamtSlotCollision { hash::existing_hash, entries } => {
-      if existing_hash != hash {
-        first_entry := entries.read_slot(0)
-        branch := create_branching_node(shift, HamtLeaf { key: key, value: value, hash: hash }, first_entry)
-        ## fold entries into new branch
-        i := 1
-        current := branch
-        loop {
-          if i >= entries.len() { break }
-          entry := entries.read_slot(i)
-          res := assoc_slot(current, entry.hash, entry.key, entry.value, shift)
-          current = res.slot
-          i = i + 1
-        }
-        res_new := assoc_slot(current, hash, key, value, shift)
-        HamtAssocResult { slot: res_new.slot, added: res_new.added }
-      } else {
-        idx := 0
-        len := entries.len()
-        loop {
-          if idx >= len { break }
-          entry := entries.read_slot(idx)
-          if eq_key(entry.key, key) {
-            new_entries := Array.with_capacity(len)
-            j := 0
-            loop {
-              if j >= len { break }
-              if j == idx {
-                new_entries.push(HamtLeaf { key: key, value: value, hash: hash })
-              } else {
-                new_entries.push(entries.read_slot(j))
-              }
-              j = j + 1
-            }
-            return HamtAssocResult { slot: HamtSlotCollision { hash: hash, entries: new_entries }, added: false }
-          }
-          idx = idx + 1
-        }
-        new_entries := Array.with_capacity(len + 1)
-        i := 0
-        loop {
-          if i >= len { break }
-          new_entries.push(entries.read_slot(i))
-          i = i + 1
-        }
-        new_entries.push(HamtLeaf { key: key, value: value, hash: hash })
-        HamtAssocResult { slot: HamtSlotCollision { hash: hash, entries: new_entries }, added: true }
-      }
-    },
-    case HamtSlotNode { node } => {
-      bit := bitpos(hash, shift)
-      if (node.bitmap .& bit) == 0_u64 {
-        new_children := Array.with_capacity(node.children.len())
-        i := 0
-        loop {
-          if i >= node.children.len() { break }
-          new_children.push(node.children.read_slot(i))
-          i = i + 1
-        }
-        child_result := assoc_slot(HamtSlotEmpty {}, hash, key, value, shift + HAMT_BITS)
-        idx := bitmap_index(node.bitmap, bit)
-        insert_children := Array.with_capacity(new_children.len() + 1)
-        i = 0
-        loop {
-          if i >= new_children.len() { break }
-          if i == idx {
-        insert_children.push(child_result.slot)
-          }
-          insert_children.push(new_children.read_slot(i))
-          i = i + 1
-        }
-        if idx == new_children.len() {
-          insert_children.push(child_result.slot)
-        }
-        new_node := HamtNode { bitmap: node.bitmap .| bit, children: insert_children }
-        HamtAssocResult { slot: HamtSlotNode { node: new_node }, added: child_result.added }
-      } else {
-        idx := bitmap_index(node.bitmap, bit)
-        existing_child := node.children.read_slot(idx)
-        child_result := assoc_slot(existing_child, hash, key, value, shift + HAMT_BITS)
-        cloned := node_children_clone(node.children)
-        (cloned).write_slot(idx, child_result.slot)
-        HamtAssocResult { slot: HamtSlotNode { node: HamtNode { bitmap: node.bitmap, children: cloned } }, added: child_result.added }
-      }
-    }
-  }
-}
-
-fn dissoc_slot<K, V>(slot: HamtSlot K V, hash: u64, key: K, shift: i32) -> HamtDissocResult K V where K: Hash + Eq + Clone, V: Clone {
-  slot match {
-    case HamtSlotEmpty {} => HamtDissocResult { slot: slot, removed: false },
-    case HamtLeaf { key::existing_key, value, hash::existing_hash } => {
-      if existing_hash == hash && eq_key(existing_key, key) {
-        HamtDissocResult { slot: HamtSlotEmpty {}, removed: true }
-      } else {
-        HamtDissocResult { slot: slot, removed: false }
-      }
-    },
-    case HamtSlotCollision { hash::existing_hash, entries } => {
-      if existing_hash != hash {
-        return HamtDissocResult { slot: slot, removed: false }
-      }
-      len := entries.len()
-      idx := 0
-      loop {
-        if idx >= len { break }
-        entry := entries.read_slot(idx)
-        if eq_key(entry.key, key) {
-          if len == 1 {
-            return HamtDissocResult { slot: HamtSlotEmpty {}, removed: true }
-          } elsif len == 2 {
-            other := entries.read_slot(1_i32 + (-idx))
-            return HamtDissocResult { slot: HamtLeaf { key: other.key, value: other.value, hash: other.hash }, removed: true }
-          } else {
-            new_entries := Array.with_capacity(len + (-1_i32))
-            i := 0
-            loop {
-              if i >= len { break }
-              if i != idx { new_entries.push(entries.read_slot(i)) }
-              i = i + 1
-            }
-            return HamtDissocResult { slot: HamtSlotCollision { hash: existing_hash, entries: new_entries }, removed: true }
-          }
-        }
-        idx = idx + 1
-      }
-      HamtDissocResult { slot: slot, removed: false }
-    },
-    case HamtSlotNode { node } => {
-      bit := bitpos(hash, shift)
-      if (node.bitmap .& bit) == 0_u64 {
-        return HamtDissocResult { slot: slot, removed: false }
-      }
-      idx := bitmap_index(node.bitmap, bit)
-      child := node.children.read_slot(idx)
-      result := dissoc_slot(child, hash, key, shift + HAMT_BITS)
-      if !result.removed {
-        return HamtDissocResult { slot: slot, removed: false }
-      }
-      result.slot match {
-        case HamtSlotEmpty {} => {
-          new_node := node_without_child(node, bit, idx)
-          if new_node.bitmap == 0_u64 {
-            HamtDissocResult { slot: HamtSlotEmpty {}, removed: true }
-          } elsif new_node.children.len() == 1 {
-            sole := new_node.children.read_slot(0)
-            HamtDissocResult { slot: sole, removed: true }
-          } else {
-            HamtDissocResult { slot: HamtSlotNode { node: new_node }, removed: true }
-          }
-        },
-        case _ => {
-          cloned := node_children_clone(node.children)
-          (cloned).write_slot(idx, result.slot)
-          HamtDissocResult { slot: HamtSlotNode { node: HamtNode { bitmap: node.bitmap, children: cloned } }, removed: true }
-        }
-      }
-    }
-  }
-}
-
-fn hamt_get<K, V>(slot: HamtSlot K V, hash: u64, key: K, shift: i32) -> ?V where K: Hash + Eq + Clone, V: Clone {
-  slot match {
-    case HamtSlotEmpty {} => nil,
-    case HamtLeaf { key::existing_key, value, hash::existing_hash } => {
-      if existing_hash == hash && eq_key(existing_key, key) { value } else { nil }
-    },
-    case HamtSlotCollision { hash::existing_hash, entries } => {
-      if existing_hash != hash { return nil }
-      idx := 0
-      loop {
-        if idx >= entries.len() { break }
-        entry := entries.read_slot(idx)
-        if eq_key(entry.key, key) { return entry.value }
-        idx = idx + 1
-      }
-      nil
-    },
-    case HamtSlotNode { node } => {
-      bit := bitpos(hash, shift)
-      if (node.bitmap .& bit) == 0_u64 { return nil }
-      idx := bitmap_index(node.bitmap, bit)
-      hamt_get(node.children.read_slot(idx), hash, key, shift + HAMT_BITS)
-    }
-  }
-}
-
-fn hamt_contains<K, V>(slot: HamtSlot K V, hash: u64, key: K, shift: i32) -> bool where K: Hash + Eq + Clone, V: Clone {
-  slot match {
-    case HamtSlotEmpty {} => false,
-    case HamtLeaf { key::existing_key, hash::existing_hash } => existing_hash == hash && eq_key(existing_key, key),
-    case HamtSlotCollision { hash::existing_hash, entries } => {
-      if existing_hash != hash { return false }
-      idx := 0
-      loop {
-        if idx >= entries.len() { break }
-        entry := entries.read_slot(idx)
-        if eq_key(entry.key, key) { return true }
-        idx = idx + 1
-      }
-      false
-    },
-    case HamtSlotNode { node } => {
-      bit := bitpos(hash, shift)
-      if (node.bitmap .& bit) == 0_u64 { return false }
-      idx := bitmap_index(node.bitmap, bit)
-      hamt_contains(node.children.read_slot(idx), hash, key, shift + HAMT_BITS)
-    }
-  }
-}
-
-fn hamt_each<K, V>(slot: HamtSlot K V, visit: MapEntry K V -> void) -> void where K: Clone, V: Clone {
-  slot match {
-    case HamtSlotEmpty {} => {},
-    case HamtLeaf { key, value } => visit(MapEntry { key: key, value: value }),
-    case HamtSlotCollision { entries } => {
-      idx := 0
-      loop {
-        if idx >= entries.len() { break }
-        entry := entries.read_slot(idx)
-        visit(MapEntry { key: entry.key, value: entry.value })
-        idx = idx + 1
-      }
-    },
-    case HamtSlotNode { node } => {
-      idx := 0
-      loop {
-        if idx >= node.children.len() { break }
-        hamt_each(node.children.read_slot(idx), visit)
-        idx = idx + 1
-      }
-    }
-  }
-}
-
-## A persistent hash map (hash array mapped trie). `get`, `set` and `remove`
-## are O(log32 n), effectively constant; updates share structure. Iterates
-## its entries in unspecified order.
-struct PersistentMap K V where K: Hash + Eq + Clone, V: Clone {
-  root: HamtSlot K V,
+## A persistent hash map: a hash array mapped trie (CHAMP layout, 32-way).
+## Updates return a new map and leave this one unchanged; the two share all
+## but the O(log32 n) nodes on the changed path. `get`, `contains`, `set`
+## and `remove` are O(log32 n), effectively constant; iteration is O(1)
+## amortized per entry, in an unspecified order. Keys need `Hash` and `Eq`;
+## keys and values are shared, never copied.
+##
+## A map keeps the `Hash` and `Eq` it was built with. Equality and the
+## whole-map operations (`concat`, `merge_with`, `intersection`,
+## `difference`) walk both tries together and reuse shared subtrees when the
+## other map hashes the same way; otherwise they fall back to one lookup or
+## update per entry.
+struct PersistentMap K V where K: Hash + Eq {
+  root: HamtNode K V,
   count: i32
 }
 
-## Builds a PersistentMap from many entries without the intermediate maps.
-struct PersistentMapBuilder K V where K: Hash + Eq + Clone, V: Clone {
-  entries: Array (MapEntry K V)
+## Builds a PersistentMap by changing nodes in place (a transient): each
+## `set` or `remove` is O(log32 n) without copying the path once the builder
+## owns it, so building n entries costs O(n log32 n) time with about n/16
+## node allocations. `finish` returns the map in O(1); the builder may keep
+## going afterwards, copying nodes the finished map holds before changing
+## them.
+struct PersistentMapBuilder K V where K: Hash + Eq {
+  root: HamtNode K V,
+  count: i32,
+  edit: HamtEdit
 }
 
-methods PersistentMap K V where K: Hash + Eq + Clone, V: Clone {
+fn persistent_map_of<K, V>(root: HamtNode K V) -> PersistentMap K V where K: Hash + Eq {
+  PersistentMap { root: root, count: root.size }
+}
+
+methods PersistentMap K V where K: Hash + Eq {
+  ## An empty map. O(1).
   fn new() -> PersistentMap K V {
-    PersistentMap { root: HamtSlotEmpty {}, count: 0 }
+    PersistentMap { root: hamt_empty(), count: 0 }
   }
 
   ## A map holding `entries`; later entries replace earlier ones with the
-  ## same key.
+  ## same key. O(n log32 n), built in place by a builder.
   fn from(entries: Iterable (MapEntry K V)) -> PersistentMap K V {
-    result: PersistentMap K V := PersistentMap.new()
-    for entry in entries { result = result.set(entry.key, entry.value) }
-    result
+    builder: PersistentMapBuilder K V := PersistentMapBuilder.new()
+    for entry in entries { builder.set(entry.key, entry.value) }
+    builder.finish()
   }
 
   ## O(1).
@@ -450,17 +66,11 @@ methods PersistentMap K V where K: Hash + Eq + Clone, V: Clone {
   ## O(1).
   fn is_empty(self: Self) -> bool { self.count == 0 }
 
-  ## O(log32 n).
-  fn get(self: Self, key: K) -> ?V {
-    hash := hash_key(key)
-    hamt_get(self.root, hash, key, 0)
-  }
+  ## The value stored under `key`. O(log32 n).
+  fn get(self: Self, key: K) -> ?V { hamt_get(self.root, hamt_hash(key), key) }
 
   ## O(log32 n).
-  fn contains(self: Self, key: K) -> bool {
-    hash := hash_key(key)
-    hamt_contains(self.root, hash, key, 0)
-  }
+  fn contains(self: Self, key: K) -> bool { hamt_contains(self.root, hamt_hash(key), key) }
 
   ## The value for `key`, or `fallback` when the key is absent.
   ## O(log32 n).
@@ -474,18 +84,18 @@ methods PersistentMap K V where K: Hash + Eq + Clone, V: Clone {
   ## A new map with `key` set to `value`. O(log32 n) time and new nodes;
   ## the rest is shared.
   fn set(self: Self, key: K, value: V) -> PersistentMap K V {
-    hash := hash_key(key)
-    result := assoc_slot(self.root, hash, key, value, 0)
-    new_count := if result.added { self.count + 1 } else { self.count }
-    PersistentMap { root: result.slot, count: new_count }
+    status := hamt_status()
+    root := hamt_insert(self.root, hamt_hash(key), key, value, 0, hamt_frozen(), status)
+    PersistentMap { root: root, count: if status.added { self.count + 1 } else { self.count } }
   }
 
-  ## A new map without `key`. O(log32 n).
+  ## A new map without `key`; this map itself when the key is absent.
+  ## O(log32 n).
   fn remove(self: Self, key: K) -> PersistentMap K V {
-    hash := hash_key(key)
-    result := dissoc_slot(self.root, hash, key, 0)
-    new_count := if result.removed { self.count - 1 } else { self.count }
-    PersistentMap { root: result.slot, count: new_count }
+    status := hamt_status()
+    root := hamt_remove(self.root, hamt_hash(key), key, 0, hamt_frozen(), status)
+    if !status.removed { return self }
+    PersistentMap { root: root, count: self.count - 1 }
   }
 
   ## A new map with `key` set to `f(current)`, where `current` is nil when
@@ -496,75 +106,119 @@ methods PersistentMap K V where K: Hash + Eq + Clone, V: Clone {
 
   ## A new map holding these entries and those of `other`; for a key in
   ## both, the value is `combine(mine, theirs)`. O(m log32 n) for m entries
-  ## in `other`.
+  ## in `other`. For two PersistentMaps, `merge_with` shares subtrees.
   fn merge(self: Self, other: Iterable (MapEntry K V), combine: (V, V) -> V) -> PersistentMap K V {
-    result := self
+    builder := self.builder()
     for entry in other {
-      result.get(entry.key) match {
-        case nil => { result = result.set(entry.key, entry.value) },
-        case current: V => { result = result.set(entry.key, combine(current, entry.value)) }
+      hamt_entry_at(builder.root, hamt_hash(entry.key), entry.key, 0) match {
+        case nil => builder.set(entry.key, entry.value),
+        case current: MapEntry K V => builder.set(entry.key, combine(current.value, entry.value))
       }
     }
-    result
+    builder.finish()
   }
 
-  ## A new map of the entries for which `predicate` is true. O(n log32 n)
-  ## worst case; removes the rejected entries from this map, so the kept
-  ## part stays shared.
+  ## A new map holding the entries of both maps; for a key in both, the
+  ## value is `combine(mine, theirs)`. Walks both tries together: subtrees
+  ## only one side has are reused whole, so the cost is O(n + m) at worst
+  ## and much less when the maps are versions of each other.
+  fn merge_with(self: Self, other: PersistentMap K V, combine: (V, V) -> V) -> PersistentMap K V {
+    if !self.hashes_like(other) { return self.merge(other, combine) }
+    persistent_map_of(hamt_union(self.root, other.root, 0, combine, false))
+  }
+
+  ## A new map holding the entries of both maps; for a key in both, `other`'s
+  ## value wins. Shares subtrees like `merge_with`, and a subtree both maps
+  ## share costs O(1).
+  fn concat(self: Self, other: PersistentMap K V) -> PersistentMap K V {
+    if !self.hashes_like(other) { return self.merge(other, fn(_mine: V, theirs: V) -> V { theirs }) }
+    persistent_map_of(hamt_union(self.root, other.root, 0, fn(_mine: V, theirs: V) -> V { theirs }, true))
+  }
+
+  ## The entries whose keys `other` also holds, with this map's values.
+  ## Structural like `merge_with`; O(min(n, m) log32 max(n, m)) otherwise.
+  fn intersection(self: Self, other: PersistentMap K V) -> PersistentMap K V {
+    if self.hashes_like(other) { return persistent_map_of(hamt_intersection(self.root, other.root, 0)) }
+    self.filter { entry => other.contains(entry.key) }
+  }
+
+  ## The entries whose keys `other` does not hold. Structural like
+  ## `merge_with`; O(n log32 m) otherwise.
+  fn difference(self: Self, other: PersistentMap K V) -> PersistentMap K V {
+    if self.hashes_like(other) { return persistent_map_of(hamt_difference(self.root, other.root, 0)) }
+    self.filter { entry => !other.contains(entry.key) }
+  }
+
+  ## A new map of the entries for which `predicate` is true. O(n), no
+  ## hashing; subtrees that keep every entry are shared, and the map itself
+  ## is returned when nothing is dropped.
   fn filter(self: Self, predicate: MapEntry K V -> bool) -> PersistentMap K V {
-    result := self
-    hamt_each(self.root, fn(entry: MapEntry K V) -> void {
-      if !predicate(entry) { result = result.remove(entry.key) }
-    })
-    result
+    root := hamt_filter(self.root, 0, fn(key: K, value: V) -> bool { predicate(MapEntry { key: key, value: value }) })
+    if same(root, self.root) { return self }
+    persistent_map_of(root)
   }
 
-  ## A new map with the same keys and `f` applied to each value.
-  ## O(n log32 n).
-  fn map_values<B>(self: Self, f: V -> B) -> PersistentMap K B where B: Clone {
-    result: PersistentMap K B := PersistentMap.new()
-    hamt_each(self.root, fn(entry: MapEntry K V) -> void {
-      result = result.set(entry.key, f(entry.value))
-    })
-    result
+  ## A new map with the same keys and `f` applied to each value. O(n), no
+  ## hashing: the result has the same shape and shares the key arrays.
+  fn map_values<B>(self: Self, f: V -> B) -> PersistentMap K B {
+    PersistentMap { root: hamt_map_values(self.root, f), count: self.count }
   }
 
-  ## The keys, lazily.
-  fn keys(self: Self) -> (Iterator K) {
-    root := self.root
-    Iterator K { gen => hamt_each(root, fn(entry: MapEntry K V) -> void { gen.yield(entry.key) }) }
+  ## The keys, lazily. O(1) amortized per key.
+  fn keys(self: Self) -> (Iterator K) { HamtKeys { cursor: hamt_cursor(self.root) } }
+
+  ## The values, lazily. O(1) amortized per value.
+  fn values(self: Self) -> (Iterator V) { HamtValues { cursor: hamt_cursor(self.root) } }
+
+  ## A builder that starts from this map, for many updates in place. O(1);
+  ## this map is unchanged.
+  fn builder(self: Self) -> PersistentMapBuilder K V {
+    PersistentMapBuilder { root: self.root, count: self.count, edit: HamtEdit { live: true } }
   }
 
-  ## The values, lazily.
-  fn values(self: Self) -> (Iterator V) {
-    root := self.root
-    Iterator V { gen => hamt_each(root, fn(entry: MapEntry K V) -> void { gen.yield(entry.value) }) }
+  ## The hash of `key` by this map's `Hash`. O(1) plus the hash.
+  fn hash_of(self: Self, key: K) -> u64 { hamt_hash(key) }
+
+  ## True when `other` places keys where this map does, so tries can be
+  ## combined node by node (both maps use the same `Hash`). Checks one key.
+  fn hashes_like(self: Self, other: PersistentMap K V) -> bool {
+    hamt_any_key(other.root) match {
+      case nil => true,
+      case key: K => self.hash_of(key) == other.hash_of(key)
+    }
   }
 }
 
-impl Iterable (MapEntry K V) for PersistentMap K V where K: Hash + Eq + Clone, V: Clone {
+impl Iterable (MapEntry K V) for PersistentMap K V where K: Hash + Eq {
+  ## O(n).
   fn each(self: Self, visit: MapEntry K V -> void) -> void {
-    hamt_each(self.root, visit)
+    hamt_each_pair(self.root, fn(key: K, value: V) -> void { visit(MapEntry { key: key, value: value }) })
   }
+
+  ## O(1) amortized per entry.
+  fn iterator(self: Self) -> (Iterator (MapEntry K V)) { HamtEntries { cursor: hamt_cursor(self.root) } }
 }
 
-impl PartialEq (PersistentMap K V) for PersistentMap K V where K: Hash + Eq + Clone, V: Clone + PartialEq V {
+## Maps are equal when they hold the same keys with equal values. Compares
+## the tries node by node, skipping shared subtrees: O(1) for a map and
+## itself, O(n) at worst.
+impl PartialEq (PersistentMap K V) for PersistentMap K V where K: Hash + Eq, V: PartialEq V {
   fn eq(self: Self, other: PersistentMap K V) -> bool { persistent_map_entries_equal(self, other) }
 }
 
-impl Eq for PersistentMap K V where K: Hash + Eq + Clone, V: Clone + Eq {
+impl Eq for PersistentMap K V where K: Hash + Eq, V: Eq {
   fn eq(self: Self, other: Self) -> bool { persistent_map_entries_equal(self, other) }
 }
 
 ## Entry hashes are combined with XOR so the result does not depend on
-## iteration order.
-impl Hash for PersistentMap K V where K: Hash + Eq + Clone, V: Clone + Hash {
+## iteration order. O(n).
+impl Hash for PersistentMap K V where K: Hash + Eq, V: Hash {
   fn hash(self: Self, hasher: Hasher) -> void {
     combined: u64 := 0_u64
-    hamt_each(self.root, fn(entry: MapEntry K V) -> void {
+    hamt_each_pair(self.root, fn(key: K, value: V) -> void {
       element := KernelHasher.new()
-      entry.key.hash(element)
-      entry.value.hash(element)
+      key.hash(element)
+      value.hash(element)
       combined = combined .^ element.finish()
     })
     hasher.write_i32(self.count)
@@ -572,72 +226,116 @@ impl Hash for PersistentMap K V where K: Hash + Eq + Clone, V: Clone + Hash {
   }
 }
 
-## The same number of entries and, for every key, an equal value.
-private fn persistent_map_entries_equal<K, V>(left: PersistentMap K V, right: PersistentMap K V) -> bool where K: Hash + Eq + Clone, V: Clone + PartialEq V {
+private fn persistent_map_entries_equal<K, V>(left: PersistentMap K V, right: PersistentMap K V) -> bool where K: Hash + Eq, V: PartialEq V {
   if left.count != right.count { return false }
+  if left.hashes_like(right) { return hamt_equal(left.root, right.root, 0) }
   equal := true
-  hamt_each(left.root, fn(entry: MapEntry K V) -> void {
+  hamt_each_pair(left.root, fn(key: K, value: V) -> void {
     if equal {
-      if right.contains(entry.key) {
-        mine: ?V := entry.value
-        theirs: ?V := right.get(entry.key)
-        if mine != theirs { equal = false }
-      } else {
-        equal = false
+      hamt_entry_at(right.root, right.hash_of(key), key, 0) match {
+        case nil => { equal = false },
+        case theirs: MapEntry K V => { if value != theirs.value { equal = false } }
       }
     }
   })
   equal
 }
 
-impl Default for PersistentMap K V where K: Hash + Eq + Clone, V: Clone {
+impl Default for PersistentMap K V where K: Hash + Eq {
   fn default() -> PersistentMap K V { PersistentMap.new() }
 }
 
-impl Extend (MapEntry K V) for PersistentMap K V where K: Hash + Eq + Clone, V: Clone {
+impl Extend (MapEntry K V) for PersistentMap K V where K: Hash + Eq {
+  ## A new map with the entry added. O(log32 n).
   fn extend(self: Self, entry: MapEntry K V) -> Self { self.set(entry.key, entry.value) }
 }
 
-methods PersistentMapBuilder K V where K: Hash + Eq + Clone, V: Clone {
-  fn new() -> PersistentMapBuilder K V {
-    PersistentMapBuilder { entries: Array.new() }
-  }
+## The map itself: it never changes. O(1).
+impl Clone for PersistentMap K V where K: Hash + Eq {
+  fn clone(self: Self) -> PersistentMap K V { self }
+}
 
-  fn set(self: Self, key: K, value: V) -> void {
-    self.entries.push(MapEntry { key: key, value: value })
-  }
-
-  fn set_all(self: Self, entries: Iterable (MapEntry K V)) -> void {
-    for entry in entries { self.entries.push(entry) }
-  }
-
-  fn finish(self: Self) -> PersistentMap K V {
-    map := PersistentMap.new<K, V>()
-    for entry in self.entries { map = map.set(entry.key, entry.value) }
-    map
+## `{k: v, ...}` in iteration order. O(n).
+impl Display for PersistentMap K V where K: Hash + Eq + Display, V: Display {
+  fn to_string(self: Self) -> String {
+    text := "{"
+    first := true
+    hamt_each_pair(self.root, fn(key: K, value: V) -> void {
+      if !first { text = text + ", " }
+      first = false
+      text = text + key.to_string() + ": " + value.to_string()
+    })
+    text + "}"
   }
 }
 
-## A persistent hash set. Iterates in unspecified order.
-struct PersistentSet T where T: Hash + Eq + Clone {
+methods PersistentMapBuilder K V where K: Hash + Eq {
+  ## An empty builder. O(1).
+  fn new() -> PersistentMapBuilder K V {
+    PersistentMapBuilder { root: hamt_empty(), count: 0, edit: HamtEdit { live: true } }
+  }
+
+  ## Stores `value` under `key`. O(log32 n).
+  fn set(self: Self, key: K, value: V) -> void {
+    status := hamt_status()
+    self.root = hamt_insert(self.root, hamt_hash(key), key, value, 0, self.edit, status)
+    if status.added { self.count = self.count + 1 }
+  }
+
+  ## Removes `key` if present. O(log32 n).
+  fn remove(self: Self, key: K) -> void {
+    status := hamt_status()
+    self.root = hamt_remove(self.root, hamt_hash(key), key, 0, self.edit, status)
+    if status.removed { self.count = self.count - 1 }
+  }
+
+  ## The value stored under `key`. O(log32 n).
+  fn get(self: Self, key: K) -> ?V { hamt_get(self.root, hamt_hash(key), key) }
+
+  ## O(log32 n).
+  fn contains(self: Self, key: K) -> bool { hamt_contains(self.root, hamt_hash(key), key) }
+
+  ## O(1).
+  fn len(self: Self) -> i32 { self.count }
+
+  ## Stores every entry. O(m log32 n).
+  fn set_all(self: Self, entries: Iterable (MapEntry K V)) -> void {
+    for entry in entries { self.set(entry.key, entry.value) }
+  }
+
+  ## The map built so far. O(1); the nodes become shared, so later changes
+  ## through this builder copy them first.
+  fn finish(self: Self) -> PersistentMap K V {
+    self.edit.live = false
+    self.edit = HamtEdit { live: true }
+    PersistentMap { root: self.root, count: self.count }
+  }
+}
+
+## A persistent hash set: a PersistentMap from each value to nil. `add`,
+## `remove` and `contains` are O(log32 n); iteration order is unspecified.
+## Values need `Hash` and `Eq`. The set operations walk both tries together
+## and share subtrees (see PersistentMap).
+struct PersistentSet T where T: Hash + Eq {
   map: PersistentMap T nil
 }
 
-## Builds a PersistentSet from many values without the intermediate sets.
-struct PersistentSetBuilder T where T: Hash + Eq + Clone {
+## Builds a PersistentSet in place, like PersistentMapBuilder.
+struct PersistentSetBuilder T where T: Hash + Eq {
   builder: PersistentMapBuilder T nil
 }
 
-methods PersistentSet T where T: Hash + Eq + Clone {
+methods PersistentSet T where T: Hash + Eq {
+  ## An empty set. O(1).
   fn new() -> PersistentSet T {
     PersistentSet { map: PersistentMap.new() }
   }
 
-  ## A set of the distinct `items`.
+  ## A set of the distinct `items`. O(n log32 n), built in place.
   fn from(items: Iterable T) -> PersistentSet T {
-    result: PersistentSet T := PersistentSet.new()
-    for item in items { result = result.add(item) }
-    result
+    builder: PersistentSetBuilder T := PersistentSetBuilder.new()
+    for item in items { builder.add(item) }
+    builder.finish()
   }
 
   ## O(1).
@@ -647,68 +345,53 @@ methods PersistentSet T where T: Hash + Eq + Clone {
   fn is_empty(self: Self) -> bool { self.map.is_empty() }
 
   ## O(log32 n).
-  fn contains(self: Self, value: T) -> bool {
-    self.map.contains(value)
-  }
+  fn contains(self: Self, value: T) -> bool { self.map.contains(value) }
 
   ## A new set that also holds `value`. O(log32 n).
   fn add(self: Self, value: T) -> PersistentSet T {
     PersistentSet { map: self.map.set(value, nil) }
   }
 
-  ## A new set without `value`. O(log32 n).
+  ## A new set without `value`; this set when it is absent. O(log32 n).
   fn remove(self: Self, value: T) -> PersistentSet T {
     PersistentSet { map: self.map.remove(value) }
   }
 
-  ## Values in either set; the result keeps this set's `Eq` and `Hash`
-  ## choice. O(m log32 (n + m)): adds `other`'s values to this set, which is
-  ## shared, so call it on the larger set when the choices agree.
+  ## Values in either set. Walks both tries together and reuses subtrees
+  ## only one side has: O(n + m) at worst, O(1) for a subtree both share.
+  ## Returns this set when `other` adds nothing.
   fn union(self: Self, other: PersistentSet T) -> PersistentSet T {
-    result := self
-    for value in other { result = result.add(value) }
-    result
-  }
-
-  ## Values in both sets. O(min(n, m) log32 n): probes the larger set with
-  ## each value of the smaller.
-  fn intersection(self: Self, other: PersistentSet T) -> PersistentSet T {
-    larger := if self.len() >= other.len() { self } else { other }
-    smaller := if self.len() >= other.len() { other } else { self }
-    result: PersistentSet T := PersistentSet.new()
-    for value in smaller { if larger.contains(value) { result = result.add(value) } }
-    result
-  }
-
-  ## Values in this set but not in `other`. O(min(n, m) log32 n) when
-  ## `other` is the smaller set (its values are removed from this one, which
-  ## is shared); O(n log32 n) otherwise.
-  fn difference(self: Self, other: PersistentSet T) -> PersistentSet T {
-    if other.len() <= self.len() {
-      result := self
-      for value in other { result = result.remove(value) }
-      result
-    } else {
-      result: PersistentSet T := PersistentSet.new()
-      for value in self { if !other.contains(value) { result = result.add(value) } }
-      result
+    if !self.map.hashes_like(other.map) {
+      builder := self.map.builder()
+      for value in other { builder.set(value, nil) }
+      return PersistentSet { map: builder.finish() }
     }
+    PersistentSet { map: persistent_map_of(hamt_union(self.map.root, other.map.root, 0, fn(mine: nil, _theirs: nil) -> nil { mine }, true)) }
   }
 
-  ## Values in exactly one of the sets. O((n + m) log32 (n + m)).
+  ## Values in both sets, structurally like `union`.
+  fn intersection(self: Self, other: PersistentSet T) -> PersistentSet T {
+    PersistentSet { map: self.map.intersection(other.map) }
+  }
+
+  ## Values in this set but not in `other`, structurally like `union`.
+  fn difference(self: Self, other: PersistentSet T) -> PersistentSet T {
+    PersistentSet { map: self.map.difference(other.map) }
+  }
+
+  ## Values in exactly one of the sets: the union of both differences.
   fn symmetric_difference(self: Self, other: PersistentSet T) -> PersistentSet T {
-    result := self.difference(other)
-    for value in other { if !self.contains(value) { result = result.add(value) } }
-    result
+    self.difference(other).union(other.difference(self))
   }
 
-  ## True when every value is also in `other`. O(n log32 m).
+  ## True when every value is also in `other`. O(n log32 m) at worst; O(1)
+  ## when the sets share their trie.
   fn is_subset(self: Self, other: PersistentSet T) -> bool {
     if self.len() > other.len() { return false }
-    self.all { value => other.contains(value) }
+    self.difference(other).is_empty()
   }
 
-  ## True when every value of `other` is also in this set. O(m log32 n).
+  ## True when every value of `other` is also in this set.
   fn is_superset(self: Self, other: PersistentSet T) -> bool { other.is_subset(self) }
 
   ## True when the sets share no value. O(min(n, m) log32 max(n, m)).
@@ -719,46 +402,51 @@ methods PersistentSet T where T: Hash + Eq + Clone {
       !other.any { value => self.contains(value) }
     }
   }
+
+  ## A builder that starts from this set. O(1).
+  fn builder(self: Self) -> PersistentSetBuilder T {
+    PersistentSetBuilder { builder: self.map.builder() }
+  }
 }
 
-impl Default for PersistentSet T where T: Hash + Eq + Clone {
+impl Default for PersistentSet T where T: Hash + Eq {
   fn default() -> PersistentSet T { PersistentSet.new() }
 }
 
-impl Extend T for PersistentSet T where T: Hash + Eq + Clone {
-  fn extend(self: Self, value: T) -> Self {
-    self.add(value)
-  }
+impl Extend T for PersistentSet T where T: Hash + Eq {
+  ## A new set with `value` added. O(log32 n).
+  fn extend(self: Self, value: T) -> Self { self.add(value) }
 }
 
-impl Iterable T for PersistentSet T where T: Hash + Eq + Clone {
-  fn each(self: Self, visit: T -> void) -> void {
-    hamt_each(self.map.root, fn(entry: MapEntry T nil) -> void { visit(entry.key) })
-  }
+## The set itself: it never changes. O(1).
+impl Clone for PersistentSet T where T: Hash + Eq {
+  fn clone(self: Self) -> PersistentSet T { self }
 }
 
-impl Enumerable A for PersistentSet where A: Hash + Eq + Clone {}
+impl Iterable T for PersistentSet T where T: Hash + Eq {
+  ## O(n).
+  fn each(self: Self, visit: T -> void) -> void { hamt_each_key(self.map.root, visit) }
+
+  ## O(1) amortized per value.
+  fn iterator(self: Self) -> (Iterator T) { HamtKeys { cursor: hamt_cursor(self.map.root) } }
+}
+
+impl Enumerable A for PersistentSet where A: Hash + Eq {}
 
 ## Sets are equal when they hold the same values, whatever their order.
-impl Eq for PersistentSet T where T: Hash + Eq + Clone {
-  fn eq(self: Self, other: Self) -> bool {
-    if self.len() != other.len() { return false }
-    equal := true
-    hamt_each(self.map.root, fn(entry: MapEntry T nil) -> void {
-      if equal && !other.contains(entry.key) { equal = false }
-    })
-    equal
-  }
+## O(1) for a set and itself, O(n) at worst.
+impl Eq for PersistentSet T where T: Hash + Eq {
+  fn eq(self: Self, other: Self) -> bool { self.map == other.map }
 }
 
 ## Value hashes are combined with XOR so the result does not depend on
-## iteration order.
-impl Hash for PersistentSet T where T: Hash + Eq + Clone {
+## iteration order. O(n).
+impl Hash for PersistentSet T where T: Hash + Eq {
   fn hash(self: Self, hasher: Hasher) -> void {
     combined: u64 := 0_u64
-    hamt_each(self.map.root, fn(entry: MapEntry T nil) -> void {
+    hamt_each_key(self.map.root, fn(value: T) -> void {
       element := KernelHasher.new()
-      entry.key.hash(element)
+      value.hash(element)
       combined = combined .^ element.finish()
     })
     hasher.write_i32(self.len())
@@ -766,19 +454,44 @@ impl Hash for PersistentSet T where T: Hash + Eq + Clone {
   }
 }
 
-methods PersistentSetBuilder T where T: Hash + Eq + Clone {
+## `{v, ...}` in iteration order. O(n).
+impl Display for PersistentSet T where T: Hash + Eq + Display {
+  fn to_string(self: Self) -> String {
+    text := "{"
+    first := true
+    hamt_each_key(self.map.root, fn(value: T) -> void {
+      if !first { text = text + ", " }
+      first = false
+      text = text + value.to_string()
+    })
+    text + "}"
+  }
+}
+
+methods PersistentSetBuilder T where T: Hash + Eq {
+  ## An empty builder. O(1).
   fn new() -> PersistentSetBuilder T {
     PersistentSetBuilder { builder: PersistentMapBuilder.new() }
   }
 
-  fn add(self: Self, value: T) -> void {
-    self.builder.set(value, nil)
-  }
+  ## Adds `value`. O(log32 n).
+  fn add(self: Self, value: T) -> void { self.builder.set(value, nil) }
 
+  ## Removes `value` if present. O(log32 n).
+  fn remove(self: Self, value: T) -> void { self.builder.remove(value) }
+
+  ## O(log32 n).
+  fn contains(self: Self, value: T) -> bool { self.builder.contains(value) }
+
+  ## O(1).
+  fn len(self: Self) -> i32 { self.builder.len() }
+
+  ## Adds every value. O(m log32 n).
   fn add_all(self: Self, values: Iterable T) -> void {
     for value in values { self.builder.set(value, nil) }
   }
 
+  ## The set built so far. O(1).
   fn finish(self: Self) -> PersistentSet T {
     PersistentSet { map: self.builder.finish() }
   }

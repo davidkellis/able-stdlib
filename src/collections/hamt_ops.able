@@ -1,0 +1,295 @@
+package hamt_ops
+
+import able.kernel.{Array}
+import able.collections.array
+import able.core.interfaces.{Hash, Eq}
+import able.collections.map.{MapEntry}
+import able.collections.hamt.{
+  HamtNode, HamtStatus, hamt_empty, hamt_frozen, hamt_status, hamt_hash, hamt_last_shift,
+  hamt_index, hamt_pair, hamt_insert, hamt_remove, hamt_entry_at, hamt_contains_at,
+  hamt_is_single
+}
+
+## Whole-trie operations on two tries built with the same `Hash` and `Eq`
+## (callers check). Each walks both tries together, bit by bit, and reuses
+## every subtree it does not change: a subtree that is the same node in both
+## operands costs O(1), so combining a map with a slightly changed version
+## of itself costs about the size of the difference, not of the maps. Worst
+## case O(n + m). Results are canonical (see `able.collections.hamt`).
+
+## A node under construction, entries and children in bit order.
+private struct HamtParts K V {
+  datamap: u32,
+  nodemap: u32,
+  keys: Array K,
+  values: Array V,
+  nodes: Array (HamtNode K V),
+  size: i32
+}
+
+private fn parts_new<K, V>() -> HamtParts K V {
+  HamtParts { datamap: 0_u32, nodemap: 0_u32, keys: Array.new(), values: Array.new(), nodes: Array.new(), size: 0 }
+}
+
+methods HamtParts K V {
+  fn add_entry(self: Self, bit: u32, key: K, value: V) -> void {
+    self.datamap = self.datamap .| bit
+    self.keys.push(key)
+    self.values.push(value)
+    self.size = self.size + 1
+  }
+
+  ## Adds a child, or its entry when it holds just one, or nothing when it
+  ## is empty.
+  fn add_child(self: Self, bit: u32, child: HamtNode K V) -> void {
+    if child.size == 0 { return }
+    if hamt_is_single(child) {
+      self.add_entry(bit, child.keys.read_slot(0), child.values.read_slot(0))
+      return
+    }
+    self.nodemap = self.nodemap .| bit
+    self.nodes.push(child)
+    self.size = self.size + child.size
+  }
+
+  fn finish(self: Self) -> HamtNode K V {
+    if self.size == 0 { return hamt_empty() }
+    HamtNode {
+      datamap: self.datamap, nodemap: self.nodemap,
+      keys: self.keys, values: self.values, nodes: self.nodes,
+      size: self.size, owner: hamt_frozen()
+    }
+  }
+}
+
+## The lowest set bit.
+private fn lowest_bit(bits: u32) -> u32 { bits .& ((.~bits) + 1_u32) }
+
+## `node` (a subtree at `shift`) with `key` added; when the key is already
+## there the value becomes `pick(existing, value)` (`incoming_left`:
+## `pick(value, existing)`).
+private fn insert_picking<K, V>(node: HamtNode K V, hash: u64, key: K, value: V, shift: i32, pick: (V, V) -> V, incoming_left: bool) -> HamtNode K V where K: Hash + Eq {
+  stored := hamt_entry_at(node, hash, key, shift) match {
+    case nil => value,
+    case existing: MapEntry K V => if incoming_left { pick(value, existing.value) } else { pick(existing.value, value) }
+  }
+  hamt_insert(node, hash, key, stored, shift, hamt_frozen(), hamt_status())
+}
+
+## The entries of both subtrees; for a key in both, `pick(left value, right
+## value)`. Returns `left` itself when nothing changes. `pick_is_one` says
+## `pick` returns one of its arguments unchanged, so that a subtree shared
+## by both sides can be reused whole.
+fn hamt_union<K, V>(left: HamtNode K V, right: HamtNode K V, shift: i32, pick: (V, V) -> V, pick_is_one: bool) -> HamtNode K V where K: Hash + Eq {
+  if pick_is_one && same(left, right) { return left }
+  if right.size == 0 { return left }
+  if left.size == 0 && pick_is_one { return right }
+  if shift > hamt_last_shift() {
+    result := left
+    count := right.keys.len()
+    i := 0
+    while i < count {
+      key := right.keys.read_slot(i)
+      result = insert_picking(result, 0_u64, key, right.values.read_slot(i), shift, pick, false)
+      i = i + 1
+    }
+    return result
+  }
+  parts: HamtParts K V := parts_new()
+  changed := false
+  remaining := left.datamap .| left.nodemap .| right.datamap .| right.nodemap
+  while remaining != 0_u32 {
+    bit := lowest_bit(remaining)
+    remaining = remaining .^ bit
+    left_data := (left.datamap .& bit) != 0_u32
+    left_node := (left.nodemap .& bit) != 0_u32
+    right_data := (right.datamap .& bit) != 0_u32
+    right_node := (right.nodemap .& bit) != 0_u32
+    if left_data {
+      index := hamt_index(left.datamap, bit)
+      key := left.keys.read_slot(index)
+      value := left.values.read_slot(index)
+      if right_data {
+        other_index := hamt_index(right.datamap, bit)
+        other_key := right.keys.read_slot(other_index)
+        other_value := right.values.read_slot(other_index)
+        if key == other_key {
+          picked := pick(value, other_value)
+          if !same(picked, value) { changed = true }
+          parts.add_entry(bit, key, picked)
+        } else {
+          changed = true
+          parts.add_child(bit, hamt_pair(key, value, hamt_hash(key), other_key, other_value, hamt_hash(other_key), shift + 5, hamt_frozen()))
+        }
+      } elsif right_node {
+        changed = true
+        other := right.nodes.read_slot(hamt_index(right.nodemap, bit))
+        parts.add_child(bit, insert_picking(other, hamt_hash(key), key, value, shift + 5, pick, true))
+      } else {
+        parts.add_entry(bit, key, value)
+      }
+    } elsif left_node {
+      child := left.nodes.read_slot(hamt_index(left.nodemap, bit))
+      merged := if right_data {
+        other_index := hamt_index(right.datamap, bit)
+        other_key := right.keys.read_slot(other_index)
+        insert_picking(child, hamt_hash(other_key), other_key, right.values.read_slot(other_index), shift + 5, pick, false)
+      } elsif right_node {
+        hamt_union(child, right.nodes.read_slot(hamt_index(right.nodemap, bit)), shift + 5, pick, pick_is_one)
+      } else {
+        child
+      }
+      if !same(merged, child) { changed = true }
+      parts.add_child(bit, merged)
+    } elsif right_data {
+      changed = true
+      other_index := hamt_index(right.datamap, bit)
+      parts.add_entry(bit, right.keys.read_slot(other_index), right.values.read_slot(other_index))
+    } else {
+      changed = true
+      parts.add_child(bit, right.nodes.read_slot(hamt_index(right.nodemap, bit)))
+    }
+  }
+  if !changed { return left }
+  parts.finish()
+}
+
+## The entries of `left` whose keys `right` also holds. Returns `left`
+## itself when it keeps them all.
+fn hamt_intersection<K, V>(left: HamtNode K V, right: HamtNode K V, shift: i32) -> HamtNode K V where K: Hash + Eq {
+  if left.size == 0 { return left }
+  if right.size == 0 { return hamt_empty() }
+  if shift > hamt_last_shift() {
+    parts: HamtParts K V := parts_new()
+    count := left.keys.len()
+    i := 0
+    while i < count {
+      key := left.keys.read_slot(i)
+      if hamt_contains_at(right, 0_u64, key, shift) { parts.add_entry(0_u32, key, left.values.read_slot(i)) }
+      i = i + 1
+    }
+    if parts.size == left.size { return left }
+    return bucket_of(parts)
+  }
+  parts: HamtParts K V := parts_new()
+  remaining := (left.datamap .| left.nodemap) .& (right.datamap .| right.nodemap)
+  while remaining != 0_u32 {
+    bit := lowest_bit(remaining)
+    remaining = remaining .^ bit
+    if (left.datamap .& bit) != 0_u32 {
+      index := hamt_index(left.datamap, bit)
+      key := left.keys.read_slot(index)
+      kept := if (right.datamap .& bit) != 0_u32 {
+        right.keys.read_slot(hamt_index(right.datamap, bit)) == key
+      } else {
+        hamt_contains_at(right.nodes.read_slot(hamt_index(right.nodemap, bit)), hamt_hash(key), key, shift + 5)
+      }
+      if kept { parts.add_entry(bit, key, left.values.read_slot(index)) }
+    } else {
+      child := left.nodes.read_slot(hamt_index(left.nodemap, bit))
+      if (right.datamap .& bit) != 0_u32 {
+        other_key := right.keys.read_slot(hamt_index(right.datamap, bit))
+        hamt_entry_at(child, hamt_hash(other_key), other_key, shift + 5) match {
+          case nil => {},
+          case entry: MapEntry K V => parts.add_entry(bit, entry.key, entry.value)
+        }
+      } else {
+        other := right.nodes.read_slot(hamt_index(right.nodemap, bit))
+        kept_child := if same(child, other) { child } else { hamt_intersection(child, other, shift + 5) }
+        parts.add_child(bit, kept_child)
+      }
+    }
+  }
+  if parts.size == left.size { return left }
+  parts.finish()
+}
+
+## The entries of `left` whose keys `right` does not hold. Returns `left`
+## itself when it keeps them all.
+fn hamt_difference<K, V>(left: HamtNode K V, right: HamtNode K V, shift: i32) -> HamtNode K V where K: Hash + Eq {
+  if left.size == 0 || right.size == 0 { return left }
+  if shift > hamt_last_shift() {
+    parts: HamtParts K V := parts_new()
+    count := left.keys.len()
+    i := 0
+    while i < count {
+      key := left.keys.read_slot(i)
+      if !hamt_contains_at(right, 0_u64, key, shift) { parts.add_entry(0_u32, key, left.values.read_slot(i)) }
+      i = i + 1
+    }
+    if parts.size == left.size { return left }
+    return bucket_of(parts)
+  }
+  parts: HamtParts K V := parts_new()
+  remaining := left.datamap .| left.nodemap
+  while remaining != 0_u32 {
+    bit := lowest_bit(remaining)
+    remaining = remaining .^ bit
+    if (left.datamap .& bit) != 0_u32 {
+      index := hamt_index(left.datamap, bit)
+      key := left.keys.read_slot(index)
+      dropped := if (right.datamap .& bit) != 0_u32 {
+        right.keys.read_slot(hamt_index(right.datamap, bit)) == key
+      } elsif (right.nodemap .& bit) != 0_u32 {
+        hamt_contains_at(right.nodes.read_slot(hamt_index(right.nodemap, bit)), hamt_hash(key), key, shift + 5)
+      } else {
+        false
+      }
+      if !dropped { parts.add_entry(bit, key, left.values.read_slot(index)) }
+    } else {
+      child := left.nodes.read_slot(hamt_index(left.nodemap, bit))
+      kept := if (right.datamap .& bit) != 0_u32 {
+        other_key := right.keys.read_slot(hamt_index(right.datamap, bit))
+        hamt_remove(child, hamt_hash(other_key), other_key, shift + 5, hamt_frozen(), hamt_status())
+      } elsif (right.nodemap .& bit) != 0_u32 {
+        other := right.nodes.read_slot(hamt_index(right.nodemap, bit))
+        if same(child, other) { hamt_empty() } else { hamt_difference(child, other, shift + 5) }
+      } else {
+        child
+      }
+      parts.add_child(bit, kept)
+    }
+  }
+  if parts.size == left.size { return left }
+  parts.finish()
+}
+
+## The entries for which `keep` is true. Returns `node` itself when it keeps
+## them all, so unchanged subtrees stay shared. O(n), no hashing.
+fn hamt_filter<K, V>(node: HamtNode K V, shift: i32, keep: (K, V) -> bool) -> HamtNode K V {
+  if node.size == 0 { return node }
+  parts: HamtParts K V := parts_new()
+  if shift > hamt_last_shift() {
+    count := node.keys.len()
+    i := 0
+    while i < count {
+      key := node.keys.read_slot(i)
+      value := node.values.read_slot(i)
+      if keep(key, value) { parts.add_entry(0_u32, key, value) }
+      i = i + 1
+    }
+    if parts.size == node.size { return node }
+    return bucket_of(parts)
+  }
+  remaining := node.datamap .| node.nodemap
+  while remaining != 0_u32 {
+    bit := lowest_bit(remaining)
+    remaining = remaining .^ bit
+    if (node.datamap .& bit) != 0_u32 {
+      index := hamt_index(node.datamap, bit)
+      key := node.keys.read_slot(index)
+      value := node.values.read_slot(index)
+      if keep(key, value) { parts.add_entry(bit, key, value) }
+    } else {
+      parts.add_child(bit, hamt_filter(node.nodes.read_slot(hamt_index(node.nodemap, bit)), shift + 5, keep))
+    }
+  }
+  if parts.size == node.size { return node }
+  parts.finish()
+}
+
+## A collision bucket of the parts' entries (bitmaps stay zero).
+private fn bucket_of<K, V>(parts: HamtParts K V) -> HamtNode K V {
+  if parts.size == 0 { return hamt_empty() }
+  HamtNode { datamap: 0_u32, nodemap: 0_u32, keys: parts.keys, values: parts.values, nodes: Array.new(), size: parts.size, owner: hamt_frozen() }
+}

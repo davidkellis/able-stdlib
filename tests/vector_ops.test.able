@@ -1,0 +1,169 @@
+package vector_ops_specs
+
+import able.spec.*
+import able.kernel.{Array}
+import able.collections.array
+import able.collections.vector.{Vector, VectorBuilder}
+import able.core.errors.{IndexError}
+
+fn pushed(count: i32) -> Vector i32 {
+  vec: Vector i32 := Vector.new()
+  i := 0
+  while i < count {
+    vec = vec.push(i)
+    i = i + 1
+  }
+  vec
+}
+
+## True when `vec` holds start, start + 1, ... in order, read three ways.
+fn holds_run(vec: Vector i32, start: i32, count: i32) -> bool {
+  if vec.len() != count { return false }
+  i := 0
+  while i < count {
+    if vec.get(i) != start + i { return false }
+    i = i + 1
+  }
+  expected := start
+  for value in vec {
+    if value != expected { return false }
+    expected = expected + 1
+  }
+  if expected != start + count { return false }
+  total := 0
+  vec.each(fn(value: i32) -> void { total = total + 1 })
+  total == count
+}
+
+describe("Vector operations") { suite =>
+  suite.it("pushes across trie levels and keeps old versions") { _ctx =>
+    small := pushed(1056)
+    big := small
+    i := 1056
+    while i < 40000 {
+      big = big.push(i)
+      i = i + 1
+    }
+    expect(holds_run(big, 0, 40000)).to(be_truthy())
+    expect(holds_run(small, 0, 1056)).to(be_truthy())
+    expect(big.get(40000)).to(eq(nil))
+    expect(big.get(-1)).to(eq(nil))
+    expect(big.last()).to(eq(39999))
+    expect(Vector.new<i32>().last()).to(eq(nil))
+  }
+
+  suite.it("sets at every level without changing the original") { _ctx =>
+    base := pushed(2000)
+    changed := base.set(0, -1).set(1055, -2).set(1999, -3).set(2000, 9)
+    expect(changed.get(0)).to(eq(-1))
+    expect(changed.get(1055)).to(eq(-2))
+    expect(changed.get(1999)).to(eq(-3))
+    expect(changed.len()).to(eq(2000))
+    expect(holds_run(base, 0, 2000)).to(be_truthy())
+    expect(base.update(5) { n => n * 100 }.get(5)).to(eq(500))
+    expect(base.update(5000) { n => n * 100 } == base).to(be_truthy())
+  }
+
+  suite.it("pops back down through the levels") { _ctx =>
+    vec := pushed(1100)
+    original := vec
+    count := 1100
+    while count > 0 {
+      expect(vec.last()).to(eq(count - 1))
+      vec = vec.without_last()
+      count = count - 1
+      if count % 97 == 0 || count == 1055 || count == 1024 || count == 32 || count == 31 {
+        expect(holds_run(vec, 0, count)).to(be_truthy())
+      }
+    }
+    expect(vec.is_empty()).to(be_truthy())
+    expect(vec.without_last().len()).to(eq(0))
+    expect(holds_run(original, 0, 1100)).to(be_truthy())
+    again := vec.push(7)
+    expect(again.get(0)).to(eq(7))
+  }
+
+  suite.it("builds in place, from iterables and from a vector") { _ctx =>
+    built := Vector.from(0..2999)
+    expect(holds_run(built, 0, 3000)).to(be_truthy())
+    expect(built == pushed(3000)).to(be_truthy())
+    builder := built.builder()
+    builder.push(3000)
+    builder.set(0, -1)
+    builder.set(3000, -2)
+    first := builder.finish()
+    expect(first.get(0)).to(eq(-1))
+    expect(first.get(3000)).to(eq(-2))
+    expect(built.get(0)).to(eq(0))
+    expect(built.len()).to(eq(3000))
+    builder.push(1)
+    builder.set(1, -3)
+    second := builder.finish()
+    expect(first.len()).to(eq(3001))
+    expect(first.get(1)).to(eq(1))
+    expect(second.len()).to(eq(3002))
+    expect(second.get(1)).to(eq(-3))
+    empty: VectorBuilder i32 := VectorBuilder.new()
+    expect(empty.finish().len()).to(eq(0))
+  }
+
+  suite.it("slices, takes, drops and concatenates") { _ctx =>
+    vec := pushed(100)
+    expect(holds_run(vec.slice(10, 75), 10, 65)).to(be_truthy())
+    expect(holds_run(vec.slice(-5, 500), 0, 100)).to(be_truthy())
+    expect(vec.slice(50, 40).len()).to(eq(0))
+    expect(holds_run(vec.take(33), 0, 33)).to(be_truthy())
+    expect(holds_run(vec.drop(64), 64, 36)).to(be_truthy())
+    expect(vec.drop(200).len()).to(eq(0))
+    joined := vec.concat(pushed(1100).drop(100))
+    expect(holds_run(joined, 0, 1100)).to(be_truthy())
+    expect(holds_run(vec, 0, 100)).to(be_truthy())
+    expect(holds_run(Vector.new().concat([0, 1, 2]), 0, 3)).to(be_truthy())
+  }
+
+  suite.it("inserts and removes at an index") { _ctx =>
+    vec := pushed(70)
+    inserted := vec.insert(35, -1)!
+    expect(inserted.len()).to(eq(71))
+    expect(inserted.get(34)).to(eq(34))
+    expect(inserted.get(35)).to(eq(-1))
+    expect(inserted.get(36)).to(eq(35))
+    expect((vec.insert(70, 70)!).last()).to(eq(70))
+    expect((vec.insert(0, -1)!).first()).to(eq(-1))
+    removed := inserted.remove_at(35)!
+    expect(removed == vec).to(be_truthy())
+    expect((vec.remove_at(69)!).len()).to(eq(69))
+    expect(holds_run(vec.remove_at(0)!, 1, 69)).to(be_truthy())
+    expect(vec.insert(71, 0) match { case _: IndexError => true, case _ => false }).to(be_truthy())
+    expect(vec.remove_at(70) match { case _: IndexError => true, case _ => false }).to(be_truthy())
+  }
+
+  suite.it("maps, filters and converts") { _ctx =>
+    vec := pushed(1500)
+    doubled := vec.map { n => n * 2 }
+    expect(doubled.len()).to(eq(1500))
+    expect(doubled.get(1499)).to(eq(2998))
+    evens := vec.filter { n => n % 2 == 0 }
+    expect(evens.len()).to(eq(750))
+    expect(evens.get(749)).to(eq(1498))
+    texts := pushed(3).map { n => `#${n}` }
+    expect(texts.to_string()).to(eq("[#0, #1, #2]"))
+    expect(Vector.new<i32>().to_string()).to(eq("[]"))
+    array := vec.to_array()
+    expect(array.len()).to(eq(1500))
+    expect(array.read_slot(1234)).to(eq(1234))
+    expect(vec[1234]!).to(eq(1234))
+    expect(vec[1500] match { case _: IndexError => true, case _ => false }).to(be_truthy())
+    expect(vec.clone() == vec).to(be_truthy())
+    expect(vec.lazy().filter { n => n > 1490 }.to_array().len()).to(eq(9))
+  }
+
+  suite.it("compares element by element across shared and copied leaves") { _ctx =>
+    a := pushed(2000)
+    b := a.set(1000, 1000)
+    expect(a == b).to(be_truthy())
+    expect(a == b.set(1999, 0)).to(be_false())
+    expect(a == Vector.from(0..1999)).to(be_truthy())
+    expect(a == a.without_last()).to(be_false())
+  }
+}

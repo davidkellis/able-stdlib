@@ -1,0 +1,653 @@
+package hamt
+
+import able.kernel.{Array, KernelHasher}
+import able.collections.array
+import able.collections.map.{MapEntry}
+import able.core.iteration.{Iterator, IteratorEnd}
+import able.core.interfaces.{Hash, Eq, PartialEq}
+
+## The hash array mapped trie behind PersistentMap and PersistentSet, in the
+## CHAMP layout (Steindorfer and Vinju): each node holds its own entries and
+## its child nodes in separate arrays, selected by two 32-bit bitmaps over
+## five bits of the key's 64-bit hash. Exported only so those modules can
+## share it; use the collections, not this module.
+##
+## The shape is canonical: a key sits in the shallowest node where no other
+## key shares its hash prefix, and removal pulls a lone remaining entry back
+## up. Two tries with the same keys (and the same `Hash`) therefore have the
+## same shape, which lets equality and the set operations compare and reuse
+## whole subtrees. Below the last five-bit level (all 64 hash bits equal) a
+## node is a collision bucket: its entries are in `keys`/`values` in no
+## particular order and its bitmaps are zero.
+##
+## Persistent operations never change a node a trie already holds: they copy
+## the O(log32 n) nodes on the changed path. A builder passes a live
+## `HamtEdit`; nodes it created carry that edit and may be changed in place
+## until the builder finishes, which turns the edit off.
+
+## Who may change a node in place: the builder holding this edit while
+## `live`. The shared `hamt_frozen()` edit is never live.
+struct HamtEdit { live: bool }
+
+## One trie node: `size` entries in its subtree.
+struct HamtNode K V {
+  datamap: u32,
+  nodemap: u32,
+  keys: Array K,
+  values: Array V,
+  nodes: Array (HamtNode K V),
+  size: i32,
+  owner: HamtEdit
+}
+
+## What an insert or removal did, for the caller's count.
+struct HamtStatus { added: bool, removed: bool }
+
+HAMT_FROZEN := HamtEdit { live: false }
+
+## The edit of persistent operations: never live.
+fn hamt_frozen() -> HamtEdit { HAMT_FROZEN }
+
+fn hamt_status() -> HamtStatus { HamtStatus { added: false, removed: false } }
+
+## The deepest shift that still selects hash bits; nodes below it are
+## collision buckets.
+fn hamt_last_shift() -> i32 { 60 }
+
+fn hamt_empty<K, V>() -> HamtNode K V {
+  HamtNode {
+    datamap: 0_u32, nodemap: 0_u32,
+    keys: Array.new(), values: Array.new(), nodes: Array.new(),
+    size: 0, owner: HAMT_FROZEN
+  }
+}
+
+fn hamt_hash<K>(key: K) -> u64 where K: Hash {
+  hasher := KernelHasher.new()
+  key.hash(hasher)
+  hasher.finish()
+}
+
+## The number of set bits. O(1).
+fn hamt_popcount(value: u32) -> i32 {
+  x := value - ((value .>> 1_u32) .& 0x55555555_u32)
+  x = (x .& 0x33333333_u32) + ((x .>> 2_u32) .& 0x33333333_u32)
+  x = (x + (x .>> 4_u32)) .& 0x0F0F0F0F_u32
+  x = x + (x .>> 8_u32)
+  x = x + (x .>> 16_u32)
+  (x .& 63_u32) as i32
+}
+
+fn hamt_bit(hash: u64, shift: i32) -> u32 {
+  1_u32 .<< (((hash .>> (shift as u64)) .& 31_u64) as u32)
+}
+
+## The position of `bit` among the set bits of `map`.
+fn hamt_index(map: u32, bit: u32) -> i32 { hamt_popcount(map .& (bit - 1_u32)) }
+
+fn hamt_owned<K, V>(node: HamtNode K V, edit: HamtEdit) -> bool {
+  edit.live && same(node.owner, edit)
+}
+
+## `node` itself when `edit` owns it, else a copy with its own arrays that
+## `edit` owns.
+fn hamt_editable<K, V>(node: HamtNode K V, edit: HamtEdit) -> HamtNode K V {
+  if hamt_owned(node, edit) { return node }
+  HamtNode {
+    datamap: node.datamap, nodemap: node.nodemap,
+    keys: node.keys.clone_shallow(), values: node.values.clone_shallow(), nodes: node.nodes.clone_shallow(),
+    size: node.size, owner: edit
+  }
+}
+
+## A copy of `items` with `value` at `index` and the later items moved up.
+fn hamt_inserted<T>(items: Array T, index: i32, value: T) -> Array T {
+  count := items.len()
+  result: Array T := Array.with_capacity(count + 1)
+  i := 0
+  while i < index {
+    result.write_slot(i, items.read_slot(i))
+    i = i + 1
+  }
+  result.write_slot(index, value)
+  while i < count {
+    result.write_slot(i + 1, items.read_slot(i))
+    i = i + 1
+  }
+  result
+}
+
+## A copy of `items` without the item at `index`.
+fn hamt_removed<T>(items: Array T, index: i32) -> Array T {
+  count := items.len()
+  result: Array T := Array.with_capacity(count - 1)
+  i := 0
+  while i < index {
+    result.write_slot(i, items.read_slot(i))
+    i = i + 1
+  }
+  i = index + 1
+  while i < count {
+    result.write_slot(i - 1, items.read_slot(i))
+    i = i + 1
+  }
+  result
+}
+
+## Inserts `value` at `index` of an array the caller owns.
+fn hamt_insert_in_place<T>(items: Array T, index: i32, value: T) -> void {
+  count := items.len()
+  if index == count {
+    items.push(value)
+    return
+  }
+  items.push(items.read_slot(count - 1))
+  i := count - 1
+  while i > index {
+    items.write_slot(i, items.read_slot(i - 1))
+    i = i - 1
+  }
+  items.write_slot(index, value)
+}
+
+## Removes the item at `index` of an array the caller owns.
+fn hamt_remove_in_place<T>(items: Array T, index: i32) -> void {
+  count := items.len()
+  i := index
+  while i < count - 1 {
+    items.write_slot(i, items.read_slot(i + 1))
+    i = i + 1
+  }
+  items.pop()
+}
+
+## A node of the two entries, which differ, at `shift`: one node per shared
+## five-bit prefix, then the two entries side by side (or a collision
+## bucket when all 64 bits agree).
+fn hamt_pair<K, V>(k1: K, v1: V, h1: u64, k2: K, v2: V, h2: u64, shift: i32, edit: HamtEdit) -> HamtNode K V {
+  keys: Array K := Array.with_capacity(2)
+  values: Array V := Array.with_capacity(2)
+  if shift > hamt_last_shift() {
+    keys.push(k1)
+    keys.push(k2)
+    values.push(v1)
+    values.push(v2)
+    return HamtNode { datamap: 0_u32, nodemap: 0_u32, keys: keys, values: values, nodes: Array.new(), size: 2, owner: edit }
+  }
+  b1 := hamt_bit(h1, shift)
+  b2 := hamt_bit(h2, shift)
+  if b1 == b2 {
+    nodes: Array (HamtNode K V) := Array.with_capacity(1)
+    nodes.push(hamt_pair(k1, v1, h1, k2, v2, h2, shift + 5, edit))
+    return HamtNode { datamap: 0_u32, nodemap: b1, keys: keys, values: values, nodes: nodes, size: 2, owner: edit }
+  }
+  if b1 < b2 {
+    keys.push(k1)
+    keys.push(k2)
+    values.push(v1)
+    values.push(v2)
+  } else {
+    keys.push(k2)
+    keys.push(k1)
+    values.push(v2)
+    values.push(v1)
+  }
+  HamtNode { datamap: b1 .| b2, nodemap: 0_u32, keys: keys, values: values, nodes: Array.new(), size: 2, owner: edit }
+}
+
+## The value stored under `key`. O(log32 n).
+fn hamt_get<K, V>(root: HamtNode K V, hash: u64, key: K) -> ?V where K: Eq {
+  hamt_get_at(root, hash, key, 0)
+}
+
+## The value stored under `key` in the subtree of `start`, a node at `from`.
+fn hamt_get_at<K, V>(start: HamtNode K V, hash: u64, key: K, from: i32) -> ?V where K: Eq {
+  node := start
+  shift := from
+  loop {
+    if shift > hamt_last_shift() {
+      i := 0
+      count := node.keys.len()
+      while i < count {
+        if node.keys.read_slot(i) == key { return node.values.read_slot(i) }
+        i = i + 1
+      }
+      return nil
+    }
+    bit := hamt_bit(hash, shift)
+    if (node.datamap .& bit) != 0_u32 {
+      index := hamt_index(node.datamap, bit)
+      if node.keys.read_slot(index) == key { return node.values.read_slot(index) }
+      return nil
+    }
+    if (node.nodemap .& bit) == 0_u32 { return nil }
+    node = node.nodes.read_slot(hamt_index(node.nodemap, bit))
+    shift = shift + 5
+  }
+}
+
+## The stored entry for `key` in the subtree of `start`, a node at `from`.
+## Unlike `hamt_get_at`, tells a nil value from a missing key.
+fn hamt_entry_at<K, V>(start: HamtNode K V, hash: u64, key: K, from: i32) -> ?MapEntry K V where K: Eq {
+  node := start
+  shift := from
+  loop {
+    if shift > hamt_last_shift() {
+      i := 0
+      count := node.keys.len()
+      while i < count {
+        if node.keys.read_slot(i) == key { return MapEntry { key: node.keys.read_slot(i), value: node.values.read_slot(i) } }
+        i = i + 1
+      }
+      return nil
+    }
+    bit := hamt_bit(hash, shift)
+    if (node.datamap .& bit) != 0_u32 {
+      index := hamt_index(node.datamap, bit)
+      if node.keys.read_slot(index) == key { return MapEntry { key: node.keys.read_slot(index), value: node.values.read_slot(index) } }
+      return nil
+    }
+    if (node.nodemap .& bit) == 0_u32 { return nil }
+    node = node.nodes.read_slot(hamt_index(node.nodemap, bit))
+    shift = shift + 5
+  }
+}
+
+## True when the trie holds `key`. O(log32 n).
+fn hamt_contains<K, V>(root: HamtNode K V, hash: u64, key: K) -> bool where K: Eq {
+  hamt_contains_at(root, hash, key, 0)
+}
+
+## True when the subtree of `start`, a node at `from`, holds `key`.
+fn hamt_contains_at<K, V>(start: HamtNode K V, hash: u64, key: K, from: i32) -> bool where K: Eq {
+  node := start
+  shift := from
+  loop {
+    if shift > hamt_last_shift() {
+      i := 0
+      count := node.keys.len()
+      while i < count {
+        if node.keys.read_slot(i) == key { return true }
+        i = i + 1
+      }
+      return false
+    }
+    bit := hamt_bit(hash, shift)
+    if (node.datamap .& bit) != 0_u32 {
+      return node.keys.read_slot(hamt_index(node.datamap, bit)) == key
+    }
+    if (node.nodemap .& bit) == 0_u32 { return false }
+    node = node.nodes.read_slot(hamt_index(node.nodemap, bit))
+    shift = shift + 5
+  }
+}
+
+## The node with `key` stored as `value`; sets `status.added` when the key
+## is new. Copies the path, or with a live `edit` changes the nodes it owns
+## in place (copying the others once).
+fn hamt_insert<K, V>(node: HamtNode K V, hash: u64, key: K, value: V, shift: i32, edit: HamtEdit, status: HamtStatus) -> HamtNode K V where K: Hash + Eq {
+  if shift > hamt_last_shift() { return hamt_bucket_insert(node, key, value, edit, status) }
+  bit := hamt_bit(hash, shift)
+  if (node.datamap .& bit) != 0_u32 {
+    index := hamt_index(node.datamap, bit)
+    current := node.keys.read_slot(index)
+    if current == key {
+      if edit.live {
+        target := hamt_editable(node, edit)
+        target.values.write_slot(index, value)
+        return target
+      }
+      values := node.values.clone_shallow()
+      values.write_slot(index, value)
+      return HamtNode { datamap: node.datamap, nodemap: node.nodemap, keys: node.keys, values: values, nodes: node.nodes, size: node.size, owner: edit }
+    }
+    status.added = true
+    child := hamt_pair(current, node.values.read_slot(index), hamt_hash(current), key, value, hash, shift + 5, edit)
+    slot := hamt_index(node.nodemap, bit)
+    if edit.live {
+      target := hamt_editable(node, edit)
+      hamt_remove_in_place(target.keys, index)
+      hamt_remove_in_place(target.values, index)
+      hamt_insert_in_place(target.nodes, slot, child)
+      target.datamap = target.datamap .^ bit
+      target.nodemap = target.nodemap .| bit
+      target.size = target.size + 1
+      return target
+    }
+    return HamtNode {
+      datamap: node.datamap .^ bit, nodemap: node.nodemap .| bit,
+      keys: hamt_removed(node.keys, index), values: hamt_removed(node.values, index),
+      nodes: hamt_inserted(node.nodes, slot, child),
+      size: node.size + 1, owner: edit
+    }
+  }
+  if (node.nodemap .& bit) != 0_u32 {
+    slot := hamt_index(node.nodemap, bit)
+    child := node.nodes.read_slot(slot)
+    updated := hamt_insert(child, hash, key, value, shift + 5, edit, status)
+    grown := if status.added { 1 } else { 0 }
+    if edit.live {
+      target := hamt_editable(node, edit)
+      target.nodes.write_slot(slot, updated)
+      target.size = target.size + grown
+      return target
+    }
+    nodes := node.nodes.clone_shallow()
+    nodes.write_slot(slot, updated)
+    return HamtNode { datamap: node.datamap, nodemap: node.nodemap, keys: node.keys, values: node.values, nodes: nodes, size: node.size + grown, owner: edit }
+  }
+  status.added = true
+  index := hamt_index(node.datamap, bit)
+  if edit.live {
+    target := hamt_editable(node, edit)
+    hamt_insert_in_place(target.keys, index, key)
+    hamt_insert_in_place(target.values, index, value)
+    target.datamap = target.datamap .| bit
+    target.size = target.size + 1
+    return target
+  }
+  HamtNode {
+    datamap: node.datamap .| bit, nodemap: node.nodemap,
+    keys: hamt_inserted(node.keys, index, key), values: hamt_inserted(node.values, index, value),
+    nodes: node.nodes, size: node.size + 1, owner: edit
+  }
+}
+
+fn hamt_bucket_insert<K, V>(node: HamtNode K V, key: K, value: V, edit: HamtEdit, status: HamtStatus) -> HamtNode K V where K: Eq {
+  count := node.keys.len()
+  i := 0
+  while i < count {
+    if node.keys.read_slot(i) == key {
+      target := hamt_editable(node, edit)
+      target.values.write_slot(i, value)
+      return target
+    }
+    i = i + 1
+  }
+  status.added = true
+  target := hamt_editable(node, edit)
+  target.keys.push(key)
+  target.values.push(value)
+  target.size = target.size + 1
+  target
+}
+
+## True when the subtree is a single entry, which belongs in its parent.
+fn hamt_is_single<K, V>(node: HamtNode K V) -> bool {
+  node.nodemap == 0_u32 && node.keys.len() == 1
+}
+
+## The node without `key`; sets `status.removed` when it was present.
+## Returns `node` itself when the key is absent. Copies or edits like
+## `hamt_insert`.
+fn hamt_remove<K, V>(node: HamtNode K V, hash: u64, key: K, shift: i32, edit: HamtEdit, status: HamtStatus) -> HamtNode K V where K: Eq {
+  if shift > hamt_last_shift() {
+    count := node.keys.len()
+    i := 0
+    while i < count {
+      if node.keys.read_slot(i) == key {
+        status.removed = true
+        target := hamt_editable(node, edit)
+        hamt_remove_in_place(target.keys, i)
+        hamt_remove_in_place(target.values, i)
+        target.size = target.size - 1
+        return target
+      }
+      i = i + 1
+    }
+    return node
+  }
+  bit := hamt_bit(hash, shift)
+  if (node.datamap .& bit) != 0_u32 {
+    index := hamt_index(node.datamap, bit)
+    if !(node.keys.read_slot(index) == key) { return node }
+    status.removed = true
+    if edit.live {
+      target := hamt_editable(node, edit)
+      hamt_remove_in_place(target.keys, index)
+      hamt_remove_in_place(target.values, index)
+      target.datamap = target.datamap .^ bit
+      target.size = target.size - 1
+      return target
+    }
+    return HamtNode {
+      datamap: node.datamap .^ bit, nodemap: node.nodemap,
+      keys: hamt_removed(node.keys, index), values: hamt_removed(node.values, index),
+      nodes: node.nodes, size: node.size - 1, owner: edit
+    }
+  }
+  if (node.nodemap .& bit) == 0_u32 { return node }
+  slot := hamt_index(node.nodemap, bit)
+  child := node.nodes.read_slot(slot)
+  updated := hamt_remove(child, hash, key, shift + 5, edit, status)
+  if !status.removed { return node }
+  if hamt_is_single(updated) {
+    ## Pull the lone entry up into this node.
+    index := hamt_index(node.datamap, bit)
+    moved_key := updated.keys.read_slot(0)
+    moved_value := updated.values.read_slot(0)
+    if edit.live {
+      target := hamt_editable(node, edit)
+      hamt_remove_in_place(target.nodes, slot)
+      hamt_insert_in_place(target.keys, index, moved_key)
+      hamt_insert_in_place(target.values, index, moved_value)
+      target.datamap = target.datamap .| bit
+      target.nodemap = target.nodemap .^ bit
+      target.size = target.size - 1
+      return target
+    }
+    return HamtNode {
+      datamap: node.datamap .| bit, nodemap: node.nodemap .^ bit,
+      keys: hamt_inserted(node.keys, index, moved_key), values: hamt_inserted(node.values, index, moved_value),
+      nodes: hamt_removed(node.nodes, slot), size: node.size - 1, owner: edit
+    }
+  }
+  if edit.live {
+    target := hamt_editable(node, edit)
+    target.nodes.write_slot(slot, updated)
+    target.size = target.size - 1
+    return target
+  }
+  nodes := node.nodes.clone_shallow()
+  nodes.write_slot(slot, updated)
+  HamtNode { datamap: node.datamap, nodemap: node.nodemap, keys: node.keys, values: node.values, nodes: nodes, size: node.size - 1, owner: edit }
+}
+
+## Visits every entry: a node's own entries, then its children. O(n).
+fn hamt_each_pair<K, V>(node: HamtNode K V, visit: (K, V) -> void) -> void {
+  count := node.keys.len()
+  i := 0
+  while i < count {
+    visit(node.keys.read_slot(i), node.values.read_slot(i))
+    i = i + 1
+  }
+  children := node.nodes.len()
+  i = 0
+  while i < children {
+    hamt_each_pair(node.nodes.read_slot(i), visit)
+    i = i + 1
+  }
+}
+
+fn hamt_each_key<K, V>(node: HamtNode K V, visit: K -> void) -> void {
+  count := node.keys.len()
+  i := 0
+  while i < count {
+    visit(node.keys.read_slot(i))
+    i = i + 1
+  }
+  children := node.nodes.len()
+  i = 0
+  while i < children {
+    hamt_each_key(node.nodes.read_slot(i), visit)
+    i = i + 1
+  }
+}
+
+fn hamt_each_value<K, V>(node: HamtNode K V, visit: V -> void) -> void {
+  count := node.values.len()
+  i := 0
+  while i < count {
+    visit(node.values.read_slot(i))
+    i = i + 1
+  }
+  children := node.nodes.len()
+  i = 0
+  while i < children {
+    hamt_each_value(node.nodes.read_slot(i), visit)
+    i = i + 1
+  }
+}
+
+## Some key of the trie, or nil when it is empty. O(log32 n).
+fn hamt_any_key<K, V>(root: HamtNode K V) -> ?K {
+  node := root
+  loop {
+    if node.keys.len() > 0 { return node.keys.read_slot(0) }
+    if node.nodes.len() == 0 { return nil }
+    node = node.nodes.read_slot(0)
+  }
+}
+
+## A walk over a trie in the order of `hamt_each_pair`, holding the nodes on
+## the path: O(1) amortized per step, no per-step allocation.
+struct HamtCursor K V {
+  path: Array (HamtNode K V),
+  slots: Array i32,
+  node: HamtNode K V,
+  index: i32
+}
+
+fn hamt_cursor<K, V>(root: HamtNode K V) -> HamtCursor K V {
+  path: Array (HamtNode K V) := Array.with_capacity(8)
+  slots: Array i32 := Array.with_capacity(8)
+  path.push(root)
+  slots.push(0)
+  HamtCursor { path: path, slots: slots, node: root, index: 0 }
+}
+
+methods HamtCursor K V {
+  ## True when the cursor is at an entry (`node.keys[index]`).
+  fn ready(self: Self) -> bool {
+    loop {
+      if self.index < self.node.keys.len() { return true }
+      depth := self.path.len()
+      if depth == 0 { return false }
+      top := self.path.read_slot(depth - 1)
+      slot := self.slots.read_slot(depth - 1)
+      if slot < top.nodes.len() {
+        self.slots.write_slot(depth - 1, slot + 1)
+        child := top.nodes.read_slot(slot)
+        self.path.push(child)
+        self.slots.push(0)
+        self.node = child
+        self.index = 0
+      } else {
+        self.path.pop()
+        self.slots.pop()
+      }
+    }
+  }
+}
+
+## The entries of a trie, from a cursor.
+struct HamtEntries K V { cursor: HamtCursor K V }
+
+## The keys of a trie, from a cursor.
+struct HamtKeys K V { cursor: HamtCursor K V }
+
+## The values of a trie, from a cursor.
+struct HamtValues K V { cursor: HamtCursor K V }
+
+impl Iterator (MapEntry K V) for HamtEntries K V {
+  fn next(self: Self) -> MapEntry K V | IteratorEnd {
+    cursor := self.cursor
+    if !cursor.ready() { return IteratorEnd {} }
+    entry := MapEntry { key: cursor.node.keys.read_slot(cursor.index), value: cursor.node.values.read_slot(cursor.index) }
+    cursor.index = cursor.index + 1
+    entry
+  }
+}
+
+impl Iterator K for HamtKeys K V {
+  fn next(self: Self) -> K | IteratorEnd {
+    cursor := self.cursor
+    if !cursor.ready() { return IteratorEnd {} }
+    key := cursor.node.keys.read_slot(cursor.index)
+    cursor.index = cursor.index + 1
+    key
+  }
+}
+
+impl Iterator V for HamtValues K V {
+  fn next(self: Self) -> V | IteratorEnd {
+    cursor := self.cursor
+    if !cursor.ready() { return IteratorEnd {} }
+    value := cursor.node.values.read_slot(cursor.index)
+    cursor.index = cursor.index + 1
+    value
+  }
+}
+
+## True when both tries hold the same keys with equal values. Skips shared
+## subtrees; otherwise O(n), comparing the canonical shapes node by node.
+fn hamt_equal<K, V>(left: HamtNode K V, right: HamtNode K V, shift: i32) -> bool where K: Eq, V: PartialEq V {
+  if same(left, right) { return true }
+  if left.size != right.size || left.datamap != right.datamap || left.nodemap != right.nodemap { return false }
+  if shift > hamt_last_shift() { return hamt_bucket_equal(left, right) }
+  count := left.keys.len()
+  i := 0
+  while i < count {
+    if !(left.keys.read_slot(i) == right.keys.read_slot(i)) { return false }
+    if left.values.read_slot(i) != right.values.read_slot(i) { return false }
+    i = i + 1
+  }
+  children := left.nodes.len()
+  i = 0
+  while i < children {
+    if !hamt_equal(left.nodes.read_slot(i), right.nodes.read_slot(i), shift + 5) { return false }
+    i = i + 1
+  }
+  true
+}
+
+fn hamt_bucket_equal<K, V>(left: HamtNode K V, right: HamtNode K V) -> bool where K: Eq, V: PartialEq V {
+  count := left.keys.len()
+  i := 0
+  while i < count {
+    key := left.keys.read_slot(i)
+    found := false
+    j := 0
+    while j < count {
+      if right.keys.read_slot(j) == key {
+        if left.values.read_slot(i) != right.values.read_slot(j) { return false }
+        found = true
+        break
+      }
+      j = j + 1
+    }
+    if !found { return false }
+    i = i + 1
+  }
+  true
+}
+
+## The node with `f` applied to every value, in the same shape. O(n), no
+## hashing.
+fn hamt_map_values<K, V, B>(node: HamtNode K V, f: V -> B) -> HamtNode K B {
+  count := node.values.len()
+  values: Array B := Array.with_capacity(count)
+  i := 0
+  while i < count {
+    values.write_slot(i, f(node.values.read_slot(i)))
+    i = i + 1
+  }
+  children := node.nodes.len()
+  nodes: Array (HamtNode K B) := Array.with_capacity(children)
+  i = 0
+  while i < children {
+    nodes.write_slot(i, hamt_map_values(node.nodes.read_slot(i), f))
+    i = i + 1
+  }
+  HamtNode { datamap: node.datamap, nodemap: node.nodemap, keys: node.keys, values: values, nodes: nodes, size: node.size, owner: HAMT_FROZEN }
+}

@@ -1,0 +1,271 @@
+package persistent_map_ops_specs
+
+import able.spec.*
+import able.kernel.{Array}
+import able.collections.array
+import able.collections.map.{MapEntry}
+import able.collections.persistent_map.{PersistentMap, PersistentMapBuilder, PersistentSet}
+import able.collections.hash_map.{HashMap}
+import able.collections.hash_set.{HashSet}
+import able.core.interfaces.{Hash, Hasher, Eq}
+
+## A key whose hash keeps only `bucket`, so many keys share whole hash
+## prefixes or the full 64-bit hash.
+struct Clash {
+  bucket: i32,
+  id: i32
+}
+
+impl Eq for Clash {
+  fn eq(self: Self, other: Clash) -> bool { self.bucket == other.bucket && self.id == other.id }
+}
+
+impl Hash for Clash {
+  fn hash(self: Self, hasher: Hasher) -> void { hasher.write_i32(self.bucket) }
+}
+
+## i32 keys scattered by a linear congruential step.
+fn scattered(count: i32) -> Array i32 {
+  keys: Array i32 := Array.with_capacity(count)
+  state: i64 := 12345_i64
+  i := 0
+  while i < count {
+    state = (state * 1103515245_i64 + 12345_i64) % 2147483648_i64
+    keys.push(state as i32)
+    i = i + 1
+  }
+  keys
+}
+
+fn map_of_range(start: i32, stop: i32) -> PersistentMap i32 i32 {
+  builder: PersistentMapBuilder i32 i32 := PersistentMapBuilder.new()
+  i := start
+  while i < stop {
+    builder.set(i, i * 10)
+    i = i + 1
+  }
+  builder.finish()
+}
+
+fn sum_values(map: PersistentMap i32 i32) -> i64 {
+  total: i64 := 0_i64
+  for entry in map { total = total + (entry.value as i64) }
+  total
+}
+
+describe("PersistentMap operations") { suite =>
+  suite.it("agrees with HashMap through many sets and removes, keeping old versions") { _ctx =>
+    keys := scattered(3000)
+    map: PersistentMap i32 i32 := PersistentMap.new()
+    reference: HashMap i32 i32 := HashMap.new()
+    for key in keys {
+      map = map.set(key, key % 1000)
+      reference.set(key, key % 1000)
+    }
+    snapshot := map
+    expect(map.len()).to(eq(reference.len()))
+    i := 0
+    while i < keys.len() {
+      if i % 3 == 0 {
+        map = map.remove(keys.read_slot(i))
+        reference.remove(keys.read_slot(i))
+      }
+      i = i + 1
+    }
+    expect(map.len()).to(eq(reference.len()))
+    ok := true
+    for key in keys {
+      if map.get(key) != reference.get(key) { ok = false }
+      if snapshot.get(key) != key % 1000 { ok = false }
+    }
+    expect(ok).to(be_truthy())
+    counted := 0
+    for _entry in map { counted = counted + 1 }
+    expect(counted).to(eq(map.len()))
+    ## Removing everything leaves an empty map equal to a new one.
+    for key in keys { map = map.remove(key) }
+    expect(map.len()).to(eq(0))
+    expect(map == PersistentMap.new()).to(be_truthy())
+  }
+
+  suite.it("keeps keys whose hashes share prefixes or collide fully") { _ctx =>
+    map: PersistentMap Clash i32 := PersistentMap.new()
+    i := 0
+    while i < 40 {
+      map = map.set(Clash { bucket: i % 4, id: i }, i)
+      i = i + 1
+    }
+    expect(map.len()).to(eq(40))
+    expect(map.get(Clash { bucket: 3, id: 39 })).to(eq(39))
+    expect(map.get(Clash { bucket: 2, id: 39 })).to(eq(nil))
+    trimmed := map
+    i = 0
+    while i < 40 {
+      if i != 7 { trimmed = trimmed.remove(Clash { bucket: i % 4, id: i }) }
+      i = i + 1
+    }
+    expect(trimmed.len()).to(eq(1))
+    expect(trimmed.get(Clash { bucket: 3, id: 7 })).to(eq(7))
+    expect(map.get(Clash { bucket: 3, id: 7 })).to(eq(7))
+    expect(trimmed == PersistentMap.new().set(Clash { bucket: 3, id: 7 }, 7)).to(be_truthy())
+    entries := map.lazy().to_array()
+    entries.reverse()
+    rebuilt := PersistentMap.from(entries)
+    expect(rebuilt == map).to(be_truthy())
+  }
+
+  suite.it("builds from entries in place without touching earlier maps") { _ctx =>
+    base := map_of_range(0, 500)
+    builder := base.builder()
+    builder.set(1, -1)
+    builder.remove(2)
+    builder.set(1000, 1)
+    changed := builder.finish()
+    expect(base.get(1)).to(eq(10))
+    expect(base.get(2)).to(eq(20))
+    expect(base.len()).to(eq(500))
+    expect(changed.get(1)).to(eq(-1))
+    expect(changed.get(2)).to(eq(nil))
+    expect(changed.len()).to(eq(500))
+    ## The builder keeps working after finish without changing `changed`.
+    builder.set(3, -3)
+    expect(changed.get(3)).to(eq(30))
+    expect(builder.finish().get(3)).to(eq(-3))
+    from_entries := PersistentMap.from([MapEntry { key: "a", value: 1 }, MapEntry { key: "a", value: 2 }])
+    expect(from_entries.len()).to(eq(1))
+    expect(from_entries.get("a")).to(eq(2))
+  }
+
+  suite.it("updates, reads with fallbacks and maps values") { _ctx =>
+    map: PersistentMap String i32 := PersistentMap.new()
+    map = map.update("x") { n => (n or { 0 }) + 1 }
+    map = map.update("x") { n => (n or { 0 }) + 1 }
+    expect(map.get("x")).to(eq(2))
+    expect(map.get_or("y", 7)).to(eq(7))
+    texts := map.map_values { n => `${n}!` }
+    expect(texts.get("x")).to(eq("2!"))
+    big := map_of_range(0, 2000).map_values { n => n + 1 }
+    expect(big.get(1999)).to(eq(19991))
+    expect(big.len()).to(eq(2000))
+  }
+
+  suite.it("filters, sharing what it keeps") { _ctx =>
+    map := map_of_range(0, 1000)
+    evens := map.filter { entry => entry.key % 2 == 0 }
+    expect(evens.len()).to(eq(500))
+    expect(evens.get(4)).to(eq(40))
+    expect(evens.get(5)).to(eq(nil))
+    expect(evens == map_of_range(0, 1000).filter { entry => entry.key % 2 == 0 }).to(be_truthy())
+    all := map.filter { _entry => true }
+    expect(same(all.root, map.root)).to(be_truthy())
+    expect(map.filter { _entry => false }.len()).to(eq(0))
+  }
+
+  suite.it("iterates keys, values and entries lazily") { _ctx =>
+    map := map_of_range(0, 300)
+    key_total := 0
+    for key in map.keys() { key_total = key_total + key }
+    value_total := 0
+    for value in map.values() { value_total = value_total + value }
+    expect(key_total).to(eq(44850))
+    expect(value_total).to(eq(448500))
+    expect(map.iterator().take(5).to_array().len()).to(eq(5))
+    expect(sum_values(map)).to(eq(448500_i64))
+    expect(PersistentMap.new<i32, i32>().keys().to_array().len()).to(eq(0))
+  }
+
+  suite.it("merges and concatenates, sharing unchanged subtrees") { _ctx =>
+    base := map_of_range(0, 1000)
+    other := base.set(5, -5).set(2000, 1).remove(7)
+    merged := base.merge_with(other) { mine, theirs => mine + theirs }
+    expect(merged.len()).to(eq(1001))
+    expect(merged.get(5)).to(eq(45))
+    expect(merged.get(7)).to(eq(70))
+    expect(merged.get(8)).to(eq(160))
+    expect(merged.get(2000)).to(eq(1))
+    joined := base.concat(other)
+    expect(joined.len()).to(eq(1001))
+    expect(joined.get(5)).to(eq(-5))
+    expect(joined.get(7)).to(eq(70))
+    expect(same(base.concat(base).root, base.root)).to(be_truthy())
+    expect(base.concat(PersistentMap.new()) == base).to(be_truthy())
+    expect(PersistentMap.new().concat(base) == base).to(be_truthy())
+    listed := base.merge([MapEntry { key: 1, value: 1 }, MapEntry { key: -1, value: 1 }]) { x, y => x * y }
+    expect(listed.get(1)).to(eq(10))
+    expect(listed.get(-1)).to(eq(1))
+  }
+
+  suite.it("intersects and subtracts maps by key") { _ctx =>
+    left := map_of_range(0, 1000)
+    right := map_of_range(500, 1500)
+    both := left.intersection(right)
+    expect(both.len()).to(eq(500))
+    expect(both.get(500)).to(eq(5000))
+    expect(both.get(499)).to(eq(nil))
+    only := left.difference(right)
+    expect(only.len()).to(eq(500))
+    expect(only.get(499)).to(eq(4990))
+    expect(only.get(500)).to(eq(nil))
+    expect(left.difference(left).len()).to(eq(0))
+    expect(same(left.intersection(left).root, left.root)).to(be_truthy())
+    expect(both.concat(only) == left).to(be_truthy())
+  }
+
+  suite.it("compares by entries in any build order and shows them") { _ctx =>
+    keys := scattered(800)
+    forward: PersistentMap i32 i32 := PersistentMap.new()
+    for key in keys { forward = forward.set(key, 1) }
+    backward: PersistentMap i32 i32 := PersistentMap.new()
+    i := keys.len() - 1
+    while i >= 0 {
+      backward = backward.set(keys.read_slot(i), 1)
+      i = i - 1
+    }
+    expect(forward == backward).to(be_truthy())
+    expect(forward == backward.set(keys.read_slot(3), 2)).to(be_false())
+    one: PersistentMap String i32 := PersistentMap.new().set("k", 1)
+    expect(one.to_string()).to(eq("{k: 1}"))
+    expect(PersistentMap.new<String, i32>().to_string()).to(eq("{}"))
+    copy := HashMap.from(forward)
+    expect(copy.len()).to(eq(forward.len()))
+    expect(PersistentMap.from(copy) == forward).to(be_truthy())
+  }
+}
+
+describe("PersistentSet operations") { suite =>
+  suite.it("combines sets structurally and agrees with HashSet") { _ctx =>
+    left := PersistentSet.from(0..999)
+    right := PersistentSet.from(500..1499)
+    expect(left.union(right).len()).to(eq(1500))
+    expect(left.intersection(right).len()).to(eq(500))
+    expect(left.difference(right).len()).to(eq(500))
+    expect(left.symmetric_difference(right).len()).to(eq(1000))
+    expect(left.union(right) == PersistentSet.from(0..1499)).to(be_truthy())
+    expect(left.symmetric_difference(right).contains(250)).to(be_truthy())
+    expect(left.symmetric_difference(right).contains(750)).to(be_false())
+    expect(PersistentSet.from(0..9).is_subset(left)).to(be_truthy())
+    expect(left.is_superset(PersistentSet.from(0..9))).to(be_truthy())
+    expect(left.is_subset(right)).to(be_false())
+    expect(PersistentSet.from(2000..2010).is_disjoint(left)).to(be_truthy())
+    grown := left.add(5000)
+    expect(same(left.union(left).map.root, left.map.root)).to(be_truthy())
+    expect(grown.difference(left) == PersistentSet.new().add(5000)).to(be_truthy())
+    expect(HashSet.from(left.union(right)).len()).to(eq(1500))
+    expect(PersistentSet.new().add(3).to_string()).to(eq("{3}"))
+  }
+
+  suite.it("keeps colliding values through set operations") { _ctx =>
+    left: PersistentSet Clash := PersistentSet.new()
+    right: PersistentSet Clash := PersistentSet.new()
+    i := 0
+    while i < 30 {
+      left = left.add(Clash { bucket: i % 3, id: i })
+      if i % 2 == 0 { right = right.add(Clash { bucket: i % 3, id: i }) }
+      i = i + 1
+    }
+    expect(left.intersection(right).len()).to(eq(15))
+    expect(left.difference(right).len()).to(eq(15))
+    expect(right.union(left) == left).to(be_truthy())
+    expect(left.difference(right).union(right) == left).to(be_truthy())
+  }
+}
