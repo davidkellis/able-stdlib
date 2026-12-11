@@ -6,6 +6,17 @@ import able.collections.array
 import able.collections.vector.{Vector, VectorBuilder}
 import able.core.errors.{IndexError}
 
+## start, start + 1, ..., stop (inclusive), as an Array.
+fn ints(start: i32, stop: i32) -> Array i32 {
+  result: Array i32 := Array.new()
+  i := start
+  while i <= stop {
+    result.push(i)
+    i = i + 1
+  }
+  result
+}
+
 fn pushed(count: i32) -> Vector i32 {
   vec: Vector i32 := Vector.new()
   i := 0
@@ -84,7 +95,7 @@ describe("Vector operations") { suite =>
   }
 
   suite.it("builds in place, from iterables and from a vector") { _ctx =>
-    built := Vector.from(0..2999)
+    built := Vector.from(ints(0, 2999))
     expect(holds_run(built, 0, 3000)).to(be_truthy())
     expect(built == pushed(3000)).to(be_truthy())
     builder := built.builder()
@@ -163,7 +174,7 @@ describe("Vector operations") { suite =>
     b := a.set(1000, 1000)
     expect(a == b).to(be_truthy())
     expect(a == b.set(1999, 0)).to(be_false())
-    expect(a == Vector.from(0..1999)).to(be_truthy())
+    expect(a == Vector.from(ints(0, 1999))).to(be_truthy())
     expect(a == a.without_last()).to(be_false())
   }
 }

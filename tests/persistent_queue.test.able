@@ -6,6 +6,17 @@ import able.collections.array
 import able.collections.persistent_queue.{PersistentQueue}
 import able.collections.hash_map.{HashMap}
 
+## start, start + 1, ..., stop (inclusive), as an Array.
+fn ints(start: i32, stop: i32) -> Array i32 {
+  result: Array i32 := Array.new()
+  i := start
+  while i <= stop {
+    result.push(i)
+    i = i + 1
+  }
+  result
+}
+
 describe("PersistentQueue") { suite =>
   suite.it("enqueues and peeks") { _ctx =>
     queue: PersistentQueue i32 := PersistentQueue.new()
@@ -94,7 +105,7 @@ describe("PersistentQueue") { suite =>
   }
 
   suite.it("iterates, converts and shows front to back") { _ctx =>
-    queue := (PersistentQueue.from(1..40).dequeue() or { raise "empty" }).rest.enqueue(41).enqueue(42)
+    queue := (PersistentQueue.from(ints(1, 40)).dequeue() or { raise "empty" }).rest.enqueue(41).enqueue(42)
     values := queue.lazy().to_array()
     expect(values.len()).to(eq(41))
     expect(values.read_slot(0)).to(eq(2))

@@ -37,6 +37,17 @@ fn scattered(count: i32) -> Array i32 {
   keys
 }
 
+## start, start + 1, ..., stop (inclusive), as an Array.
+fn ints(start: i32, stop: i32) -> Array i32 {
+  result: Array i32 := Array.new()
+  i := start
+  while i <= stop {
+    result.push(i)
+    i = i + 1
+  }
+  result
+}
+
 fn map_of_range(start: i32, stop: i32) -> PersistentMap i32 i32 {
   builder: PersistentMapBuilder i32 i32 := PersistentMapBuilder.new()
   i := start
@@ -234,24 +245,37 @@ describe("PersistentMap operations") { suite =>
 
 describe("PersistentSet operations") { suite =>
   suite.it("combines sets structurally and agrees with HashSet") { _ctx =>
-    left := PersistentSet.from(0..999)
-    right := PersistentSet.from(500..1499)
+    left := PersistentSet.from(ints(0, 999))
+    right := PersistentSet.from(ints(500, 1499))
     expect(left.union(right).len()).to(eq(1500))
     expect(left.intersection(right).len()).to(eq(500))
     expect(left.difference(right).len()).to(eq(500))
     expect(left.symmetric_difference(right).len()).to(eq(1000))
-    expect(left.union(right) == PersistentSet.from(0..1499)).to(be_truthy())
+    expect(left.union(right) == PersistentSet.from(ints(0, 1499))).to(be_truthy())
     expect(left.symmetric_difference(right).contains(250)).to(be_truthy())
     expect(left.symmetric_difference(right).contains(750)).to(be_false())
-    expect(PersistentSet.from(0..9).is_subset(left)).to(be_truthy())
-    expect(left.is_superset(PersistentSet.from(0..9))).to(be_truthy())
+    expect(PersistentSet.from(ints(0, 9)).is_subset(left)).to(be_truthy())
+    expect(left.is_superset(PersistentSet.from(ints(0, 9)))).to(be_truthy())
     expect(left.is_subset(right)).to(be_false())
-    expect(PersistentSet.from(2000..2010).is_disjoint(left)).to(be_truthy())
+    expect(PersistentSet.from(ints(2000, 2010)).is_disjoint(left)).to(be_truthy())
     grown := left.add(5000)
     expect(same(left.union(left).map.root, left.map.root)).to(be_truthy())
     expect(grown.difference(left) == PersistentSet.new().add(5000)).to(be_truthy())
     expect(HashSet.from(left.union(right)).len()).to(eq(1500))
     expect(PersistentSet.new().add(3).to_string()).to(eq("{3}"))
+  }
+
+  suite.it("filters and maps in place") { _ctx =>
+    values := PersistentSet.from(ints(0, 999))
+    odd := values.filter { n => n % 2 == 1 }
+    expect(odd.len()).to(eq(500))
+    expect(odd.contains(999)).to(be_truthy())
+    expect(same(values.filter { _n => true }.map.root, values.map.root)).to(be_truthy())
+    halves := values.map { n => n // 2 }
+    expect(halves.len()).to(eq(500))
+    expect(halves.contains(499)).to(be_truthy())
+    labels := PersistentSet.from([1, 2]).map { n => `#${n}` }
+    expect(labels.contains("#2")).to(be_truthy())
   }
 
   suite.it("keeps colliding values through set operations") { _ctx =>

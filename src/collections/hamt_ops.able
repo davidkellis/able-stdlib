@@ -243,7 +243,8 @@ fn hamt_difference<K, V>(left: HamtNode K V, right: HamtNode K V, shift: i32) ->
         hamt_remove(child, hamt_hash(other_key), other_key, shift + 5, hamt_frozen(), hamt_status())
       } elsif (right.nodemap .& bit) != 0_u32 {
         other := right.nodes.read_slot(hamt_index(right.nodemap, bit))
-        if same(child, other) { hamt_empty() } else { hamt_difference(child, other, shift + 5) }
+        empty: HamtNode K V := hamt_empty()
+        if same(child, other) { empty } else { hamt_difference(child, other, shift + 5) }
       } else {
         child
       }

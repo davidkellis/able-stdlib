@@ -24,11 +24,11 @@ with the old one, which stays valid.
 | `HashSet T` | mutable | unspecified | `T: Hash + Eq` | membership, de-duplication |
 | `BitSet` | mutable | ascending | small non-negative `i32` | dense integer sets |
 | `LazySeq T` | mutable cache | source order | - | memoizing an expensive or endless iterator |
-| `Vector T` | persistent | insertion (indexed) | - | an immutable Array |
+| `Vector T` | persistent | insertion (indexed) | - | an immutable Array; build with `VectorBuilder` |
 | `List T` | persistent | insertion | - | stacks; recursive head/tail processing |
-| `PersistentQueue T` | persistent | FIFO | - | an immutable queue |
-| `PersistentMap K V` | persistent | unspecified | `K: Hash + Eq + Clone`, `V: Clone` | an immutable HashMap |
-| `PersistentSet T` | persistent | unspecified | `T: Hash + Eq + Clone` | an immutable HashSet |
+| `PersistentQueue T` | persistent | FIFO | - | an immutable queue (worst-case bounds) |
+| `PersistentMap K V` | persistent | unspecified | `K: Hash + Eq` | an immutable HashMap; build with `PersistentMapBuilder` |
+| `PersistentSet T` | persistent | unspecified | `T: Hash + Eq` | an immutable HashSet |
 
 `TreeMap`, `TreeSet` and `PersistentSortedSet` (ordered by key) are covered
 in the *Sorted collections* section.
@@ -64,8 +64,9 @@ operations take a comparator returning `Ordering`
 (`min_with { a, b => a.age.cmp(b.age) }`).
 
 Cost of one `extend` (what an eager transform pays per element): Array,
-Deque, Queue O(1) amortized; Vector O(log32 n); HashSet O(1) expected;
-PersistentSet and PersistentMap O(log32 n); `List` **O(n)**, because it
+Deque, Queue O(1) amortized; Vector O(log32 n) (but Vector's own `map` and
+`filter` build in place, O(1) amortized per element); HashSet O(1) expected;
+PersistentSet, PersistentMap and PersistentQueue O(log32 n); `List` **O(n)**, because it
 appends to a singly linked list, so eager transforms on a List are O(n^2)
 (build with `List.from(xs.lazy()...)` instead, which is O(n)).
 
@@ -76,14 +77,33 @@ appends to a singly linked list, so eager transforms on a List are O(n^2)
 | `len`, `is_empty` | O(1) | O(1) | O(1) | O(1) | O(1) |
 | index `get(i)` / `xs[i]` | O(1) | O(log32 n) | O(i) | - | - |
 | `set(i, v)` | O(1) | O(log32 n), new vector | - | - | - |
+| `update(i, f)` | - | O(log32 n), new vector | - | - | - |
 | `first` | O(1) | O(log32 n) | O(1) | O(1) | O(1) |
 | `last` | O(1) | O(1) | O(n) | O(1) | O(1) |
 | append | `push` O(1) amortized | `push` O(log32 n) | `push` O(n) | `push_back` O(1) amortized | `push_back` O(1) |
-| prepend | `insert(0, v)` O(n) | - | `prepend` O(1) | `push_front` O(1) amortized | `push_front` O(1) |
+| prepend | `insert(0, v)` O(n) | `insert(0, v)` O(n) | `prepend` O(1) | `push_front` O(1) amortized | `push_front` O(1) |
 | remove last | `pop` O(1) | `pop` O(log32 n) | - | `pop_back` O(1) | `pop_back` O(1) |
-| remove first | `remove_at(0)` O(n) | - | `tail` O(1) | `pop_front` O(1) | `pop_front` O(1) |
-| insert / remove at i | `insert`, `remove_at` O(n - i) | - | - | - | next to a node O(1) |
-| `from(items)` | O(n) | O(n log32 n) | O(n) | O(n) | O(n) |
+| remove first | `remove_at(0)` O(n) | `remove_at(0)` O(n) | `tail` O(1) | `pop_front` O(1) | `pop_front` O(1) |
+| insert / remove at i | `insert`, `remove_at` O(n - i) | `insert`, `remove_at` O(n) | - | - | next to a node O(1) |
+| `slice(start, end)`, `take(k)`, `drop(k)` | O(k) copy | O(k) (`take`/`slice` of everything: O(1)) | - | - | - |
+| `concat(other)` | `push_all` O(m) amortized | O(m): pushes `other` in place | O(n) | - | - |
+| `map`, `filter` | O(n) | O(n), built in place | O(n) (`List.from(xs.lazy()...)`) | O(n) | - |
+| iteration | O(1) per element | O(1) per element (a leaf at a time) | O(1) per element | O(1) per element | O(1) per element |
+| `from(items)` | O(n) | O(n) (VectorBuilder) | O(n) | O(n) | O(n) |
+| `==`, `hash`, `to_string` | O(n) | O(n) (shared leaves skipped by `==`) | O(n) | O(n) | O(n) |
+
+Vector is a 32-way trie of full 32-element leaves plus a tail of up to 32
+elements (Clojure's and Scala's design): `push` copies the tail, and every
+32nd push copies one root-to-leaf path; `set` copies one path (about
+`log32 n` nodes of up to 32 slots, plus the leaf). Its `insert`,
+`remove_at`, `concat` and `slice` copy elements rather than share them; a
+relaxed radix balanced (RRB) trie would make them O(log n) and is not
+implemented. `VectorBuilder` (`VectorBuilder.new()`, or `v.builder()` to
+start from a vector) changes nodes it owns in place: `push` is O(1)
+amortized and `set` O(log32 n), and `finish()` returns the vector in O(1)
+(plus a copy of the tail); the builder may continue afterwards without
+changing the vectors it returned. Vector also implements `Index`
+(`v[i]` returns `!T`), `Clone` (itself, O(1)) and `Display` (`[a, b]`).
 
 Array also has, all in place unless noted:
 
@@ -112,16 +132,20 @@ once element `i` has been pulled; `len` and `to_array` pull everything;
 
 | Operation | Queue | PersistentQueue | Heap |
 |---|---|---|---|
-| add | `enqueue` O(1) amortized | `enqueue` O(1) | `push` O(log n) amortized |
-| remove | `dequeue` O(1) | `dequeue` O(1) amortized* | `pop` (smallest) O(log n) |
-| `peek` | O(1) | O(1) | O(1) |
+| add | `enqueue` O(1) amortized | `enqueue` O(log32 n) worst case | `push` O(log n) amortized |
+| remove | `dequeue` O(1) | `dequeue` O(log32 n) worst case | `pop` (smallest) O(log n) |
+| `peek` | O(1) | O(log32 n) | O(1) |
 | `len` | O(1) | O(1) | O(1) |
 | `from(items)` | O(n) | O(n) | O(n) (bottom-up heapify) |
 
-\* PersistentQueue keeps a front list and a reversed back list; `dequeue`
-reverses the back list when the front runs out. That is amortized O(1)
-when each version is dequeued once, but dequeuing the same old version
-again repeats the O(n) reversal.
+PersistentQueue (Clojure's design) reads a front Vector from an index and
+pushes onto a rear Vector; when the front runs out the rear becomes the
+front in O(1). No operation is amortized, so the bounds hold however often
+an old version is dequeued again. Dequeued elements stay reachable until
+the front Vector runs out, so a queue holds at most about twice its peak
+size. There is no persistent deque yet: a two-ended version of this
+design would need an O(n) rebalancing step whose amortized bound does not
+survive reuse of old versions.
 
 ## Maps
 
@@ -133,10 +157,14 @@ again repeats the O(n) reversal.
 | `remove` | O(1) expected | O(log32 n), new map |
 | `update(k, f: ?V -> V)` | O(1) expected | O(log32 n), new map |
 | `get_or_insert_with(k, make)` | O(1) expected | - |
-| `merge(other, combine)` | O(m) expected | O(m log32 n), new map |
-| `retain(pred)` (in place) / `filter(pred)` (new map) | O(n) expected / O(n) expected | - / O(n log32 n) |
-| `map_values(f)` | O(n) expected | O(n log32 n) |
-| `keys()`, `values()` (lazy), iteration | O(n) | O(n) |
+| `merge(other: Iterable, combine)` | O(m) expected | O(m log32 n), built in place |
+| `merge_with(other, combine)`, `concat(other)` | - | O(n + m) worst case, shared subtrees O(1) |
+| `intersection(other)`, `difference(other)` (by key) | - | O(n + m) worst case, shared subtrees O(1) |
+| `retain(pred)` (in place) / `filter(pred)` (new map) | O(n) expected / O(n) expected | - / O(n), unchanged subtrees shared |
+| `map_values(f)` | O(n) expected | O(n), same shape, no hashing |
+| `keys()`, `values()` (lazy), iteration | O(n) | O(1) amortized per entry |
+| `from(entries)` | O(n) expected | O(n log32 n), built in place |
+| `==` | O(n) expected | O(n); O(1) per shared subtree |
 | `len`, `is_empty` | O(1) | O(1) |
 | `clear` | O(capacity) | - |
 
@@ -151,7 +179,32 @@ counting idiom:
 counts.update(word) { n => (n or { 0 }) + 1 }
 ```
 
-`PersistentMapBuilder` collects entries and builds a map in one pass.
+PersistentMap is a CHAMP hash trie (compressed hash array mapped prefix
+trie): each node holds its own entries and its child nodes in separate
+arrays chosen by two 32-bit bitmaps over five bits of the key's 64-bit
+hash, so a lookup is at most about seven array reads for 10^9 keys. An
+update copies the O(log32 n) nodes on its path and shares the rest; keys
+and values are shared, never cloned (`K` needs only `Hash + Eq`). Keys
+whose 64-bit hashes are equal share a collision bucket at the bottom.
+
+The trie's shape depends only on its keys, so two maps that are versions
+of each other share most nodes, and `==`, `merge_with`, `concat`,
+`intersection`, `difference` and PersistentSet's set operations walk the
+two tries together and reuse whole subtrees: combining a map with a
+slightly changed copy of itself costs about the size of the change. These
+whole-map operations assume both maps hash the same way; a map keeps the
+`Hash` it was built with, and when `other` was built with a different one
+(`using`), they fall back to one lookup or update per entry.
+
+`PersistentMapBuilder` (`PersistentMapBuilder.new()`, or `m.builder()` to
+start from a map) changes the nodes it owns in place, so building n
+entries costs O(n log32 n) time with about n/16 node allocations instead of
+one path copy per entry; `finish()` returns the map in O(1). `from`,
+`merge` and PersistentSet's `from` use it. Conversions: `HashMap.from(m)`
+and `PersistentMap.from(hash_map)` (both take any iterable of entries);
+`m.to_array()` and the other terminal operations come from `Iterable`.
+PersistentMap also implements `Clone` (itself, O(1)), `Default`, `Extend`
+(an entry), `PartialEq`/`Eq`, `Hash` and `Display` (`{k: v, ...}`).
 
 ## Sets
 
@@ -161,11 +214,13 @@ counts.update(word) { n => (n or { 0 }) + 1 }
 | `add` | O(1) expected, amortized; returns true if new | O(log32 n), new set | O(1) amortized (grows to the largest value) |
 | `remove` | O(1) expected | O(log32 n), new set | O(1) |
 | `len` | O(1) | O(1) | O(words + n) |
-| `union` | O(n + m) expected (copies the receiver) | O(m log32 (n + m)) (shares the receiver) | O(words) |
-| `intersection` | O(min(n, m)) expected | O(min(n, m) log32 max) | O(words) |
-| `difference` | O(n) expected | O(m log32 n) if m <= n, else O(n log32 m) | O(words) |
-| `symmetric_difference` | O(n + m) expected | O((n + m) log32 (n + m)) | O(words) |
-| `is_subset`, `is_superset` | O(n) / O(m) expected | O(n log32 m) / O(m log32 n) | O(words) |
+| `union` | O(n + m) expected (copies the receiver) | O(n + m) worst case; shared subtrees O(1) | O(words) |
+| `intersection` | O(min(n, m)) expected | O(n + m) worst case; shared subtrees O(1) | O(words) |
+| `difference` | O(n) expected | O(n + m) worst case; shared subtrees O(1) | O(words) |
+| `symmetric_difference` | O(n + m) expected | O(n + m) | O(words) |
+| `is_subset`, `is_superset` | O(n) / O(m) expected | O(n + m), O(1) for a set and itself | O(words) |
+| `from(items)` | O(n) expected | O(n log32 n), built in place | O(n + words) |
+| iteration, `==` | O(n) | O(1) amortized per value; `==` O(1) per shared subtree | O(words) |
 | `is_disjoint` | O(min(n, m)) expected | O(min(n, m) log32 max) | O(words) |
 
 `words` is `largest value / 64 + 1`. The set operations return new sets
@@ -174,7 +229,10 @@ and leave both operands unchanged. The `Set` interface
 `is_disjoint` for any set in terms of `contains`; the concrete sets above
 answer them faster.
 
-`PersistentSetBuilder` collects values and builds a set in one pass.
+`PersistentSetBuilder` (or `set.builder()`) adds values in place, like
+`PersistentMapBuilder`. PersistentSet's set operations share subtrees as
+described under Maps, and return the receiver itself when the result
+equals it (`a.union(b)` when `b` adds nothing).
 
 ## Sorted collections
 

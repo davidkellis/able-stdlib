@@ -632,6 +632,40 @@ fn hamt_bucket_equal<K, V>(left: HamtNode K V, right: HamtNode K V) -> bool wher
   true
 }
 
+## True when both tries hold the same keys, values ignored. Skips shared
+## subtrees; otherwise O(n).
+fn hamt_keys_equal<K, V>(left: HamtNode K V, right: HamtNode K V, shift: i32) -> bool where K: Eq {
+  if same(left, right) { return true }
+  if left.size != right.size || left.datamap != right.datamap || left.nodemap != right.nodemap { return false }
+  count := left.keys.len()
+  i := 0
+  if shift > hamt_last_shift() {
+    while i < count {
+      key := left.keys.read_slot(i)
+      found := false
+      j := 0
+      while j < count {
+        if right.keys.read_slot(j) == key { found = true }
+        j = j + 1
+      }
+      if !found { return false }
+      i = i + 1
+    }
+    return true
+  }
+  while i < count {
+    if !(left.keys.read_slot(i) == right.keys.read_slot(i)) { return false }
+    i = i + 1
+  }
+  children := left.nodes.len()
+  i = 0
+  while i < children {
+    if !hamt_keys_equal(left.nodes.read_slot(i), right.nodes.read_slot(i), shift + 5) { return false }
+    i = i + 1
+  }
+  true
+}
+
 ## The node with `f` applied to every value, in the same shape. O(n), no
 ## hashing.
 fn hamt_map_values<K, V, B>(node: HamtNode K V, f: V -> B) -> HamtNode K B {

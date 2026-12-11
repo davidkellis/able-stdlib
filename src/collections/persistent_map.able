@@ -9,7 +9,7 @@ import able.collections.hamt.{
   HamtNode, HamtEdit, HamtEntries, HamtKeys, HamtValues,
   hamt_empty, hamt_frozen, hamt_status, hamt_hash, hamt_get, hamt_contains, hamt_entry_at,
   hamt_insert, hamt_remove, hamt_each_pair, hamt_each_key, hamt_any_key,
-  hamt_cursor, hamt_equal, hamt_map_values
+  hamt_cursor, hamt_equal, hamt_keys_equal, hamt_map_values
 }
 import able.collections.hamt_ops.{hamt_union, hamt_intersection, hamt_difference, hamt_filter}
 
@@ -403,6 +403,23 @@ methods PersistentSet T where T: Hash + Eq {
     }
   }
 
+  ## A new set of the values for which `predicate` is true. O(n), no
+  ## hashing; unchanged subtrees are shared, and the set itself is returned
+  ## when nothing is dropped.
+  fn filter(self: Self, predicate: T -> bool) -> PersistentSet T {
+    root := hamt_filter(self.map.root, 0, fn(value: T, _unit: nil) -> bool { predicate(value) })
+    if same(root, self.map.root) { return self }
+    PersistentSet { map: persistent_map_of(root) }
+  }
+
+  ## A new set of `f` applied to each value; equal results merge. O(n
+  ## log32 n), built in place.
+  fn map<B>(self: Self, f: T -> B) -> PersistentSet B where B: Hash + Eq {
+    builder: PersistentSetBuilder B := PersistentSetBuilder.new()
+    hamt_each_key(self.map.root, fn(value: T) -> void { builder.add(f(value)) })
+    builder.finish()
+  }
+
   ## A builder that starts from this set. O(1).
   fn builder(self: Self) -> PersistentSetBuilder T {
     PersistentSetBuilder { builder: self.map.builder() }
@@ -436,7 +453,11 @@ impl Enumerable A for PersistentSet where A: Hash + Eq {}
 ## Sets are equal when they hold the same values, whatever their order.
 ## O(1) for a set and itself, O(n) at worst.
 impl Eq for PersistentSet T where T: Hash + Eq {
-  fn eq(self: Self, other: Self) -> bool { self.map == other.map }
+  fn eq(self: Self, other: Self) -> bool {
+    if self.len() != other.len() { return false }
+    if self.map.hashes_like(other.map) { return hamt_keys_equal(self.map.root, other.map.root, 0) }
+    self.all { value => other.contains(value) }
+  }
 }
 
 ## Value hashes are combined with XOR so the result does not depend on
