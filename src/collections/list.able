@@ -1,7 +1,7 @@
 package list
 import able.kernel.{Array}
 import able.collections.array
-import able.core.interfaces.{Default, Extend}
+import able.core.interfaces.{Default, Extend, Clone, Display}
 import able.kernel.{PartialEq, Eq, Hash, Hasher}
 import able.core.iteration.{Iterable, Iterator, IteratorEnd, Enumerable}
 
@@ -161,6 +161,25 @@ impl Default for List T {
 impl Extend T for List T {
   fn extend(self: Self, value: T) -> Self {
     self.push(value)
+  }
+}
+
+## The list itself: it never changes. O(1).
+impl Clone for List T {
+  fn clone(self: Self) -> List T { self }
+}
+
+## `[a, b, ...]`, head first. O(n).
+impl Display for List T where T: Display {
+  fn to_string(self: Self) -> String {
+    text := "["
+    first := true
+    self.each(fn(value: T) -> void {
+      if !first { text = text + ", " }
+      first = false
+      text = text + value.to_string()
+    })
+    text + "]"
   }
 }
 

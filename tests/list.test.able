@@ -75,4 +75,11 @@ describe("List") { suite =>
     expect(counts.get(List.from([1, 2, 3]))).to(eq(7))
     expect(counts.contains(List.from([1, 2]))).to(be_false())
   }
+
+  suite.it("shows its elements and clones to itself") { _ctx =>
+    list := List.from([1, 2, 3])
+    expect(list.to_string()).to(eq("[1, 2, 3]"))
+    expect(List.new<i32>().to_string()).to(eq("[]"))
+    expect(list.clone() == list).to(be_truthy())
+  }
 }
