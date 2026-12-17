@@ -34,6 +34,25 @@ interface Iterator T for Self {
   ## resources inherit this idempotent no-op.
   fn close(self: Self) -> void {}
 
+  ## Passes every remaining element to `visit` in order, then closes this
+  ## iterator (also when `visit` raises). O(remaining). The adapters and
+  ## the array and range iterators override it to push elements through a
+  ## chain in one loop instead of one `next` call per element per stage;
+  ## `each` and the consuming methods of `Iterable` (`fold`, `sum`, `count`,
+  ## `to_array`, ...) go through it.
+  fn each_remaining(self: Self, visit: T -> void) -> void {
+    do {
+      loop {
+        self.next() match {
+          case IteratorEnd {} => { break },
+          case value: T => { visit(value) }
+        }
+      }
+    } ensure {
+      self.close()
+    }
+  }
+
   ## Lazily applies `f` to each element.
   fn map<U>(self: Self, f: T -> U) -> Iterator U {
     MapAdapter { source: self, f: f }
@@ -231,6 +250,8 @@ interface SizedIterator T for Self : Iterator T {
 
 ## Iterators are iterable by returning themselves as the iterator source.
 impl Iterable T for Iterator T {
+  fn each(self: Self, visit: T -> void) -> void { self.each_remaining(visit) }
+
   fn iterator(self: Self) -> (Iterator T) { self }
 }
 ## Range construction invoked via `..` and `...` operators.
