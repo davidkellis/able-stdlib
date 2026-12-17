@@ -25,7 +25,8 @@ import able.kernel.{
   Shr::KernelShr,
   Neg::KernelNeg,
   Not::KernelNot,
-  Numeric::KernelNumeric
+  Numeric::KernelNumeric,
+  Error
 }
 
 ## Kernel-resident comparison + hashing types.
@@ -57,11 +58,8 @@ interface Extend T for Self {
   fn extend(self: Self, value: T) -> Self;
 }
 
-## Error values participate in raise/rescue.
-interface Error for T {
-  fn message(self: Self) -> String;
-  fn cause(self: Self) -> ?Error;
-}
+## Error values participate in raise/rescue (a kernel interface).
+export Error
 
 ## An error that ends the program exits with exit_code() (spec §15.3);
 ## errors without it exit with 1.

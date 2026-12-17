@@ -1,63 +1,26 @@
 package errors
-import able.core.interfaces.{Error}
 
-## Arithmetic errors.
-struct DivisionByZeroError {}
-struct OverflowError { operation: String }
-struct ShiftOutOfRangeError { shift: i32 }
-struct RangeError { message: String }
-struct Span { start: u64, end: u64 }
-struct ParseError { message: String, span: Span, is_incomplete: bool }
-
-## Raised by `x!!` when x is nil (spec §11.2.3).
-struct UnwrapError {}
-
-impl Error for UnwrapError {
-  fn message(self: Self) -> String { "unwrapped nil" }
-  fn cause(self: Self) -> ?Error { nil }
+## The standard errors are kernel types (in scope everywhere); this package
+## re-exports them, so `import able.core.errors.{IndexError}` names the same
+## types (spec 13.4).
+import able.kernel.{
+  DivisionByZeroError,
+  OverflowError,
+  ShiftOutOfRangeError,
+  RangeError,
+  Span,
+  ParseError,
+  UnwrapError,
+  MatchError,
+  IndexError
 }
 
-## Raised in dynamic code when a declaration, assignment or `for` pattern fails
-## to match, a `match` has no matching clause, or a call argument or return
-## does not fit its type (spec §5.1, §6.10). The message says which.
-struct MatchError { message: String }
-
-impl Error for MatchError {
-  fn message(self: Self) -> String { self.message }
-  fn cause(self: Self) -> ?Error { nil }
-}
-
-impl Error for DivisionByZeroError {
-  fn message(self: Self) -> String { "division by zero" }
-  fn cause(self: Self) -> ?Error { nil }
-}
-
-impl Error for OverflowError {
-  fn message(self: Self) -> String { self.operation }
-  fn cause(self: Self) -> ?Error { nil }
-}
-
-impl Error for ShiftOutOfRangeError {
-  fn message(self: Self) -> String { `shift ${self.shift} out of range` }
-  fn cause(self: Self) -> ?Error { nil }
-}
-
-impl Error for RangeError {
-  fn message(self: Self) -> String { self.message }
-  fn cause(self: Self) -> ?Error { nil }
-}
-
-impl Error for ParseError {
-  fn message(self: Self) -> String { self.message }
-  fn cause(self: Self) -> ?Error { nil }
-}
-
-## Indexing error used by Array/HashMap bounds checks.
-struct IndexError { index: i64, length: i64 }
-
-impl Error for IndexError {
-  fn message(self: Self) -> String {
-    `index ${self.index} out of bounds for length ${self.length}`
-  }
-  fn cause(self: Self) -> ?Error { nil }
-}
+export DivisionByZeroError
+export OverflowError
+export ShiftOutOfRangeError
+export RangeError
+export Span
+export ParseError
+export UnwrapError
+export MatchError
+export IndexError
