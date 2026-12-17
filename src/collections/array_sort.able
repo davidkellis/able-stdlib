@@ -5,35 +5,31 @@ import able.kernel.{Array::KernelArray}
 ## Sorting and binary search for Array. The sorts are stable merge sorts:
 ## O(n log n) comparisons and moves in the worst case, O(n) on input that is
 ## already sorted, and O(n) extra space for one scratch copy. Ranges of up
-## to 24 elements are sorted by insertion, which beats merging them.
+## to 24 elements are sorted by insertion, which beats merging them. The
+## levels merge back and forth between the array and its copy, so no level
+## copies a half out first.
 
 methods Array T {
   ## Sorts the elements in place in ascending order, keeping equal elements
   ## in their original order (stable). O(n log n) time, O(n) extra space.
   fn sort(self: Self) -> void where T: Ord {
-    count := self.len()
-    if count < 2 { return }
-    scratch := self.clone_shallow()
-    sort_ord_range(self, scratch, 0, count)
+    if self.is_sorted() { return }
+    sort_ord_range(self.clone_shallow(), self, 0, self.len())
   }
 
   ## Sorts the elements in place by `key`, ascending and stable: elements
   ## with equal keys keep their order. `key` runs twice per comparison.
   ## O(n log n) time, O(n) extra space.
   fn sort_by<K>(self: Self, key: T -> K) -> void where K: Ord {
-    count := self.len()
-    if count < 2 { return }
-    scratch := self.clone_shallow()
-    sort_key_range(self, scratch, 0, count, key)
+    if sorted_by_key(self, key) { return }
+    sort_key_range(self.clone_shallow(), self, 0, self.len(), key)
   }
 
   ## Sorts the elements in place by `compare`, stable: elements it reports
   ## as Equal keep their order. O(n log n) time, O(n) extra space.
   fn sort_with(self: Self, compare: (T, T) -> Ordering) -> void {
-    count := self.len()
-    if count < 2 { return }
-    scratch := self.clone_shallow()
-    sort_cmp_range(self, scratch, 0, count, compare)
+    if sorted_with(self, compare) { return }
+    sort_cmp_range(self.clone_shallow(), self, 0, self.len(), compare)
   }
 
   ## True when every element is no greater than the next. O(n).
@@ -89,142 +85,159 @@ methods Array T {
   }
 }
 
-## Sorts items[lo, hi) using scratch[lo, hi) as merge space.
-private fn sort_ord_range<T>(items: Array T, scratch: Array T, lo: i32, hi: i32) -> void where T: Ord {
+## The sorts below sort dst[lo, hi). On entry src[lo, hi) holds the same
+## elements in the same order: each sorts the two halves into src, then
+## merges them into dst. Equal elements keep their order because a merge
+## takes from the right half only when its element is strictly smaller.
+private fn sort_ord_range<T>(src: Array T, dst: Array T, lo: i32, hi: i32) -> void where T: Ord {
   if hi - lo <= 24 {
     i := lo + 1
     while i < hi {
-      value := items.read_slot(i)
+      value := dst.read_slot(i)
       j := i - 1
-      while j >= lo && value < items.read_slot(j) {
-        items.write_slot(j + 1, items.read_slot(j))
+      while j >= lo && value < dst.read_slot(j) {
+        dst.write_slot(j + 1, dst.read_slot(j))
         j = j - 1
       }
-      items.write_slot(j + 1, value)
+      dst.write_slot(j + 1, value)
       i = i + 1
     }
     return
   }
   mid := lo + (hi - lo) // 2
-  sort_ord_range(items, scratch, lo, mid)
-  sort_ord_range(items, scratch, mid, hi)
-  if !(items.read_slot(mid) < items.read_slot(mid - 1)) { return }
-  k := lo
-  while k < mid {
-    scratch.write_slot(k, items.read_slot(k))
-    k = k + 1
+  sort_ord_range(dst, src, lo, mid)
+  sort_ord_range(dst, src, mid, hi)
+  if !(src.read_slot(mid) < src.read_slot(mid - 1)) {
+    copy_slots(src, dst, lo, hi, lo)
+    return
   }
   left := lo
   right := mid
   out := lo
   while left < mid && right < hi {
-    candidate := items.read_slot(right)
-    held := scratch.read_slot(left)
+    held := src.read_slot(left)
+    candidate := src.read_slot(right)
     if candidate < held {
-      items.write_slot(out, candidate)
+      dst.write_slot(out, candidate)
       right = right + 1
     } else {
-      items.write_slot(out, held)
+      dst.write_slot(out, held)
       left = left + 1
     }
     out = out + 1
   }
-  while left < mid {
-    items.write_slot(out, scratch.read_slot(left))
-    left = left + 1
-    out = out + 1
-  }
+  copy_slots(src, dst, left, mid, out)
+  copy_slots(src, dst, right, hi, out + mid - left)
 }
 
-private fn sort_key_range<T, K>(items: Array T, scratch: Array T, lo: i32, hi: i32, key: T -> K) -> void where K: Ord {
+private fn sort_key_range<T, K>(src: Array T, dst: Array T, lo: i32, hi: i32, key: T -> K) -> void where K: Ord {
   if hi - lo <= 24 {
     i := lo + 1
     while i < hi {
-      value := items.read_slot(i)
+      value := dst.read_slot(i)
       value_key := key(value)
       j := i - 1
-      while j >= lo && value_key < key(items.read_slot(j)) {
-        items.write_slot(j + 1, items.read_slot(j))
+      while j >= lo && value_key < key(dst.read_slot(j)) {
+        dst.write_slot(j + 1, dst.read_slot(j))
         j = j - 1
       }
-      items.write_slot(j + 1, value)
+      dst.write_slot(j + 1, value)
       i = i + 1
     }
     return
   }
   mid := lo + (hi - lo) // 2
-  sort_key_range(items, scratch, lo, mid, key)
-  sort_key_range(items, scratch, mid, hi, key)
-  if !(key(items.read_slot(mid)) < key(items.read_slot(mid - 1))) { return }
-  k := lo
-  while k < mid {
-    scratch.write_slot(k, items.read_slot(k))
-    k = k + 1
+  sort_key_range(dst, src, lo, mid, key)
+  sort_key_range(dst, src, mid, hi, key)
+  if !(key(src.read_slot(mid)) < key(src.read_slot(mid - 1))) {
+    copy_slots(src, dst, lo, hi, lo)
+    return
   }
   left := lo
   right := mid
   out := lo
   while left < mid && right < hi {
-    candidate := items.read_slot(right)
-    held := scratch.read_slot(left)
+    held := src.read_slot(left)
+    candidate := src.read_slot(right)
     if key(candidate) < key(held) {
-      items.write_slot(out, candidate)
+      dst.write_slot(out, candidate)
       right = right + 1
     } else {
-      items.write_slot(out, held)
+      dst.write_slot(out, held)
       left = left + 1
     }
     out = out + 1
   }
-  while left < mid {
-    items.write_slot(out, scratch.read_slot(left))
-    left = left + 1
-    out = out + 1
-  }
+  copy_slots(src, dst, left, mid, out)
+  copy_slots(src, dst, right, hi, out + mid - left)
 }
 
-private fn sort_cmp_range<T>(items: Array T, scratch: Array T, lo: i32, hi: i32, compare: (T, T) -> Ordering) -> void {
+private fn sort_cmp_range<T>(src: Array T, dst: Array T, lo: i32, hi: i32, compare: (T, T) -> Ordering) -> void {
   if hi - lo <= 24 {
     i := lo + 1
     while i < hi {
-      value := items.read_slot(i)
+      value := dst.read_slot(i)
       j := i - 1
-      while j >= lo && compare(value, items.read_slot(j)) == Less {
-        items.write_slot(j + 1, items.read_slot(j))
+      while j >= lo && compare(value, dst.read_slot(j)) == Less {
+        dst.write_slot(j + 1, dst.read_slot(j))
         j = j - 1
       }
-      items.write_slot(j + 1, value)
+      dst.write_slot(j + 1, value)
       i = i + 1
     }
     return
   }
   mid := lo + (hi - lo) // 2
-  sort_cmp_range(items, scratch, lo, mid, compare)
-  sort_cmp_range(items, scratch, mid, hi, compare)
-  if compare(items.read_slot(mid), items.read_slot(mid - 1)) != Less { return }
-  k := lo
-  while k < mid {
-    scratch.write_slot(k, items.read_slot(k))
-    k = k + 1
+  sort_cmp_range(dst, src, lo, mid, compare)
+  sort_cmp_range(dst, src, mid, hi, compare)
+  if !(compare(src.read_slot(mid), src.read_slot(mid - 1)) == Less) {
+    copy_slots(src, dst, lo, hi, lo)
+    return
   }
   left := lo
   right := mid
   out := lo
   while left < mid && right < hi {
-    candidate := items.read_slot(right)
-    held := scratch.read_slot(left)
+    held := src.read_slot(left)
+    candidate := src.read_slot(right)
     if compare(candidate, held) == Less {
-      items.write_slot(out, candidate)
+      dst.write_slot(out, candidate)
       right = right + 1
     } else {
-      items.write_slot(out, held)
+      dst.write_slot(out, held)
       left = left + 1
     }
     out = out + 1
   }
-  while left < mid {
-    items.write_slot(out, scratch.read_slot(left))
-    left = left + 1
-    out = out + 1
+  copy_slots(src, dst, left, mid, out)
+  copy_slots(src, dst, right, hi, out + mid - left)
+}
+
+## Copies src[from, until) to dst starting at index to.
+private fn copy_slots<T>(src: Array T, dst: Array T, from: i32, until: i32, to: i32) -> void {
+  i := from
+  j := to
+  while i < until {
+    dst.write_slot(j, src.read_slot(i))
+    i = i + 1
+    j = j + 1
   }
+}
+
+private fn sorted_by_key<T, K>(items: Array T, key: T -> K) -> bool where K: Ord {
+  i := 1
+  while i < items.len() {
+    if key(items.read_slot(i)) < key(items.read_slot(i - 1)) { return false }
+    i = i + 1
+  }
+  true
+}
+
+private fn sorted_with<T>(items: Array T, compare: (T, T) -> Ordering) -> bool {
+  i := 1
+  while i < items.len() {
+    if compare(items.read_slot(i), items.read_slot(i - 1)) == Less { return false }
+    i = i + 1
+  }
+  true
 }
