@@ -31,7 +31,7 @@ fn parse_regex_named_capture(
   if !regex_named_capture_name_start(chars.read_slot(start).value) {
     return invalid_pattern("invalid named capture name", opening.start, chars.read_slot(start).end)
   }
-  builder := StringBuilder.with_capacity(8)
+  builder := StringBuilder.with_capacity_bytes(8)
   idx := start
   loop {
     if idx >= chars.len() {

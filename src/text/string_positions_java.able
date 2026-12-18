@@ -1,0 +1,80 @@
+package string
+
+## JVM bodies for the byte and char position helpers in string_positions.able.
+## java.lang.String holds UTF-16, so a byte position is found by adding up
+## the UTF-8 widths of the prefix, and a char position by skipping surrogate
+## pairs (O(1) for Latin-1 strings, whose UTF-16 units are all chars).
+
+prelude java {
+final class AbleTextPositions {
+  // UTF-8 bytes in s[from, to).
+  static long utf8Length(String s, int from, int to) {
+    long bytes = to - from;
+    for (int i = from; i < to; i++) {
+      char c = s.charAt(i);
+      if (c >= 0x80) bytes += (c < 0x800 || Character.isSurrogate(c)) ? 1 : 2;
+    }
+    return bytes;
+  }
+
+  // UTF-16 index `count` UTF-8 bytes after `from`; -1 past the end or when
+  // the position falls inside a char.
+  static int indexAtByte(String s, int from, long count) {
+    int n = s.length();
+    int i = from;
+    long left = count;
+    while (left > 0) {
+      if (i >= n) return -1;
+      char c = s.charAt(i);
+      if (c < 0x80) { i++; left--; continue; }
+      int width = c < 0x800 ? 2 : Character.isHighSurrogate(c) ? 4 : 3;
+      if (width > left) return -1;
+      left -= width;
+      i += width == 4 ? 2 : 1;
+    }
+    return i;
+  }
+
+  // UTF-16 index `count` chars after `from`, or -1 past the end.
+  static int indexAtChar(String s, int from, long count) {
+    int n = s.length();
+    if (count > n - from) return -1;
+    int end = from + (int) count;
+    // No surrogate pair inside [from, end) and none cut at `end`: done.
+    if (s.codePointCount(from, end) == count
+        && (end == from || end == n || !Character.isHighSurrogate(s.charAt(end - 1)))) {
+      return end;
+    }
+    int i = from;
+    for (long left = count; left > 0; left--) {
+      if (i >= n) return -1;
+      if (Character.isHighSurrogate(s.charAt(i++)) && i < n && Character.isLowSurrogate(s.charAt(i))) i++;
+    }
+    return i;
+  }
+}
+}
+
+extern java fn string_index_bytes(value: String, needle: String, last: bool) -> i64 {
+  int at = last ? value.lastIndexOf(needle) : value.indexOf(needle);
+  return at < 0 ? -1L : AbleTextPositions.utf8Length(value, 0, at);
+}
+
+extern java fn string_index_chars(value: String, needle: String, last: bool) -> i64 {
+  int at = last ? value.lastIndexOf(needle) : value.indexOf(needle);
+  return at < 0 ? -1L : (long) value.codePointCount(0, at);
+}
+
+extern java fn string_slice_bytes(value: String, start: i64, length: i64) -> ?String {
+  int begin = AbleTextPositions.indexAtByte(value, 0, start);
+  if (begin < 0) return null;
+  int end = length < 0 ? value.length() : AbleTextPositions.indexAtByte(value, begin, length);
+  return end < 0 ? null : value.substring(begin, end);
+}
+
+extern java fn string_slice_chars(value: String, start: i64, length: i64) -> ?String {
+  int begin = AbleTextPositions.indexAtChar(value, 0, start);
+  if (begin < 0) return null;
+  int end = length < 0 ? value.length() : AbleTextPositions.indexAtChar(value, begin, length);
+  return end < 0 ? null : value.substring(begin, end);
+}

@@ -35,7 +35,7 @@ fn parse_regex_replacement_name(
   if !regex_named_capture_name_start(chars.read_slot(start).value) {
     return replacement_failure("invalid named replacement reference")
   }
-  builder := StringBuilder.with_capacity(8)
+  builder := StringBuilder.with_capacity_bytes(8)
   idx := start
   loop {
     if idx >= chars.len() {
@@ -196,7 +196,7 @@ fn regex_replace_literal(regex: Regex, haystack: String, replacement: String) ->
       index := regex.program.transition_index
       search := regex_search_new(nfa, regex.program.capture_count, haystack)
       haystack_bytes := search.bytes
-      builder := StringBuilder.with_capacity(haystack_bytes.len())
+      builder := StringBuilder.with_capacity_bytes(haystack_bytes.len())
       offset := 0
       loop {
         regex_search_find(search, nfa, index, offset) match {
@@ -239,7 +239,7 @@ fn regex_replace_function(
   index := regex.program.transition_index
   search := regex_search_new(nfa, regex.program.capture_count, haystack)
   haystack_bytes := search.bytes
-  builder := StringBuilder.with_capacity(haystack_bytes.len())
+  builder := StringBuilder.with_capacity_bytes(haystack_bytes.len())
   offset := 0
   loop {
     regex_search_find(search, nfa, index, offset) match {
