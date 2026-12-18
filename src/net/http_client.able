@@ -110,7 +110,7 @@ final class AbleHttp {
 
   static Object send(Object client, String method, String url, String[] headers, byte[] body, long timeoutNanos) throws Exception {
     java.net.http.HttpRequest.Builder builder = java.net.http.HttpRequest.newBuilder(java.net.URI.create(url));
-    builder.method(method, body.length == 0 ? java.net.http.HttpRequest.BodyPublishers.noBody() : java.net.http.HttpRequest.BodyPublishers.ofByteArray(body));
+    builder.method(method, body.length == 0 ? java.net.http.HttpRequest.BodyPublishers.noBody() : java.net.http.HttpRequest.BodyPublishers.ofByteArray(body.clone()) /* may be read after send returns; body is only borrowed */);
     for (int i = 0; i + 1 < headers.length; i += 2) {
       if (RESTRICTED.contains(headers[i].toLowerCase(java.util.Locale.ROOT))) continue;
       builder.header(headers[i], headers[i + 1]);

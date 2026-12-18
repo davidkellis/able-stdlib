@@ -81,7 +81,9 @@ extern go fn http_host_send(client: IoHandle, method: String, url: String, heade
   }
   var reader io.Reader
   if len(body) > 0 {
-    reader = bytes.NewReader(body)
+    // The transport may still read the body after Do returns; body is only
+    // borrowed for this call (spec 16.2).
+    reader = bytes.NewReader(append([]byte(nil), body...))
   }
   req, err := http.NewRequestWithContext(ctx, method, url, reader)
   if err != nil {

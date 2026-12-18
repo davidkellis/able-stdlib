@@ -106,9 +106,12 @@ extern java fn process_java_collect(handle: ProcHandle, input: Array u8, owns_st
     Thread writer = null;
     if (owns_stdin) {
       java.io.OutputStream in = (java.io.OutputStream) process.stdin;
+      // input is only borrowed for this call, and a failed read below returns
+      // before the writer finishes (spec 16.2).
+      byte[] data = input.clone();
       writer = Thread.ofPlatform().daemon(true).start(() -> {
         // A child that exits without reading its input is not an error.
-        try { if (input.length > 0) in.write(input); } catch (Exception ignored) {}
+        try { if (data.length > 0) in.write(data); } catch (Exception ignored) {}
         try { in.close(); } catch (Exception ignored) {}
       });
     }
