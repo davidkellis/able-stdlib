@@ -1,0 +1,66 @@
+package io
+
+## The JVM keeps a BufferedWriter's pending bytes in a host buffer, so text is
+## encoded straight into it (one copy for ASCII text) instead of first into
+## its own Array u8. Other targets keep the Able buffer.
+fn io_write_state(capacity: i32) -> ?IoHandle { nil }
+
+prelude java {
+final class AbleWriteBuffer {
+  byte[] data;
+  int used;
+  AbleWriteBuffer(int capacity) { data = new byte[Math.max(1, capacity)]; }
+
+  boolean putText(String text, boolean newline) {
+    int end = StringStorage.putUtf8(text, data, used);
+    if (end < 0 || newline && end == data.length) return false;
+    if (newline) data[end++] = 10;
+    used = end;
+    return true;
+  }
+
+  boolean putBytes(byte[] bytes) {
+    if (bytes.length > data.length - used) return false;
+    System.arraycopy(bytes, 0, data, used, bytes.length);
+    used += bytes.length;
+    return true;
+  }
+
+  // The pending bytes, handed to Able (spec 16.2); the buffer is then empty.
+  byte[] take() {
+    byte[] pending;
+    if (used == data.length) {
+      pending = data;
+      data = new byte[pending.length];
+    } else {
+      pending = java.util.Arrays.copyOf(data, used);
+    }
+    used = 0;
+    return pending;
+  }
+}
+}
+
+extern java fn io_write_state(capacity: i32) -> ?IoHandle {
+  return new AbleWriteBuffer(capacity);
+}
+
+## Appends `text`, and a "\n" with `newline`; false (nothing written) when the
+## buffer lacks room.
+extern java fn io_java_put_text(state: IoHandle, text: String, newline: bool) -> bool {
+  return ((AbleWriteBuffer)state).putText(text, newline);
+}
+
+## Appends `bytes`; false (nothing written) when the buffer lacks room.
+extern java fn io_java_put_bytes(state: IoHandle, bytes: Array u8) -> bool {
+  return ((AbleWriteBuffer)state).putBytes(bytes);
+}
+
+extern java fn io_java_pending(state: IoHandle) -> i32 {
+  return ((AbleWriteBuffer)state).used;
+}
+
+## Removes and returns the pending bytes.
+extern java fn io_java_take(state: IoHandle) -> Array u8 {
+  return ((AbleWriteBuffer)state).take();
+}
