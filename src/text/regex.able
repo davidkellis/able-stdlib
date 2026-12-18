@@ -47,8 +47,10 @@ struct RegexEndAnchorAtom {}
 ## `\A` and `\z`: absolute text start/end, unaffected by `multiline`.
 struct RegexTextStartAtom {}
 struct RegexTextEndAtom {}
-## `\b` (ASCII word boundary) or `\B` when `negated`.
-struct RegexWordBoundaryAtom { negated: bool }
+## `\b` (word boundary) or `\B` when `negated`. Word characters are Unicode
+## letters, marks, decimal digits and connector punctuation when `unicode`
+## is set (the default), else ASCII `[0-9A-Za-z_]` (`(?-u)`).
+struct RegexWordBoundaryAtom { negated: bool, unicode: bool }
 struct RegexCharRange { start: char, end: char }
 struct RegexCharClassAtom {
   chars: Array char,
@@ -75,10 +77,13 @@ struct RegexCaptureExpression {
   group_index: i32,
   name: ?String
 }
+## `max` is -1 when unbounded. `greedy` prefers more repetitions; lazy
+## (`*?`, `+?`, `??`, `{m,n}?`) prefers fewer.
 struct RegexRepeatExpression {
   parts: Array RegexExpression,
   min: i32,
-  max: i32
+  max: i32,
+  greedy: bool
 }
 
 union RegexExpressionNode =
@@ -106,13 +111,21 @@ struct RegexHandle {
   capture_infos: Array RegexCaptureInfo
 }
 
-## A compiled regular expression. Searches find the leftmost match, longest
-## at that start, scanning UTF-8 text by scalar. A search over n scalars with
-## an m-state program costs O(n * m) in general; patterns without capture
-## groups run a flat thread set and, on texts of 256 scalars or more, a
-## lazily built DFA that makes each scalar a table lookup once its state has
-## been seen (bounded memory; it rebuilds when full). Immutable after
-## compilation, so one Regex may be shared between tasks.
+## A compiled regular expression. Searches find the leftmost match and, at
+## that start, the match the pattern prefers (leftmost-first, as in Perl,
+## RE2, Go and Rust): alternatives are tried left to right, greedy repeats
+## take as many repetitions as still allow a match and lazy ones (`*?`, `+?`,
+## `??`, `{m,n}?`) as few. `\d \w \s \b` are Unicode-aware unless `(?-u)` or
+## `unicode=false` makes them ASCII; `\p{...}` names Unicode 16 general
+## categories and scripts. Text is scanned by UTF-8 scalar.
+##
+## A search over n scalars with an m-state program costs O(n * m) in
+## general; patterns without capture groups run a flat thread list and, on
+## texts of 256 scalars or more, a lazily built DFA that makes each ASCII
+## scalar a table lookup once its state has been seen (bounded memory; it
+## rebuilds when full). Unicode classes test a non-ASCII scalar in
+## O(log r) for r ranges. Immutable after compilation, so one Regex may be
+## shared between tasks.
 struct Regex {
   pattern: String,
   options: RegexOptions,
@@ -161,7 +174,6 @@ fn unsupported(feature: String) -> RegexUnsupportedFeature {
 }
 
 fn validate_options(options: RegexOptions) -> ?RegexUnsupportedFeature {
-  if options.unicode == false { return unsupported("unicode=false") }
   if options.unicode_case { return unsupported("unicode_case") }
   if options.grapheme_mode { return unsupported("grapheme_mode") }
   nil
@@ -181,7 +193,7 @@ fn invalid_pattern(message: String, start: i32, end: i32) -> RegexInvalidPattern
 }
 
 fn parse_expression(pattern: String, options: RegexOptions) -> RegexParsedExpression | Error {
-  parse_regex_expression(pattern, options.case_insensitive)
+  parse_regex_expression(pattern, options.case_insensitive, options.unicode)
 }
 
 fn find_token_match(program: NFA, index: RegexNFAIndex, haystack: String, start: i32, capture_count: i32) -> ?RegexNFAMatch {
@@ -374,8 +386,8 @@ methods Regex {
     }
   }
 
-  ## The leftmost-longest match in `haystack`, or nil. O(n) to decode the
-  ## text plus the search cost (see `Regex`).
+  ## The leftmost-first match in `haystack` (see `Regex`), or nil. O(n) to
+  ## decode the text plus the search cost.
   fn match(self: Self, haystack: String) -> ?Match {
     search := regex_search_new(self.program.nfa, self.program.capture_count, haystack)
     regex_search_find(search, self.program.nfa, self.program.transition_index, 0) match {

@@ -178,7 +178,7 @@ fn regex_set_matches(program: RegexSetHandle, haystack: String, pattern_count: i
     if idx < values.len() && regex_is_newline(values.read_slot(idx).value) {
       at_line_end = true
     }
-    word_boundary := regex_word_at(values, idx - 1) != regex_word_at(values, idx)
+    word_mask := regex_word_mask_at(values, idx)
     regex_nfa_add_closure(
       program.nfa,
       program.transition_index,
@@ -191,8 +191,7 @@ fn regex_set_matches(program: RegexSetHandle, haystack: String, pattern_count: i
       input_end,
       at_line_start,
       at_line_end,
-      word_boundary,
-      !word_boundary
+      word_mask
     )
     regex_set_record_matches(program, threads, matched)
     if regex_set_all_matched(matched) { return regex_set_matched_indices(matched) }
@@ -204,7 +203,7 @@ fn regex_set_matches(program: RegexSetHandle, haystack: String, pattern_count: i
     if idx + 1 < values.len() && regex_is_newline(values.read_slot(idx + 1).value) {
       next_line_end = true
     }
-    next_word_boundary := regex_word_at(values, idx) != regex_word_at(values, idx + 1)
+    next_word_mask := regex_word_mask_at(values, idx + 1)
     previous_threads := threads
     threads = regex_nfa_move(
       program.nfa,
@@ -217,8 +216,7 @@ fn regex_set_matches(program: RegexSetHandle, haystack: String, pattern_count: i
       input_end,
       next_line_start,
       next_line_end,
-      next_word_boundary,
-      !next_word_boundary
+      next_word_mask
     )
     spare_threads = previous_threads
     regex_set_record_matches(program, threads, matched)
@@ -406,7 +404,7 @@ fn regex_set_span_matches(
     if idx < values.len() && regex_is_newline(values.read_slot(idx).value) {
       at_line_end = true
     }
-    word_boundary := regex_word_at(values, idx - 1) != regex_word_at(values, idx)
+    word_mask := regex_word_mask_at(values, idx)
     regex_nfa_add_closure(
       program.nfa,
       program.transition_index,
@@ -419,8 +417,7 @@ fn regex_set_span_matches(
       input_end,
       at_line_start,
       at_line_end,
-      word_boundary,
-      !word_boundary
+      word_mask
     )
     regex_set_candidate_consider(candidate, program, threads, boundary, pattern_count)
     regex_set_finalize_decidable(
@@ -440,7 +437,7 @@ fn regex_set_span_matches(
     if idx + 1 < values.len() && regex_is_newline(values.read_slot(idx + 1).value) {
       next_line_end = true
     }
-    next_word_boundary := regex_word_at(values, idx) != regex_word_at(values, idx + 1)
+    next_word_mask := regex_word_mask_at(values, idx + 1)
     previous_threads := threads
     threads = regex_nfa_move(
       program.nfa,
@@ -453,8 +450,7 @@ fn regex_set_span_matches(
       input_end,
       next_line_start,
       next_line_end,
-      next_word_boundary,
-      !next_word_boundary
+      next_word_mask
     )
     spare_threads = previous_threads
     regex_set_candidate_consider(candidate, program, threads, value.end, pattern_count)

@@ -1,0 +1,120 @@
+package unicode_props
+
+## Unicode 16 general categories, scripts and the sets behind Unicode-aware
+## `\w`, `\d` and `\s`, as sorted code-point ranges.
+##
+## The generated tables in unicode_props_data.able cover every general
+## category (`Lu` ... `Cn`) and its one-letter group (`L`, `M`, `N`, `P`,
+## `S`, `Z`, `C`; `C` includes the unassigned `Cn`), every script under its
+## long name (`Latin`, `Greek`, `Han`, `Old_Italic`, ...), `Any`,
+## `White_Space`, and `Word` (`L | M | Nd | Pc`). A table decodes to a flat
+## `Array i32` of inclusive `[first, last]` pairs, sorted, disjoint and never
+## adjacent. Decoding a table costs O(r) for r ranges (at most about 800);
+## membership is a binary search, O(log r).
+
+import able.kernel.{Array, __able_String_from_builtin, __able_char_to_codepoint}
+
+WORD_RANGES: ?Array i32 := nil
+DIGIT_RANGES: ?Array i32 := nil
+SPACE_RANGES: ?Array i32 := nil
+
+## Decodes `gap,length-1` hex pairs into `[first, last]` pairs.
+private fn decode_props_table(text: String) -> Array i32 {
+  bytes := __able_String_from_builtin(text)
+  out: Array i32 := Array.with_capacity(bytes.len() // 2)
+  previous := 0
+  first := 0
+  value := 0
+  field := 0
+  idx := 0
+  count := bytes.len()
+  while idx <= count {
+    byte := if idx < count { bytes.read_slot(idx) } else { 44_u8 }
+    if byte == 44_u8 {
+      if field % 2 == 0 {
+        first = previous + value
+      } else {
+        previous = first + value
+        out.push(first)
+        out.push(previous)
+      }
+      field = field + 1
+      value = 0
+    } else {
+      digit := if byte <= 57_u8 { (byte - 48_u8) as i32 } else { (byte - 87_u8) as i32 }
+      value = value * 16 + digit
+    }
+    idx = idx + 1
+  }
+  out
+}
+
+private fn required_props_table(name: String) -> Array i32 {
+  unicode_props_text(name) match {
+    case text: String => decode_props_table(text),
+    case nil => Array.new()
+  }
+}
+
+## The ranges of the table named `name` as flat `[first, last]` pairs, or nil
+## when no table has that name. Names are case-sensitive. O(r) per call: the
+## result is fresh and the caller may keep or change it.
+fn unicode_props_ranges(name: String) -> ?Array i32 {
+  unicode_props_text(name) match {
+    case text: String => decode_props_table(text),
+    case nil => nil
+  }
+}
+
+## Whether `code` lies in the flat `[first, last]` pairs of `ranges` (sorted,
+## disjoint). O(log r).
+fn unicode_props_contains(ranges: Array i32, code: i32) -> bool {
+  lo := 0
+  hi := ranges.len() // 2 - 1
+  while lo <= hi {
+    mid := (lo + hi) // 2
+    if code < ranges.read_slot(mid * 2) {
+      hi = mid - 1
+    } elsif code > ranges.read_slot(mid * 2 + 1) {
+      lo = mid + 1
+    } else {
+      return true
+    }
+  }
+  false
+}
+
+## Unicode word characters: letters, marks, decimal digits (`Nd`) and
+## connector punctuation (`Pc`). Shared; callers must not change it.
+fn unicode_word_ranges() -> Array i32 {
+  if table: Array i32 = WORD_RANGES { return table }
+  table := required_props_table("Word")
+  WORD_RANGES = table
+  table
+}
+
+## Unicode decimal digits (`Nd`). Shared; callers must not change it.
+fn unicode_digit_ranges() -> Array i32 {
+  if table: Array i32 = DIGIT_RANGES { return table }
+  table := required_props_table("Nd")
+  DIGIT_RANGES = table
+  table
+}
+
+## Unicode White_Space. Shared; callers must not change it.
+fn unicode_space_ranges() -> Array i32 {
+  if table: Array i32 = SPACE_RANGES { return table }
+  table := required_props_table("White_Space")
+  SPACE_RANGES = table
+  table
+}
+
+## Whether `ch` is a Unicode word character (see `unicode_word_ranges`).
+## O(1) for ASCII, O(log r) otherwise.
+fn is_unicode_word_char(ch: char) -> bool {
+  code := __able_char_to_codepoint(ch)
+  if code < 128 {
+    return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 95
+  }
+  unicode_props_contains(unicode_word_ranges(), code)
+}

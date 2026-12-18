@@ -5,6 +5,7 @@ import able.core.iteration.{IteratorEnd}
 import able.text.automata.{is_ascii_word_char, NFA, NFAEpsilon, NFAStartAnchor, NFAEndAnchor, NFALineStartAnchor, NFALineEndAnchor, NFAWordBoundary, NFAGroupStart, NFAGroupEnd, NFAChar, NFASimpleFoldChar, NFAAny, NFACharRange, NFACharSet, NFASimpleFoldCharSet}
 import able.text.automata_dsl.{AutomataExpr, AutomataCharRange, AutomataDSL}
 import able.text.string.{String}
+import able.text.unicode_props.{is_unicode_word_char}
 
 struct RegexCodePoint {
   value: char,
@@ -129,15 +130,17 @@ fn regex_atom_expression(atom: RegexAtom, options: RegexOptions) -> AutomataExpr
     },
     case RegexTextStartAtom {} => AutomataDSL.start_anchor(),
     case RegexTextEndAtom {} => AutomataDSL.end_anchor(),
-    case RegexWordBoundaryAtom { negated } => AutomataDSL.word_boundary(negated),
-    case RegexCharClassAtom { chars, ranges, negated } => {
-      automata_ranges: Array AutomataCharRange := Array.with_capacity(ranges.len())
-      idx := 0
-      loop {
-        if idx >= ranges.len() { break }
-        range := ranges.read_slot(idx)
-        automata_ranges.push(AutomataCharRange { start: range.start, end: range.end })
-        idx = idx + 1
+    case RegexWordBoundaryAtom { negated, unicode } => {
+      if unicode { AutomataDSL.unicode_word_boundary(negated) } else { AutomataDSL.word_boundary(negated) }
+    },
+    case RegexCharClassAtom { chars::listed, ranges, negated } => {
+      ## A class with ranges compiles to sorted, disjoint ranges (the listed
+      ## scalars merged in), which the matcher binary-searches.
+      chars := listed
+      automata_ranges: Array AutomataCharRange := Array.new()
+      if ranges.len() > 0 {
+        automata_ranges = regex_class_normalized_ranges(listed, ranges)
+        chars = Array.new()
       }
       if options.case_insensitive {
         AutomataDSL.simple_fold_char_class(chars, automata_ranges, negated)
@@ -152,6 +155,7 @@ fn regex_repeat_automata_expression(
   expression: RegexExpression,
   min: i32,
   max: i32,
+  greedy: bool,
   options: RegexOptions
 ) -> AutomataExpr {
   parts: Array AutomataExpr := Array.with_capacity(min + 1)
@@ -162,12 +166,14 @@ fn regex_repeat_automata_expression(
     count = count + 1
   }
   if max < 0 {
-    parts.push(regex_expression_automata(expression, options).star())
+    body := regex_expression_automata(expression, options)
+    parts.push(if greedy { body.star() } else { body.star_lazy() })
   } else {
     count = min
     loop {
       if count >= max { break }
-      parts.push(regex_expression_automata(expression, options).optional())
+      body := regex_expression_automata(expression, options)
+      parts.push(if greedy { body.optional() } else { body.optional_lazy() })
       count = count + 1
     }
   }
@@ -201,8 +207,8 @@ fn regex_expression_automata(expression: RegexExpression, options: RegexOptions)
     case RegexCaptureExpression { parts, group_index } => {
       AutomataDSL.capture(regex_expression_automata(parts.read_slot(0), options), group_index)
     },
-    case RegexRepeatExpression { parts, min, max } => {
-      regex_repeat_automata_expression(parts.read_slot(0), min, max, options)
+    case RegexRepeatExpression { parts, min, max, greedy } => {
+      regex_repeat_automata_expression(parts.read_slot(0), min, max, greedy, options)
     }
   }
 }
@@ -257,276 +263,54 @@ fn regex_nfa_capture_end(captures: Array RegexCaptureTag, group_index: i32, boun
   result
 }
 
-fn regex_nfa_upsert_thread(
-  threads: RegexNFAThreads,
-  scratch: RegexNFAThreads,
-  state: i32,
-  start: i32,
-  captures: Array RegexCaptureTag
-) -> void {
-  target_idx := threads.used
-  idx := 0
-  loop {
-    if idx >= threads.used { break }
-    if threads.states.read_slot(idx) == state {
-      if threads.starts.read_slot(idx) <= start { return }
-      target_idx = idx
-      break
-    }
-    idx = idx + 1
-  }
-
-  if target_idx < threads.states.len() {
-    threads.states.write_slot(target_idx, state)
-    threads.starts.write_slot(target_idx, start)
-    threads.captures.write_slot(target_idx, captures)
-  } else {
-    threads.states.push(state)
-    threads.starts.push(start)
-    threads.captures.push(captures)
-  }
-  if target_idx == threads.used { threads.used = threads.used + 1 }
-
-  scratch_idx := scratch.used
-  if scratch_idx < scratch.states.len() {
-    scratch.states.write_slot(scratch_idx, state)
-    scratch.starts.write_slot(scratch_idx, start)
-    scratch.captures.write_slot(scratch_idx, captures)
-  } else {
-    scratch.states.push(state)
-    scratch.starts.push(start)
-    scratch.captures.push(captures)
-  }
-  scratch.used = scratch.used + 1
-}
-
-fn regex_nfa_add_closure(
-  nfa: NFA,
-  index: RegexNFAIndex,
-  scratch: RegexNFAThreads,
-  threads: RegexNFAThreads,
-  state: i32,
-  start: i32,
-  captures: Array RegexCaptureTag,
-  boundary: i32,
-  input_end: i32,
-  at_line_start: bool,
-  at_line_end: bool,
-  word_boundary: bool,
-  not_word_boundary: bool
-) -> void {
-  scratch.used = 0
-  regex_nfa_upsert_thread(threads, scratch, state, start, captures)
-  loop {
-    if scratch.used == 0 { break }
-    scratch.used = scratch.used - 1
-    current_idx := scratch.used
-    current_state := scratch.states.read_slot(current_idx)
-    current_start := scratch.starts.read_slot(current_idx)
-    current_captures := scratch.captures.read_slot(current_idx)
-    transition_idx := index.transition_offsets.read_slot(current_state + 1) - 1
-    transition_start := index.transition_offsets.read_slot(current_state)
-    loop {
-      if transition_idx < transition_start { break }
-      transition := nfa.transitions.read_slot(index.transition_indices.read_slot(transition_idx))
-      transition.symbol match {
-        case NFAEpsilon {} => {
-          regex_nfa_upsert_thread(threads, scratch, transition.to, current_start, current_captures)
-        },
-        case NFAStartAnchor {} => {
-          if boundary == 0 {
-            regex_nfa_upsert_thread(threads, scratch, transition.to, current_start, current_captures)
-          }
-        },
-        case NFAEndAnchor {} => {
-          if boundary == input_end {
-            regex_nfa_upsert_thread(threads, scratch, transition.to, current_start, current_captures)
-          }
-        },
-        case NFALineStartAnchor {} => {
-          if at_line_start {
-            regex_nfa_upsert_thread(threads, scratch, transition.to, current_start, current_captures)
-          }
-        },
-        case NFALineEndAnchor {} => {
-          if at_line_end {
-            regex_nfa_upsert_thread(threads, scratch, transition.to, current_start, current_captures)
-          }
-        },
-        case NFAWordBoundary { negated } => {
-          if (negated && not_word_boundary) || (!negated && word_boundary) {
-            regex_nfa_upsert_thread(threads, scratch, transition.to, current_start, current_captures)
-          }
-        },
-        case NFAGroupStart { group_index } => {
-          tagged := regex_nfa_capture_start(current_captures, group_index, boundary)
-          regex_nfa_upsert_thread(threads, scratch, transition.to, current_start, tagged)
-        },
-        case NFAGroupEnd { group_index } => {
-          tagged := regex_nfa_capture_end(current_captures, group_index, boundary)
-          regex_nfa_upsert_thread(threads, scratch, transition.to, current_start, tagged)
-        },
-        case _ => {}
-      }
-      transition_idx = transition_idx - 1
-    }
-  }
-}
-
-fn regex_nfa_char_set_matches(chars: Array char, ranges: Array NFACharRange, negated: bool, value: char) -> bool {
-  matched := false
-  idx := 0
-  loop {
-    if idx >= chars.len() { break }
-    if chars.read_slot(idx) == value {
-      matched = true
-      break
-    }
-    idx = idx + 1
-  }
-  if !matched {
-    codepoint := regex_char_codepoint(value)
-    idx = 0
-    loop {
-      if idx >= ranges.len() { break }
-      range := ranges.read_slot(idx)
-      if codepoint >= regex_char_codepoint(range.start) && codepoint <= regex_char_codepoint(range.end) {
-        matched = true
-        break
-      }
-      idx = idx + 1
-    }
-  }
-  if negated { !matched } else { matched }
-}
-
-fn regex_simple_fold_equal(left: char, right: char) -> bool {
-  candidate := left
-  loop {
-    if candidate == right { return true }
-    candidate = __able_char_simple_fold_next(candidate)
-    if candidate == left { break }
-  }
-  false
-}
-
-fn regex_simple_fold_char_set_matches(chars: Array char, ranges: Array NFACharRange, negated: bool, value: char) -> bool {
-  candidate := value
-  loop {
-    if regex_nfa_char_set_matches(chars, ranges, false, candidate) {
-      if negated { return false }
-      return true
-    }
-    candidate = __able_char_simple_fold_next(candidate)
-    if candidate == value { break }
-  }
-  negated
-}
-
-fn regex_nfa_move(
-  nfa: NFA,
-  index: RegexNFAIndex,
-  scratch: RegexNFAThreads,
-  threads: RegexNFAThreads,
-  next: RegexNFAThreads,
-  value: char,
-  boundary: i32,
-  input_end: i32,
-  at_line_start: bool,
-  at_line_end: bool,
-  word_boundary: bool,
-  not_word_boundary: bool
-) -> RegexNFAThreads {
-  next.used = 0
-  thread_idx := 0
-  loop {
-    if thread_idx >= threads.used { break }
-    current_state := threads.states.read_slot(thread_idx)
-    current_start := threads.starts.read_slot(thread_idx)
-    current_captures := threads.captures.read_slot(thread_idx)
-    transition_idx := index.transition_offsets.read_slot(current_state)
-    transition_end := index.transition_offsets.read_slot(current_state + 1)
-    loop {
-      if transition_idx >= transition_end { break }
-      transition := nfa.transitions.read_slot(index.transition_indices.read_slot(transition_idx))
-      transition.symbol match {
-        case NFAChar { value::symbol } => {
-          if symbol == value {
-            regex_nfa_add_closure(nfa, index, scratch, next, transition.to, current_start, current_captures, boundary, input_end, at_line_start, at_line_end, word_boundary, not_word_boundary)
-          }
-        },
-        case NFASimpleFoldChar { value::symbol } => {
-          if regex_simple_fold_equal(symbol, value) {
-            regex_nfa_add_closure(nfa, index, scratch, next, transition.to, current_start, current_captures, boundary, input_end, at_line_start, at_line_end, word_boundary, not_word_boundary)
-          }
-        },
-        case NFAAny { include_newline } => {
-          if include_newline || regex_char_codepoint(value) != 10 {
-            regex_nfa_add_closure(nfa, index, scratch, next, transition.to, current_start, current_captures, boundary, input_end, at_line_start, at_line_end, word_boundary, not_word_boundary)
-          }
-        },
-        case NFACharSet { chars, ranges, negated } => {
-          if regex_nfa_char_set_matches(chars, ranges, negated, value) {
-            regex_nfa_add_closure(nfa, index, scratch, next, transition.to, current_start, current_captures, boundary, input_end, at_line_start, at_line_end, word_boundary, not_word_boundary)
-          }
-        },
-        case NFASimpleFoldCharSet { chars, ranges, negated } => {
-          if regex_simple_fold_char_set_matches(chars, ranges, negated, value) {
-            regex_nfa_add_closure(nfa, index, scratch, next, transition.to, current_start, current_captures, boundary, input_end, at_line_start, at_line_end, word_boundary, not_word_boundary)
-          }
-        },
-        case _ => {}
-      }
-      transition_idx = transition_idx + 1
-    }
-    thread_idx = thread_idx + 1
-  }
-  next
-}
-
-fn regex_nfa_accepts_state(nfa: NFA, state: i32) -> bool {
-  idx := 0
-  loop {
-    if idx >= nfa.accept_states.len() { break }
-    if nfa.accept_states.read_slot(idx) == state { return true }
-    idx = idx + 1
-  }
-  false
-}
-
-fn regex_nfa_accepting_thread(nfa: NFA, threads: RegexNFAThreads) -> ?i32 {
-  result: ?i32 := nil
-  idx := 0
-  loop {
-    if idx >= threads.used { break }
-    if regex_nfa_accepts_state(nfa, threads.states.read_slot(idx)) {
-      result match {
-        case nil => result = idx,
-        case existing_idx: i32 => {
-          if threads.starts.read_slot(idx) < threads.starts.read_slot(existing_idx) { result = idx }
-        }
-      }
-    }
-    idx = idx + 1
-  }
-  result
-}
-
-fn regex_nfa_has_thread_start(threads: RegexNFAThreads, start: i32) -> bool {
-  idx := 0
-  loop {
-    if idx >= threads.used { break }
-    if threads.starts.read_slot(idx) == start { return true }
-    idx = idx + 1
-  }
-  false
-}
-
 ## Whether the scalar at `idx` is an ASCII word character; positions outside
 ## the input are non-word, so `\b` holds at the text edges next to a word.
 fn regex_word_at(values: Array RegexCodePoint, idx: i32) -> bool {
   if idx < 0 || idx >= values.len() { return false }
   is_ascii_word_char(values.read_slot(idx).value)
+}
+
+## Whether the scalar at `idx` is a Unicode word character (letter, mark,
+## decimal digit, connector punctuation); outside the input, false.
+fn regex_unicode_word_at(values: Array RegexCodePoint, idx: i32) -> bool {
+  if idx < 0 || idx >= values.len() { return false }
+  is_unicode_word_char(values.read_slot(idx).value)
+}
+
+## Word-boundary facts at one position, as a mask: the position is (or is
+## not) an ASCII and (or is not) a Unicode word boundary. A position whose
+## next scalar is not known yet (a streaming chunk ended) has neither flag of
+## a kind, so neither `\b` nor `\B` passes there until it is.
+REGEX_WORD_ASCII := 1
+REGEX_WORD_ASCII_NOT := 2
+REGEX_WORD_UNICODE := 4
+REGEX_WORD_UNICODE_NOT := 8
+
+## The mask for a position between scalars `before` and `after` (nil at the
+## text edges).
+fn regex_word_mask(before: ?char, after: ?char) -> i32 {
+  ascii_before := before match { case nil => false, case value: char => is_ascii_word_char(value) }
+  ascii_after := after match { case nil => false, case value: char => is_ascii_word_char(value) }
+  unicode_before := before match { case nil => false, case value: char => is_unicode_word_char(value) }
+  unicode_after := after match { case nil => false, case value: char => is_unicode_word_char(value) }
+  mask := if ascii_before != ascii_after { REGEX_WORD_ASCII } else { REGEX_WORD_ASCII_NOT }
+  mask + (if unicode_before != unicode_after { REGEX_WORD_UNICODE } else { REGEX_WORD_UNICODE_NOT })
+}
+
+## The mask between scalars `idx - 1` and `idx`.
+fn regex_word_mask_at(values: Array RegexCodePoint, idx: i32) -> i32 {
+  mask := if regex_word_at(values, idx - 1) != regex_word_at(values, idx) { REGEX_WORD_ASCII } else { REGEX_WORD_ASCII_NOT }
+  mask + (if regex_unicode_word_at(values, idx - 1) != regex_unicode_word_at(values, idx) { REGEX_WORD_UNICODE } else { REGEX_WORD_UNICODE_NOT })
+}
+
+## Whether `\b` (`\B` when `negated`), ASCII or Unicode, holds under `mask`.
+fn regex_word_test(mask: i32, negated: bool, unicode: bool) -> bool {
+  flag := if unicode {
+    if negated { REGEX_WORD_UNICODE_NOT } else { REGEX_WORD_UNICODE }
+  } else {
+    if negated { REGEX_WORD_ASCII_NOT } else { REGEX_WORD_ASCII }
+  }
+  (mask .& flag) != 0
 }
 
 ## Index of the first scalar whose UTF-8 bytes end after byte `start`
@@ -550,9 +334,9 @@ struct RegexSearch {
   bytes: Array u8,
   values: Array RegexCodePoint,
   input_end: i32,
-  threads: RegexNFAThreads,
-  spare_threads: RegexNFAThreads,
-  scratch: RegexNFAThreads,
+  pike_threads: RegexPikeThreads,
+  pike_spare: RegexPikeThreads,
+  pike_stack: RegexPikeStack,
   initial_captures: Array RegexCaptureTag,
   fast_threads: RegexFastThreads,
   fast_spare: RegexFastThreads,
@@ -574,9 +358,9 @@ fn regex_search_new(nfa: NFA, capture_count: i32, haystack: String) -> RegexSear
     bytes,
     values,
     input_end: regex_codepoints_end(values),
-    threads: regex_nfa_threads_new(nfa.state_count),
-    spare_threads: regex_nfa_threads_new(nfa.state_count),
-    scratch: regex_nfa_threads_new(4),
+    pike_threads: regex_pike_threads_new(nfa.state_count),
+    pike_spare: regex_pike_threads_new(nfa.state_count),
+    pike_stack: regex_pike_stack_new(),
     initial_captures: regex_nfa_new_captures(capture_count),
     fast_threads: regex_fast_threads_new(nfa.state_count),
     fast_spare: regex_fast_threads_new(nfa.state_count),
@@ -607,7 +391,8 @@ fn find_nfa_span(nfa: NFA, index: RegexNFAIndex, haystack: String, start: i32, c
   regex_search_find(regex_search_new(nfa, capture_count, haystack), nfa, index, start)
 }
 
-## Leftmost-longest match starting at or after byte `start`.
+## The leftmost-first match starting at or after byte `start`: the leftmost
+## start, and at that start the match the pattern prefers (spec 14.2.3).
 fn regex_search_find(search: RegexSearch, nfa: NFA, index: RegexNFAIndex, start: i32) -> ?RegexNFAMatch {
   if index.fast.enabled {
     if search.values.len() < search.dfa_min_scalars { return regex_fast_find(search, index.fast, nfa, start) }
@@ -621,104 +406,5 @@ fn regex_search_find(search: RegexSearch, nfa: NFA, index: RegexNFAIndex, start:
     }
     return regex_dfa_find(search, dfa, index.fast, nfa, start)
   }
-  regex_search_find_general(search, nfa, index, start)
-}
-
-## The general engine behind `regex_search_find`: tracks captures per thread.
-fn regex_search_find_general(search: RegexSearch, nfa: NFA, index: RegexNFAIndex, start: i32) -> ?RegexNFAMatch {
-  values := search.values
-  idx := regex_input_start_index(values, start)
-  input_end := search.input_end
-  threads := search.threads
-  spare_threads := search.spare_threads
-  threads.used = 0
-  spare_threads.used = 0
-  scratch := search.scratch
-  initial_captures := search.initial_captures
-  found := false
-  best_start := 0
-  best_end := 0
-  best_captures := initial_captures
-
-  loop {
-    boundary := input_end
-    if idx < values.len() { boundary = values.read_slot(idx).start }
-    at_line_start := idx == 0
-    if idx > 0 && regex_is_newline(values.read_slot(idx - 1).value) {
-      at_line_start = true
-    }
-    at_line_end := false
-    if idx < values.len() && regex_is_newline(values.read_slot(idx).value) {
-      at_line_end = true
-    }
-    word_boundary := regex_word_at(values, idx - 1) != regex_word_at(values, idx)
-    regex_nfa_add_closure(
-      nfa, index, scratch,
-      threads,
-      nfa.start_state,
-      boundary,
-      initial_captures,
-      boundary,
-      input_end,
-      at_line_start,
-      at_line_end,
-      word_boundary,
-      !word_boundary
-    )
-
-    regex_nfa_accepting_thread(nfa, threads) match {
-      case nil => {},
-      case accepted_idx: i32 => {
-        accepted_start := threads.starts.read_slot(accepted_idx)
-        if !found || accepted_start < best_start {
-          found = true
-          best_start = accepted_start
-          best_end = boundary
-          best_captures = regex_nfa_clone_captures(threads.captures.read_slot(accepted_idx))
-        }
-      }
-    }
-
-    if idx >= values.len() { break }
-    value := values.read_slot(idx)
-    next_line_start := regex_is_newline(value.value)
-    next_line_end := false
-    if idx + 1 < values.len() && regex_is_newline(values.read_slot(idx + 1).value) {
-      next_line_end = true
-    }
-    next_word_boundary := regex_word_at(values, idx) != regex_word_at(values, idx + 1)
-    previous_threads := threads
-    threads = regex_nfa_move(nfa, index, scratch, threads, spare_threads, value.value, value.end, input_end, next_line_start, next_line_end, next_word_boundary, !next_word_boundary)
-    spare_threads = previous_threads
-    regex_nfa_accepting_thread(nfa, threads) match {
-      case nil => {},
-      case accepted_idx: i32 => {
-        accepted_start := threads.starts.read_slot(accepted_idx)
-        if !found || accepted_start < best_start {
-          found = true
-          best_start = accepted_start
-          best_end = value.end
-          best_captures = regex_nfa_clone_captures(threads.captures.read_slot(accepted_idx))
-        } elsif accepted_start == best_start {
-          best_end = value.end
-          best_captures = regex_nfa_clone_captures(threads.captures.read_slot(accepted_idx))
-        }
-      }
-    }
-    if found && !regex_nfa_has_thread_start(threads, best_start) {
-      return RegexNFAMatch {
-        span: RegexByteSpan { start: best_start, end: best_end },
-        captures: best_captures
-      }
-    }
-    idx = idx + 1
-  }
-
-  if found {
-    return RegexNFAMatch {
-      span: RegexByteSpan { start: best_start, end: best_end },
-      captures: best_captures
-    }
-  }
-  nil
+  regex_pike_find(search, nfa, index, start)
 }

@@ -1,19 +1,38 @@
 package regex
 
 import able.kernel.{Array, __able_char_from_codepoint}
+import able.text.string.{StringBuilder}
+import able.text.unicode_props.{unicode_props_ranges, unicode_word_ranges, unicode_digit_ranges, unicode_space_ranges}
 
 ## Backslash escapes follow RE2 (spec 14.2 "RE2-style"):
-## - `\d \w \s` are the ASCII classes `[0-9]`, `[0-9A-Za-z_]` and `[\t\n\f\r ]`;
-##   `\D \W \S` are their complements over all Unicode scalars.
-## - `\b` / `\B` assert an ASCII word boundary / non-boundary; `\A` / `\z`
-##   assert the absolute start / end of the text regardless of `multiline`.
+## - `\d \w \s` are Unicode-aware by default: decimal digits (`Nd`); letters,
+##   marks, decimal digits and connector punctuation; White_Space. Under
+##   `(?-u)` (or `unicode=false`) they are the ASCII classes `[0-9]`,
+##   `[0-9A-Za-z_]` and `[\t\n\f\r ]`. `\D \W \S` are their complements.
+## - `\p{Name}` / `\pN` match a general category (`L`, `Lu`, `Nd`, ...; `C`
+##   includes the unassigned `Cn`), a script (`Greek`, `Han`, ...) or `Any`;
+##   `\P{Name}` and `\p{^Name}` match the complement. Names are case-sensitive.
+## - `\b` / `\B` assert a word boundary / non-boundary, with word characters
+##   as for `\w`; `\A` / `\z` assert the absolute start / end of the text
+##   regardless of `multiline`.
 ## - `\t \n \r \f \v \a`, `\xHH`, `\x{H...}` and octal `\0`, `\0o`, `\0oo` name scalars.
 ## - Any escaped ASCII punctuation or symbol is itself.
-## - Backreferences (`\1`..`\9`, `\k<name>`) and Unicode properties (`\p`, `\P`)
-##   are `RegexUnsupportedFeature`; every other escape is `RegexInvalidPattern`.
+## - Backreferences (`\1`..`\9`, `\k<name>`) are `RegexUnsupportedFeature`;
+##   every other escape is `RegexInvalidPattern`.
+
+## Flags in effect while parsing: `fold` is case-insensitive matching (from
+## the options), `unicode` the `u` flag (options, `(?u)`, `(?-u)`). A group
+## parses with its own copy, so a flag set inside it ends at its `)`.
+struct RegexParseFlags { fold: bool, unicode: bool }
+
+fn regex_flags_copy(flags: RegexParseFlags) -> RegexParseFlags {
+  RegexParseFlags { fold: flags.fold, unicode: flags.unicode }
+}
 
 struct RegexEscapeChar { value: char, next: i32 }
-struct RegexEscapeClass { ranges: Array RegexCharRange, next: i32 }
+## A class escape: `ranges` (sorted, disjoint scalars), or their complement
+## when `negated`.
+struct RegexEscapeClass { ranges: Array RegexCharRange, negated: bool, next: i32 }
 struct RegexEscapeAssertion { atom: RegexAtom, next: i32 }
 
 union RegexEscape = RegexEscapeChar | RegexEscapeClass | RegexEscapeAssertion
@@ -79,14 +98,102 @@ fn regex_push_scalar_range(result: Array RegexCharRange, start: i32, finish: i32
   if finish > 0xDFFF { result.push(regex_range(0xE000, finish)) }
 }
 
-fn regex_perl_class(letter: i32, fold: bool) -> ?Array RegexCharRange {
-  if letter == 100 { return regex_digit_ranges() }
-  if letter == 68 { return regex_complement_ranges(regex_digit_ranges()) }
-  if letter == 115 { return regex_space_ranges() }
-  if letter == 83 { return regex_complement_ranges(regex_space_ranges()) }
-  if letter == 119 { return regex_word_ranges(false) }
-  if letter == 87 { return regex_complement_ranges(regex_word_ranges(fold)) }
+## Flat `[first, last]` code-point pairs as scalar ranges, without surrogates.
+fn regex_ranges_from_flat(flat: Array i32) -> Array RegexCharRange {
+  result: Array RegexCharRange := Array.with_capacity(flat.len() // 2 + 1)
+  idx := 0
+  while idx + 1 < flat.len() {
+    regex_push_scalar_range(result, flat.read_slot(idx), flat.read_slot(idx + 1))
+    idx = idx + 2
+  }
+  result
+}
+
+## `\d \w \s` (lowercase `letter`) and their complements (uppercase) as a
+## class escape. ASCII `\W` lists, under case folding, the scalars whose
+## fold cycle meets `\w` (see `regex_word_ranges`) so that in a bracket class
+## its complement stays disjoint from `\w`.
+fn regex_perl_class(letter: i32, flags: RegexParseFlags, next: i32) -> ?RegexEscapeClass {
+  if letter == 100 || letter == 68 {
+    ranges := if flags.unicode { regex_ranges_from_flat(unicode_digit_ranges()) } else { regex_digit_ranges() }
+    return RegexEscapeClass { ranges, negated: letter == 68, next }
+  }
+  if letter == 115 || letter == 83 {
+    ranges := if flags.unicode { regex_ranges_from_flat(unicode_space_ranges()) } else { regex_space_ranges() }
+    return RegexEscapeClass { ranges, negated: letter == 83, next }
+  }
+  if letter == 119 {
+    ranges := if flags.unicode { regex_ranges_from_flat(unicode_word_ranges()) } else { regex_word_ranges(false) }
+    return RegexEscapeClass { ranges, negated: false, next }
+  }
+  if letter == 87 {
+    ranges := if flags.unicode { regex_ranges_from_flat(unicode_word_ranges()) } else { regex_word_ranges(flags.fold) }
+    return RegexEscapeClass { ranges, negated: true, next }
+  }
   nil
+}
+
+## Whether `name` may follow `\p`: a general category, a script or `Any`. The
+## generated tables also hold `Word` and `White_Space`, which back `\w` and
+## `\s` but are not property names here.
+fn regex_property_name_allowed(name: String) -> bool {
+  name != "Word" && name != "White_Space"
+}
+
+## `\pN`, `\p{Name}`, `\p{^Name}` and the `\P` forms. `start` indexes the
+## `p` or `P`; `source` is the backslash.
+fn parse_regex_property_escape(
+  chars: Array RegexCodePoint,
+  start: i32,
+  source: RegexCodePoint
+) -> RegexEscapeClass | RegexInvalidPattern {
+  negated := regex_char_codepoint(chars.read_slot(start).value) == 80
+  idx := start + 1
+  if idx >= chars.len() {
+    return invalid_pattern("missing Unicode property name", source.start, chars.read_slot(start).end)
+  }
+  name := ""
+  last := chars.read_slot(idx)
+  if regex_char_codepoint(last.value) == 123 {
+    idx = idx + 1
+    if idx < chars.len() && regex_char_codepoint(chars.read_slot(idx).value) == 94 {
+      negated = !negated
+      idx = idx + 1
+    }
+    first := idx
+    loop {
+      if idx >= chars.len() {
+        return invalid_pattern("unterminated Unicode property name", source.start, regex_codepoints_end(chars))
+      }
+      if regex_char_codepoint(chars.read_slot(idx).value) == 125 { break }
+      idx = idx + 1
+    }
+    last = chars.read_slot(idx)
+    name = regex_codepoints_text(chars, first, idx)
+  } else {
+    name = regex_codepoints_text(chars, idx, idx + 1)
+  }
+  if !regex_property_name_allowed(name) {
+    return invalid_pattern(`unknown Unicode property \`${name}\``, source.start, last.end)
+  }
+  unicode_props_ranges(name) match {
+    case flat: Array i32 => RegexEscapeClass { ranges: regex_ranges_from_flat(flat), negated, next: idx + 1 },
+    case nil => invalid_pattern(`unknown Unicode property \`${name}\``, source.start, last.end)
+  }
+}
+
+## The pattern text of `chars[first .. end)`.
+fn regex_codepoints_text(chars: Array RegexCodePoint, first: i32, end: i32) -> String {
+  builder := StringBuilder.with_capacity(end - first)
+  idx := first
+  while idx < end {
+    builder.push_char(chars.read_slot(idx).value)
+    idx = idx + 1
+  }
+  builder.finish() match {
+    case text: String => text,
+    case _ => ""
+  }
 }
 
 fn regex_hex_value(codepoint: i32) -> i32 {
@@ -171,13 +278,13 @@ fn regex_control_escape(letter: i32) -> i32 {
 }
 
 ## Parses the escape whose backslash is at `start`. `in_class` rejects the
-## zero-width assertions; `fold` (case-insensitive) selects the folded
-## complement for `\W`.
+## zero-width assertions; `flags` select Unicode or ASCII classes and the
+## folded complement for ASCII `\W`.
 fn parse_regex_escape(
   chars: Array RegexCodePoint,
   start: i32,
   in_class: bool,
-  fold: bool
+  flags: RegexParseFlags
 ) -> RegexEscape | RegexInvalidPattern | RegexUnsupportedFeature {
   source := chars.read_slot(start)
   idx := start + 1
@@ -188,8 +295,8 @@ fn parse_regex_escape(
   letter := regex_char_codepoint(escaped.value)
   next := idx + 1
 
-  regex_perl_class(letter, fold) match {
-    case ranges: Array RegexCharRange => { return RegexEscapeClass { ranges, next } },
+  regex_perl_class(letter, flags, next) match {
+    case escaped: RegexEscapeClass => { return escaped },
     case nil => {}
   }
   control := regex_control_escape(letter)
@@ -202,7 +309,7 @@ fn parse_regex_escape(
     }
     if letter == 65 { return RegexEscapeAssertion { atom: RegexTextStartAtom {}, next } }
     if letter == 122 { return RegexEscapeAssertion { atom: RegexTextEndAtom {}, next } }
-    return RegexEscapeAssertion { atom: RegexWordBoundaryAtom { negated: letter == 66 }, next }
+    return RegexEscapeAssertion { atom: RegexWordBoundaryAtom { negated: letter == 66, unicode: flags.unicode }, next }
   }
   if letter == 120 {
     return parse_regex_hex_escape(chars, idx, source)
@@ -217,10 +324,7 @@ fn parse_regex_escape(
     }
   }
   if letter == 112 || letter == 80 {
-    return RegexUnsupportedFeature {
-      message: "regex Unicode property classes are not supported",
-      hint: "use explicit character ranges"
-    }
+    return parse_regex_property_escape(chars, idx, source)
   }
   if letter < 128 && !regex_is_ascii_alnum(letter) {
     return RegexEscapeChar { value: escaped.value, next }

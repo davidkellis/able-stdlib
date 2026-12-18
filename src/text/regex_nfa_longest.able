@@ -1,0 +1,227 @@
+package regex
+
+import able.kernel.{Array}
+import able.text.automata.{NFA, NFAEpsilon, NFAStartAnchor, NFAEndAnchor, NFALineStartAnchor, NFALineEndAnchor, NFAWordBoundary, NFAGroupStart, NFAGroupEnd, NFAChar, NFASimpleFoldChar, NFAAny, NFACharSet, NFASimpleFoldCharSet}
+
+## Leftmost-longest thread sets, used by `RegexSet` (spec 14.2.4: the
+## leftmost start, then its longest end) and the streaming `RegexScanner`.
+## Each live NFA state keeps the earliest start that reaches it, whatever the
+## order threads arrive in. `Regex` searches use the priority-ordered
+## (leftmost-first) engine in regex_pike.able instead.
+##
+## `word` is a mask of `REGEX_WORD_*` flags describing the position (see
+## `regex_word_mask`).
+
+fn regex_nfa_upsert_thread(
+  threads: RegexNFAThreads,
+  scratch: RegexNFAThreads,
+  state: i32,
+  start: i32,
+  captures: Array RegexCaptureTag
+) -> void {
+  target_idx := threads.used
+  idx := 0
+  loop {
+    if idx >= threads.used { break }
+    if threads.states.read_slot(idx) == state {
+      if threads.starts.read_slot(idx) <= start { return }
+      target_idx = idx
+      break
+    }
+    idx = idx + 1
+  }
+
+  if target_idx < threads.states.len() {
+    threads.states.write_slot(target_idx, state)
+    threads.starts.write_slot(target_idx, start)
+    threads.captures.write_slot(target_idx, captures)
+  } else {
+    threads.states.push(state)
+    threads.starts.push(start)
+    threads.captures.push(captures)
+  }
+  if target_idx == threads.used { threads.used = threads.used + 1 }
+
+  scratch_idx := scratch.used
+  if scratch_idx < scratch.states.len() {
+    scratch.states.write_slot(scratch_idx, state)
+    scratch.starts.write_slot(scratch_idx, start)
+    scratch.captures.write_slot(scratch_idx, captures)
+  } else {
+    scratch.states.push(state)
+    scratch.starts.push(start)
+    scratch.captures.push(captures)
+  }
+  scratch.used = scratch.used + 1
+}
+
+fn regex_nfa_add_closure(
+  nfa: NFA,
+  index: RegexNFAIndex,
+  scratch: RegexNFAThreads,
+  threads: RegexNFAThreads,
+  state: i32,
+  start: i32,
+  captures: Array RegexCaptureTag,
+  boundary: i32,
+  input_end: i32,
+  at_line_start: bool,
+  at_line_end: bool,
+  word: i32
+) -> void {
+  scratch.used = 0
+  regex_nfa_upsert_thread(threads, scratch, state, start, captures)
+  loop {
+    if scratch.used == 0 { break }
+    scratch.used = scratch.used - 1
+    current_idx := scratch.used
+    current_state := scratch.states.read_slot(current_idx)
+    current_start := scratch.starts.read_slot(current_idx)
+    current_captures := scratch.captures.read_slot(current_idx)
+    transition_idx := index.transition_offsets.read_slot(current_state + 1) - 1
+    transition_start := index.transition_offsets.read_slot(current_state)
+    loop {
+      if transition_idx < transition_start { break }
+      transition := nfa.transitions.read_slot(index.transition_indices.read_slot(transition_idx))
+      transition.symbol match {
+        case NFAEpsilon {} => {
+          regex_nfa_upsert_thread(threads, scratch, transition.to, current_start, current_captures)
+        },
+        case NFAStartAnchor {} => {
+          if boundary == 0 {
+            regex_nfa_upsert_thread(threads, scratch, transition.to, current_start, current_captures)
+          }
+        },
+        case NFAEndAnchor {} => {
+          if boundary == input_end {
+            regex_nfa_upsert_thread(threads, scratch, transition.to, current_start, current_captures)
+          }
+        },
+        case NFALineStartAnchor {} => {
+          if at_line_start {
+            regex_nfa_upsert_thread(threads, scratch, transition.to, current_start, current_captures)
+          }
+        },
+        case NFALineEndAnchor {} => {
+          if at_line_end {
+            regex_nfa_upsert_thread(threads, scratch, transition.to, current_start, current_captures)
+          }
+        },
+        case NFAWordBoundary { negated, unicode } => {
+          if regex_word_test(word, negated, unicode) {
+            regex_nfa_upsert_thread(threads, scratch, transition.to, current_start, current_captures)
+          }
+        },
+        case NFAGroupStart { group_index } => {
+          tagged := regex_nfa_capture_start(current_captures, group_index, boundary)
+          regex_nfa_upsert_thread(threads, scratch, transition.to, current_start, tagged)
+        },
+        case NFAGroupEnd { group_index } => {
+          tagged := regex_nfa_capture_end(current_captures, group_index, boundary)
+          regex_nfa_upsert_thread(threads, scratch, transition.to, current_start, tagged)
+        },
+        case _ => {}
+      }
+      transition_idx = transition_idx - 1
+    }
+  }
+}
+
+fn regex_nfa_move(
+  nfa: NFA,
+  index: RegexNFAIndex,
+  scratch: RegexNFAThreads,
+  threads: RegexNFAThreads,
+  next: RegexNFAThreads,
+  value: char,
+  boundary: i32,
+  input_end: i32,
+  at_line_start: bool,
+  at_line_end: bool,
+  word: i32
+) -> RegexNFAThreads {
+  next.used = 0
+  thread_idx := 0
+  loop {
+    if thread_idx >= threads.used { break }
+    current_state := threads.states.read_slot(thread_idx)
+    current_start := threads.starts.read_slot(thread_idx)
+    current_captures := threads.captures.read_slot(thread_idx)
+    transition_idx := index.transition_offsets.read_slot(current_state)
+    transition_end := index.transition_offsets.read_slot(current_state + 1)
+    loop {
+      if transition_idx >= transition_end { break }
+      transition := nfa.transitions.read_slot(index.transition_indices.read_slot(transition_idx))
+      transition.symbol match {
+        case NFAChar { value::symbol } => {
+          if symbol == value {
+            regex_nfa_add_closure(nfa, index, scratch, next, transition.to, current_start, current_captures, boundary, input_end, at_line_start, at_line_end, word)
+          }
+        },
+        case NFASimpleFoldChar { value::symbol } => {
+          if regex_simple_fold_equal(symbol, value) {
+            regex_nfa_add_closure(nfa, index, scratch, next, transition.to, current_start, current_captures, boundary, input_end, at_line_start, at_line_end, word)
+          }
+        },
+        case NFAAny { include_newline } => {
+          if include_newline || regex_char_codepoint(value) != 10 {
+            regex_nfa_add_closure(nfa, index, scratch, next, transition.to, current_start, current_captures, boundary, input_end, at_line_start, at_line_end, word)
+          }
+        },
+        case NFACharSet { chars, ranges, negated } => {
+          if regex_nfa_char_set_matches(chars, ranges, negated, value) {
+            regex_nfa_add_closure(nfa, index, scratch, next, transition.to, current_start, current_captures, boundary, input_end, at_line_start, at_line_end, word)
+          }
+        },
+        case NFASimpleFoldCharSet { chars, ranges, negated } => {
+          if regex_simple_fold_char_set_matches(chars, ranges, negated, value) {
+            regex_nfa_add_closure(nfa, index, scratch, next, transition.to, current_start, current_captures, boundary, input_end, at_line_start, at_line_end, word)
+          }
+        },
+        case _ => {}
+      }
+      transition_idx = transition_idx + 1
+    }
+    thread_idx = thread_idx + 1
+  }
+  next
+}
+
+fn regex_nfa_accepts_state(nfa: NFA, state: i32) -> bool {
+  idx := 0
+  loop {
+    if idx >= nfa.accept_states.len() { break }
+    if nfa.accept_states.read_slot(idx) == state { return true }
+    idx = idx + 1
+  }
+  false
+}
+
+fn regex_nfa_accepting_thread(nfa: NFA, threads: RegexNFAThreads) -> ?i32 {
+  result: ?i32 := nil
+  idx := 0
+  loop {
+    if idx >= threads.used { break }
+    if regex_nfa_accepts_state(nfa, threads.states.read_slot(idx)) {
+      result match {
+        case nil => result = idx,
+        case existing_idx: i32 => {
+          if threads.starts.read_slot(idx) < threads.starts.read_slot(existing_idx) { result = idx }
+        }
+      }
+    }
+    idx = idx + 1
+  }
+  result
+}
+
+fn regex_nfa_has_thread_start(threads: RegexNFAThreads, start: i32) -> bool {
+  idx := 0
+  loop {
+    if idx >= threads.used { break }
+    if threads.starts.read_slot(idx) == start { return true }
+    idx = idx + 1
+  }
+  false
+}
+

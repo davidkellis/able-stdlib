@@ -5,9 +5,13 @@ import able.kernel.{Array}
 
 ## RegexNFAIndex is an immutable execution plan built with a compiled regex.
 ## Public NFA snapshots remain mutable and deliberately do not retain this cache.
+## `transition_offsets[s] .. transition_offsets[s + 1]` index, in
+## `transition_indices`, state `s`'s transitions in the NFA's order, which is
+## their priority order. `accepting[s]` tells accepting states apart.
 struct RegexNFAIndex {
   transition_offsets: Array i32,
   transition_indices: Array i32,
+  accepting: Array bool,
   fast: RegexFastPlan
 }
 
@@ -59,9 +63,17 @@ fn regex_nfa_transition_index(nfa: NFA) -> RegexNFAIndex {
     cursors.write_slot(source, slot + 1)
     idx = idx + 1
   }
+  accepting := regex_fast_filled_bools(nfa.state_count)
+  idx = 0
+  while idx < nfa.accept_states.len() {
+    state := nfa.accept_states.read_slot(idx)
+    if state >= 0 && state < nfa.state_count { accepting.write_slot(state, true) }
+    idx = idx + 1
+  }
   RegexNFAIndex {
     transition_offsets: offsets,
     transition_indices: indices,
+    accepting,
     fast: regex_fast_plan(nfa, offsets, indices)
   }
 }

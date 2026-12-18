@@ -1,0 +1,136 @@
+package regex_leftmost_first_specs
+
+import able.spec.*
+import able.kernel.{Array}
+import able.core.interfaces.{Error}
+import able.text.regex.{Match, Regex, ReplacementLiteral, Span}
+
+## Leftmost-first matching (spec 14.2.3), in the style of Go's regexp
+## find_test.go: a pattern, a text, and the expected first match as
+## "text@start-end" followed by each group's "start-end" ("-" when the group
+## did not participate). Expectations come from the rule, worked by hand:
+## the leftmost start wins; at that start, the first alternative that leads
+## to a match wins, greedy repeats take as many as still allow a match and
+## lazy ones as few.
+
+fn group_span(span: ?Span) -> String {
+  span match {
+    case nil => "-",
+    case found: Span => `${found.start}-${found.end}`
+  }
+}
+
+fn first(pattern: String, haystack: String) -> String {
+  Regex.compile(pattern) match {
+    case regex: Regex => regex.match(haystack) match {
+      case nil => "none",
+      case found: Match => {
+        parts: Array String := Array.new()
+        parts.push(`${found.matched}@${found.span.start}-${found.span.end}`)
+        idx := 0
+        while idx < found.groups.len() {
+          parts.push(group_span(found.groups.read_slot(idx).span))
+          idx = idx + 1
+        }
+        parts.join(" ")
+      }
+    },
+    case err: Error => `error ${err.message()}`
+  }
+}
+
+fn all(pattern: String, haystack: String) -> String {
+  Regex.compile(pattern) match {
+    case regex: Regex => {
+      found: Array String := Array.new()
+      for item in regex.find_all(haystack) { found.push(`${item.matched}@${item.span.start}`) }
+      found.join(",")
+    },
+    case err: Error => `error ${err.message()}`
+  }
+}
+
+describe("Regex leftmost-first alternation") { suite =>
+  suite.it("tries alternatives left to right at the leftmost start") { _ctx =>
+    expect(first("a|ab", "ab")).to(eq("a@0-1"))
+    expect(first("ab|a", "ab")).to(eq("ab@0-2"))
+    expect(first("a|ab|abc", "abcd")).to(eq("a@0-1"))
+    expect(first("abc|ab|a", "abcd")).to(eq("abc@0-3"))
+    expect(first("x*|y", "y")).to(eq("@0-0"))
+    expect(first("|a", "a")).to(eq("@0-0"))
+    expect(first("a|", "a")).to(eq("a@0-1"))
+  }
+
+  suite.it("lets the leftmost start beat a preferred alternative") { _ctx =>
+    expect(first("b|ab", "ab")).to(eq("ab@0-2"))
+    expect(first("ab|b", "xb")).to(eq("b@1-2"))
+    expect(first("abcd|bc", "abce abcd")).to(eq("bc@1-3"))
+  }
+
+  suite.it("falls through to a later alternative when the first cannot finish") { _ctx =>
+    expect(first("(?:a|ab)c", "abc")).to(eq("abc@0-3"))
+    expect(first("(a|ab)(c|bcd)(d*)", "abcd")).to(eq("abcd@0-4 0-1 1-4 4-4"))
+    expect(first("(a|ab)(c|bcd)", "abc")).to(eq("abc@0-3 0-2 2-3"))
+    expect(first("(a)|b", "b")).to(eq("b@0-1 -"))
+  }
+
+  suite.it("applies the order to every search of find_all, replace and split") { _ctx =>
+    expect(all("foo|foobar", "foobar foo")).to(eq("foo@0,foo@7"))
+    Regex.compile("a|ab") match {
+      case regex: Regex => {
+        regex.replace("abab", ReplacementLiteral { value: "X" }) match {
+          case text: String => expect(text).to(eq("XbXb")),
+          case err: Error => { raise err }
+        }
+      },
+      case err: Error => { raise err }
+    }
+    Regex.compile(",|, ") match {
+      case regex: Regex => expect(regex.split("a, b,c", nil).join("|")).to(eq("a| b|c")),
+      case err: Error => { raise err }
+    }
+  }
+}
+
+describe("Regex greedy and lazy repetition") { suite =>
+  suite.it("takes as many repetitions as it can when greedy") { _ctx =>
+    expect(first("a+", "baaab")).to(eq("aaa@1-4"))
+    expect(first("a{2,4}", "aaaaa")).to(eq("aaaa@0-4"))
+    expect(first("<.+>", "<a><b>")).to(eq("<a><b>@0-6"))
+    expect(first("a.*b", "aXbXb")).to(eq("aXbXb@0-5"))
+    expect(first("(a*)(a*)", "aa")).to(eq("aa@0-2 0-2 2-2"))
+  }
+
+  suite.it("takes as few repetitions as it can when lazy") { _ctx =>
+    expect(first("a+?", "baaab")).to(eq("a@1-2"))
+    expect(first("a*?", "aaa")).to(eq("@0-0"))
+    expect(first("a??", "a")).to(eq("@0-0"))
+    expect(first("a{2,4}?", "aaaaa")).to(eq("aa@0-2"))
+    expect(first("a{2,}?", "aaaa")).to(eq("aa@0-2"))
+    expect(first("<.+?>", "<a><b>")).to(eq("<a>@0-3"))
+    expect(first("a.*?b", "aXbXb")).to(eq("aXb@0-3"))
+    expect(first("\\d+?\\d", "123")).to(eq("12@0-2"))
+  }
+
+  suite.it("still extends a lazy repeat when the rest needs it") { _ctx =>
+    expect(first("a*?b", "aab")).to(eq("aab@0-3"))
+    expect(first("(a+?)(a*)", "aaa")).to(eq("aaa@0-3 0-1 1-3"))
+    expect(first("(a*?)(a*)", "aa")).to(eq("aa@0-2 0-0 0-2"))
+    expect(first("^(.*?)(\\d*)$", "ab12")).to(eq("ab12@0-4 0-2 2-4"))
+    expect(first("(a|b)*?c", "abc")).to(eq("abc@0-3 1-2"))
+    expect(first("a.*?b$", "aXbXb")).to(eq("aXbXb@0-5"))
+  }
+
+  suite.it("repeats lazily through find_all") { _ctx =>
+    expect(all("a+?", "aaa")).to(eq("a@0,a@1,a@2"))
+    expect(all("a*?", "ab")).to(eq("@0,@1,@2"))
+    expect(all("<.+?>", "<a> <bc>")).to(eq("<a>@0,<bc>@4"))
+  }
+
+  suite.it("treats a ? after any quantifier as the lazy marker") { _ctx =>
+    expect(first("ab{1,3}?", "abbb")).to(eq("ab@0-2"))
+    expect(first("a(?:b|c)+?", "abcb")).to(eq("ab@0-2"))
+    expect(first("a??b", "ab")).to(eq("ab@0-2"))
+    expect(first("a???", "a")).to(eq("error quantifier missing atom"))
+  }
+}

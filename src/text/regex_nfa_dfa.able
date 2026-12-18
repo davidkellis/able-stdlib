@@ -4,15 +4,18 @@ import able.kernel.{Array}
 import able.collections.hash_map.{HashMap}
 import able.text.automata.{NFA}
 
-## A lazily built DFA over the capture-free fast path's thread sets, private
-## to one search. The fast path keeps, for each live NFA state, the earliest
-## start that reaches it. Grouping live states by that start gives an ordered
-## list of disjoint groups (earliest start first); the groups alone, without
-## the start offsets, decide everything a step does: which states a scalar
-## leads to, which groups survive, which group accepts first. A DFA state is
-## such a group list, and the search carries the start offset of each group
-## beside it. A step on an ASCII scalar is a table lookup once seen; other
-## scalars compute the step and look its target up by key.
+## A lazily built DFA over the capture-free fast path's thread lists, private
+## to one search. The fast path keeps live NFA states in priority order, each
+## with its start; states with one start are contiguous, earliest start
+## first. Cutting the list into groups by start gives an ordered list of
+## disjoint groups, each an ordered state list; the groups alone, without the
+## start offsets, decide everything a step does: which states a scalar leads
+## to and in what order, which groups survive, which group accepts first. A
+## DFA state is such a group list, cut after its first accepting NFA state
+## (the leftmost-first engine drops every lower-priority thread there, RE2's
+## approach), and the search carries the start offset of each group beside
+## it. A step on an ASCII scalar is a table lookup once seen; other scalars
+## compute the step and look its target up by key.
 ##
 ## The cache is reset when it reaches `max_states`, so memory stays bounded
 ## and a pathological pattern costs about what the fast path costs.
@@ -108,7 +111,7 @@ fn regex_dfa_key(groups: Array (Array i32)) -> String {
   parts.join("|")
 }
 
-## The id of the state with these groups (each sorted), adding it when new.
+## The id of the state with these groups (in priority order), adding it when new.
 ## Adding to a full cache resets it first, which bumps `epoch`.
 fn regex_dfa_intern(dfa: RegexDfa, plan: RegexFastPlan, groups: Array (Array i32)) -> i32 {
   key := regex_dfa_key(groups)
@@ -153,18 +156,25 @@ fn regex_dfa_intern(dfa: RegexDfa, plan: RegexFastPlan, groups: Array (Array i32
   id
 }
 
-fn regex_dfa_sort(values: Array i32) -> void {
-  idx := 1
-  while idx < values.len() {
-    value := values.read_slot(idx)
-    slot := idx - 1
-    while slot >= 0 && values.read_slot(slot) > value {
-      values.write_slot(slot + 1, values.read_slot(slot))
-      slot = slot - 1
-    }
-    values.write_slot(slot + 1, value)
+## Index of the first accepting state in `states`, or -1.
+fn regex_dfa_first_accepting(plan: RegexFastPlan, states: Array i32) -> i32 {
+  idx := 0
+  while idx < states.len() {
+    if plan.accepting.read_slot(states.read_slot(idx)) { return idx }
     idx = idx + 1
   }
+  -1
+}
+
+## `states` without the states after index `last`.
+fn regex_dfa_truncate(states: Array i32, last: i32) -> Array i32 {
+  kept: Array i32 := Array.with_capacity(last + 1)
+  idx := 0
+  while idx <= last {
+    kept.push(states.read_slot(idx))
+    idx = idx + 1
+  }
+  kept
 }
 
 fn regex_dfa_next_stamp(dfa: RegexDfa) -> i32 {
@@ -196,9 +206,10 @@ fn regex_dfa_claim_closure(dfa: RegexDfa, plan: RegexFastPlan, out: Array i32, s
   }
 }
 
-## Consumes `value` (scalar `code`) from every group, with zero-width edges
-## taken in the next position's `context`. Earlier groups claim states first,
-## as the earliest start wins in the fast path.
+## Consumes `value` (scalar `code`) from every group in priority order, with
+## zero-width edges taken in the next position's `context`. Earlier threads
+## claim states first, as in the fast path. The result is cut after its first
+## accepting state.
 fn regex_dfa_step_move(dfa: RegexDfa, plan: RegexFastPlan, nfa: NFA, groups: Array (Array i32), value: char, code: i32, context: i32) -> RegexDfaStep {
   stamp := regex_dfa_next_stamp(dfa)
   out: Array (Array i32) := Array.new()
@@ -224,7 +235,12 @@ fn regex_dfa_step_move(dfa: RegexDfa, plan: RegexFastPlan, nfa: NFA, groups: Arr
       member = member + 1
     }
     if reached.len() > 0 {
-      regex_dfa_sort(reached)
+      accepting := regex_dfa_first_accepting(plan, reached)
+      if accepting >= 0 {
+        out.push(regex_dfa_truncate(reached, accepting))
+        survivors.push(idx)
+        break
+      }
       out.push(reached)
       survivors.push(idx)
     }
@@ -234,7 +250,9 @@ fn regex_dfa_step_move(dfa: RegexDfa, plan: RegexFastPlan, nfa: NFA, groups: Arr
 }
 
 ## Starts a thread at the start state in `context`: its closure, less the
-## states earlier groups hold, becomes a new last group when not empty.
+## states earlier groups hold and cut after its first accepting state,
+## becomes a new last group when not empty. Callers start no thread in a
+## state that already accepts.
 fn regex_dfa_step_add(dfa: RegexDfa, plan: RegexFastPlan, nfa: NFA, groups: Array (Array i32), context: i32) -> Array (Array i32) {
   stamp := regex_dfa_next_stamp(dfa)
   idx := 0
@@ -250,7 +268,8 @@ fn regex_dfa_step_add(dfa: RegexDfa, plan: RegexFastPlan, nfa: NFA, groups: Arra
   started: Array i32 := Array.new()
   regex_dfa_claim_closure(dfa, plan, started, nfa.start_state, context, stamp)
   if started.len() == 0 { return groups }
-  regex_dfa_sort(started)
+  accepting := regex_dfa_first_accepting(plan, started)
+  if accepting >= 0 { started = regex_dfa_truncate(started, accepting) }
   out: Array (Array i32) := Array.with_capacity(groups.len() + 1)
   idx = 0
   while idx < groups.len() {
@@ -291,7 +310,7 @@ fn regex_dfa_find(search: RegexSearch, dfa: RegexDfa, plan: RegexFastPlan, nfa: 
   known_context := 0
 
   loop {
-    if plan.skip && used == 0 {
+    if plan.skip && used == 0 && !found {
       loop {
         if idx >= count { break }
         code := regex_char_codepoint(values.read_slot(idx).value)
@@ -301,7 +320,8 @@ fn regex_dfa_find(search: RegexSearch, dfa: RegexDfa, plan: RegexFastPlan, nfa: 
     }
     boundary := input_end
     if idx < count { boundary = values.read_slot(idx).start }
-    if !found {
+    accept := dfa.accept_group.read_slot(state)
+    if accept < 0 && !found {
       context := if known_context_idx == idx { known_context } else { regex_fast_context(plan, values, idx, boundary, input_end) }
       slot := state * dfa.contexts + context
       next := dfa.adds.read_slot(slot)
@@ -315,19 +335,17 @@ fn regex_dfa_find(search: RegexSearch, dfa: RegexDfa, plan: RegexFastPlan, nfa: 
         used = used + 1
       }
       state = next
-      accept := dfa.accept_group.read_slot(state)
-      if accept >= 0 {
-        accepted := starts.read_slot(accept)
-        if !found || accepted < best_start {
-          found = true
-          best_start = accepted
-          best_end = boundary
-          best_idx = idx
-        }
-      }
+      accept = dfa.accept_group.read_slot(state)
     }
+    if accept >= 0 {
+      ## Every thread left outranks earlier matches, so this one replaces them.
+      found = true
+      best_start = starts.read_slot(accept)
+      best_end = boundary
+      best_idx = idx
+    }
+    if used == 0 || idx >= count { break }
 
-    if idx >= count { break }
     value := values.read_slot(idx)
     code := regex_char_codepoint(value.value)
     next_context := regex_fast_context(plan, values, idx + 1, value.end, input_end)
@@ -371,29 +389,6 @@ fn regex_dfa_find(search: RegexSearch, dfa: RegexDfa, plan: RegexFastPlan, nfa: 
       used = kept.len()
     }
     state = next
-
-    accept := dfa.accept_group.read_slot(state)
-    if accept >= 0 {
-      accepted := starts.read_slot(accept)
-      if !found || accepted < best_start {
-        found = true
-        best_start = accepted
-        best_end = value.end
-        best_idx = idx + 1
-      } elsif accepted == best_start {
-        best_end = value.end
-        best_idx = idx + 1
-      }
-    }
-    if found {
-      alive := false
-      slot := 0
-      while slot < used {
-        if starts.read_slot(slot) == best_start { alive = true }
-        slot = slot + 1
-      }
-      if !alive { break }
-    }
     idx = idx + 1
   }
 
@@ -402,6 +397,6 @@ fn regex_dfa_find(search: RegexSearch, dfa: RegexDfa, plan: RegexFastPlan, nfa: 
   search.cursor_idx = best_idx
   RegexNFAMatch {
     span: RegexByteSpan { start: best_start, end: best_end },
-    captures: regex_nfa_clone_captures(search.initial_captures)
+    captures: search.initial_captures
   }
 }

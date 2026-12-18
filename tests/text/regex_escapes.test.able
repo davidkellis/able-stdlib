@@ -53,23 +53,30 @@ fn multiline() -> RegexOptions {
 }
 
 describe("Regex Perl classes") { suite =>
-  suite.it("matches ASCII digits with \\d and everything else with \\D") { _ctx =>
+  suite.it("matches decimal digits with \\d and everything else with \\D") { _ctx =>
     expect(first_match("\\d+", "ab12c")).to(eq("12@2-4"))
     expect(first_match("\\D+", "12ab3")).to(eq("ab@2-4"))
-    expect(first_match("\\d", "\u{0663}")).to(eq("none"))
-    expect(first_match("\\D", "\u{0663}")).to(eq("\u{0663}@0-2"))
+    expect(first_match("\\d+", "x\u{0663}4")).to(eq("\u{0663}4@1-4"))
+    expect(first_match("\\D", "\u{0663}")).to(eq("none"))
+    expect(first_match("(?-u)\\d", "\u{0663}")).to(eq("none"))
+    expect(first_match("(?-u)\\D", "\u{0663}")).to(eq("\u{0663}@0-2"))
   }
 
-  suite.it("matches ASCII word characters with \\w and others with \\W") { _ctx =>
+  suite.it("matches word characters with \\w and others with \\W") { _ctx =>
     expect(first_match("\\w+", "  foo_9!")).to(eq("foo_9@2-7"))
     expect(first_match("\\W+", "ab, cd")).to(eq(", @2-4"))
-    expect(first_match("\\w", "\u{e9}")).to(eq("none"))
-    expect(first_match("\\W", "\u{e9}")).to(eq("\u{e9}@0-2"))
+    expect(first_match("\\w+", "na\u{303}ve_\u{663}!")).to(eq("na\u{303}ve_\u{663}@0-9"))
+    expect(first_match("\\w+", "a\u{203F}b")).to(eq("a\u{203F}b@0-5"))
+    expect(first_match("\\w+", "x\u{b2}")).to(eq("x@0-1"))
+    expect(first_match("\\W", "\u{e9}")).to(eq("none"))
+    expect(first_match("(?-u)\\w", "\u{e9}")).to(eq("none"))
+    expect(first_match("(?-u)\\W", "\u{e9}")).to(eq("\u{e9}@0-2"))
   }
 
-  suite.it("matches tab, newline, form feed, carriage return and space with \\s") { _ctx =>
+  suite.it("matches White_Space with \\s, or the ASCII five under (?-u)") { _ctx =>
     expect(first_match("\\s+", "a \t\n\r\u{c}b")).to(eq(" \t\n\r\u{c}@1-6"))
-    expect(first_match("\\s", "\u{b}")).to(eq("none"))
+    expect(first_match("\\s+", "a\u{b}\u{a0}\u{3000}b")).to(eq("\u{b}\u{a0}\u{3000}@1-7"))
+    expect(first_match("(?-u)\\s", "\u{b}\u{a0}")).to(eq("none"))
     expect(first_match("\\S+", "  xy ")).to(eq("xy@2-4"))
   }
 
@@ -81,17 +88,27 @@ describe("Regex Perl classes") { suite =>
     expect(first_match("[\\s\\d]+", "x 1 2y")).to(eq(" 1 2@1-5"))
     expect(first_match("[^\\s\\d]+", " 1x-2")).to(eq("x-@2-4"))
     expect(first_match("[a\\D]", "1a")).to(eq("a@1-2"))
+    expect(first_match("[\\W\\d]+", "\u{e9}\u{663}!")).to(eq("\u{663}!@2-5"))
   }
 
   suite.it("keeps \\W disjoint from \\w under case folding") { _ctx =>
     expect(first_match_with("\\W", "k\u{212a}s\u{17f}!", case_insensitive())).to(eq("!@7-8"))
+    expect(first_match_with("(?-u)\\W", "k\u{212a}s\u{17f}!", case_insensitive())).to(eq("!@7-8"))
+    expect(first_match_with("(?-u)[\\W]", "k\u{212a}!", case_insensitive())).to(eq("!@4-5"))
     expect(first_match_with("\\w+", "\u{212a}\u{17f}", case_insensitive())).to(eq("\u{212a}\u{17f}@0-5"))
-    expect(first_match("\\W", "\u{212a}")).to(eq("\u{212a}@0-3"))
+    expect(first_match_with("(?-u)\\w+", "\u{212a}\u{17f}", case_insensitive())).to(eq("\u{212a}\u{17f}@0-5"))
+    expect(first_match("\\W", "\u{212a}")).to(eq("none"))
+    expect(first_match("(?-u)\\W", "\u{212a}")).to(eq("\u{212a}@0-3"))
   }
 }
 
 describe("Regex assertion escapes") { suite =>
-  suite.it("matches \\b at ASCII word boundaries") { _ctx =>
+  suite.it("matches \\b at word boundaries") { _ctx =>
+    expect(first_match("\\bw\u{f6}rld\\b", "hello w\u{f6}rld!")).to(eq("w\u{f6}rld@6-12"))
+    expect(first_match("\\bw", "\u{f6}w")).to(eq("none"))
+    expect(first_match("(?-u)\\bw", "\u{f6}w")).to(eq("w@2-3"))
+    expect(first_match("\\Bw", "\u{f6}w")).to(eq("w@2-3"))
+    expect(first_match("(?-u:\\B)w", "\u{f6}w")).to(eq("none"))
     expect(first_match("\\bab\\b", "cab ab")).to(eq("ab@4-6"))
     expect(first_match("\\bab\\b", "abc")).to(eq("none"))
     expect(all_matches("\\b\\w+\\b", "one two,three")).to(eq("one,two,three"))
@@ -171,11 +188,9 @@ describe("Regex character escapes") { suite =>
     expect(first_match("abc\\", "abc")).to(eq("invalid"))
   }
 
-  suite.it("reports backreferences and Unicode properties as unsupported") { _ctx =>
+  suite.it("reports backreferences as unsupported") { _ctx =>
     expect(first_match("(a)\\1", "aa")).to(eq("unsupported"))
     expect(first_match("(?P<x>a)\\k<x>", "aa")).to(eq("unsupported"))
     expect(first_match("[\\1]", "1")).to(eq("unsupported"))
-    expect(first_match("\\p{L}", "a")).to(eq("unsupported"))
-    expect(first_match("\\PL", "a")).to(eq("unsupported"))
   }
 }

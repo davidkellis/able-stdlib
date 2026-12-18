@@ -3,7 +3,6 @@ package regex
 import able.kernel.{Array, __able_String_from_builtin, __able_String_to_builtin}
 import able.core.interfaces.{Error}
 import able.core.iteration.{IteratorEnd}
-import able.text.automata.{is_ascii_word_char}
 
 struct RegexScannerClosed {
   message: String
@@ -68,22 +67,13 @@ fn regex_scanner_at_line_start(previous: ?char) -> bool {
   }
 }
 
-## Word-boundary flags at the position between `previous` and `next`. An
-## unknown next scalar (`next_known` false: the chunk ended) passes neither
-## `\b` nor `\B`; the next feed or flush recloses threads once it is known.
-struct RegexScannerWordFlags { boundary: bool, not_boundary: bool }
-
-fn regex_scanner_word_flags(previous: ?char, next: ?char, next_known: bool) -> RegexScannerWordFlags {
-  if !next_known { return RegexScannerWordFlags { boundary: false, not_boundary: false } }
-  before := previous match {
-    case nil => false,
-    case value: char => is_ascii_word_char(value)
-  }
-  after := next match {
-    case nil => false,
-    case value: char => is_ascii_word_char(value)
-  }
-  RegexScannerWordFlags { boundary: before != after, not_boundary: before == after }
+## The `REGEX_WORD_*` mask at the position between `previous` and `next`.
+## An unknown next scalar (`next_known` false: the chunk ended) gives 0, so
+## neither `\b` nor `\B` passes; the next feed or flush recloses threads
+## once it is known.
+fn regex_scanner_word_flags(previous: ?char, next: ?char, next_known: bool) -> i32 {
+  if !next_known { return 0 }
+  regex_word_mask(previous, next)
 }
 
 fn regex_scanner_reclose_threads(
@@ -92,7 +82,7 @@ fn regex_scanner_reclose_threads(
   input_end: i32,
   at_line_start: bool,
   at_line_end: bool,
-  word: RegexScannerWordFlags
+  word: i32
 ) -> void {
   old_threads := scanner.threads
   scanner.spare_threads.used = 0
@@ -111,8 +101,7 @@ fn regex_scanner_reclose_threads(
       input_end,
       at_line_start,
       at_line_end,
-      word.boundary,
-      word.not_boundary
+      word
     )
     idx = idx + 1
   }
@@ -339,8 +328,7 @@ methods RegexScanner {
         -1,
         at_line_start,
         at_line_end,
-        word.boundary,
-        word.not_boundary
+        word
       )
       regex_scanner_consider_accept(self, value.start)
 
@@ -364,8 +352,7 @@ methods RegexScanner {
         -1,
         next_line_start,
         next_line_end,
-        next_word.boundary,
-        next_word.not_boundary
+        next_word
       )
       self.spare_threads = previous_threads
       self.previous = value.value
@@ -394,8 +381,7 @@ methods RegexScanner {
       boundary,
       at_line_start,
       false,
-      word.boundary,
-      word.not_boundary
+      word
     )
     regex_scanner_consider_accept(self, boundary)
     regex_scanner_finalize_eof(self, boundary)
