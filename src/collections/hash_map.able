@@ -68,12 +68,6 @@ methods HashMap K V {
   }
 }
 
-impl Iterable (MapEntry K V) for HashMap K V {
-  fn each(self: Self, visit: MapEntry K V -> void) -> void {
-    self.raw_for_each(fn(key: K, value: V) -> void { visit(MapEntry { key: key, value: value }) })
-  }
-}
-
 impl Map K V for HashMap K V {
   fn get(self: Self, key: K) -> ?V { self.raw_get(key) }
   fn set(self: Self, key: K, value: V) -> void { self.raw_set(key, value) }

@@ -1,12 +1,10 @@
 package map
 import able.core.iteration.{Iterable}
-import able.kernel.{Array}
+import able.kernel.{Array, MapEntry}
 
-## One key and its value. Maps iterate their entries.
-struct MapEntry K V {
-  key: K,
-  value: V
-}
+## One key and its value. Maps iterate their entries. A kernel type (spec
+## 6.12.0), re-exported here.
+export MapEntry
 
 ## A mutable map that iterates its entries. Implementations choose their
 ## key requirements and costs (HashMap: Hash + Eq, O(1) expected; TreeMap:

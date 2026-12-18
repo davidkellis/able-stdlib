@@ -26,7 +26,8 @@ import able.kernel.{
   Neg::KernelNeg,
   Not::KernelNot,
   Numeric::KernelNumeric,
-  Error
+  Error,
+  Extend
 }
 
 ## Kernel-resident comparison + hashing types.
@@ -53,10 +54,9 @@ Eq := KernelEq
 ## Default constructor helper.
 fn default<T: Default>() -> T { T.default() }
 
-## Types that can absorb elements (used by Iterator.collect).
-interface Extend T for Self {
-  fn extend(self: Self, value: T) -> Self;
-}
+## Types that can absorb elements (used by Iterator.collect); a kernel
+## interface.
+export Extend
 
 ## Error values participate in raise/rescue (a kernel interface).
 export Error

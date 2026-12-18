@@ -2,13 +2,10 @@ package array
 import able.core.interfaces.{Default, Extend, Clone, Index, IndexMut, PartialEq}
 import able.core.iteration.{Iterable, Iterator, IteratorEnd, Enumerable, Pair}
 import able.core.errors.{IndexError}
-import able.kernel.{Array::KernelArray}
+import able.kernel.{Array::KernelArray, ArrayIterator}
 
-struct ArrayIterator T {
-  array: Array T,
-  index: i32,
-  length: i32,
-}
+## The iterator of an Array is a kernel type, re-exported here.
+export ArrayIterator
 
 ## The growable mutable sequence (the kernel Array), in insertion order.
 ## `get`, `set`, `first`, `last`, `len` and `pop` are O(1); `push` is
@@ -254,34 +251,6 @@ impl Extend T for Array T {
 impl Clone for Array T {
   fn clone(self: Self) -> Array T {
     self.clone_shallow()
-  }
-}
-
-impl Iterable T for Array T {
-  fn each(self: Self, visit: T -> void) -> void {
-    snapshot := self
-    length := snapshot.len()
-    i := 0
-    loop {
-      if i >= length { break }
-      visit(snapshot.read_slot(i))
-      i = i + 1
-    }
-  }
-
-  fn iterator(self: Self) -> (Iterator T) {
-    snapshot := self
-    length := snapshot.len()
-    ArrayIterator { array: snapshot, index: 0, length: length }
-  }
-}
-
-impl Iterator T for ArrayIterator T {
-  fn next(self: Self) -> T | IteratorEnd {
-    if self.index >= self.length { return IteratorEnd {} }
-    value := self.array.read_slot(self.index)
-    self.index = self.index + 1
-    value
   }
 }
 
