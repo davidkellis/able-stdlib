@@ -4,7 +4,6 @@ import able.collections.array
 import able.core.interfaces.{Clone, Default, Extend, Error}
 import able.core.iteration.{Iterable, Iterator, IteratorEnd, SizedIterator}
 import able.core.options.{Result}
-import able.core.errors.{RangeError}
 import able.kernel.{__able_String_from_builtin, __able_String_to_builtin, __able_char_from_codepoint, __able_char_to_codepoint}
 
 ## Immutable UTF-8 text (the primitive String type). Methods live in this
