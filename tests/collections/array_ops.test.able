@@ -6,6 +6,7 @@ import able.core.errors.{IndexError}
 import able.core.interfaces.{Error, Ordering}
 
 struct Person { name: String, age: i32 }
+struct Rec { key: i32, id: i32 }
 
 ## A deterministic shuffle of 0 until n.
 fn scrambled(n: i32) -> Array i32 {
@@ -91,6 +92,61 @@ describe("Array sorting") { suite =>
     big.sort_with { x, y => y.cmp(x) }
     expect(big[0]!!).to(eq(1999))
     expect(big[1999]!!).to(eq(0))
+  }
+
+  suite.it("sort_by and sort_with keep equal keys in order at every size") { _ctx =>
+    sizes := [0, 1, 2, 23, 24, 25, 48, 49, 50, 97, 1000, 5003]
+    for n in sizes {
+      by_key: Array Rec := []
+      i := 0
+      while i < n {
+        by_key.push(Rec { key: (i * 7919 + 13) % 11, id: i })
+        i = i + 1
+      }
+      with_cmp := by_key.clone()
+      by_key.sort_by { r => r.key }
+      with_cmp.sort_with { x, y => x.key.cmp(y.key) }
+      ok := true
+      j := 1
+      while j < n {
+        for xs in [by_key, with_cmp] {
+          prev := xs[j - 1]!!
+          cur := xs[j]!!
+          if prev.key > cur.key { ok = false }
+          if prev.key == cur.key && prev.id > cur.id { ok = false }
+        }
+        j = j + 1
+      }
+      expect(ok).to(be_truthy())
+      expect(by_key.len()).to(eq(n))
+      expect(with_cmp.len()).to(eq(n))
+    }
+  }
+
+  suite.it("sort merges presorted halves and keeps every element") { _ctx =>
+    twice: Array i32 := []
+    for round in [0, 1] {
+      i := 0
+      while i < 1000 {
+        twice.push(i)
+        i = i + 1
+      }
+    }
+    twice.sort()
+    expect(twice.is_sorted()).to(be_truthy())
+    expect(twice[0]!!).to(eq(0))
+    expect(twice[1]!!).to(eq(0))
+    expect(twice[1999]!!).to(eq(999))
+    n := 1
+    while n < 80 {
+      xs := scrambled(n)
+      total := xs.sum()
+      xs.sort()
+      expect(xs.is_sorted()).to(be_truthy())
+      expect(xs.sum()).to(eq(total))
+      expect(xs[n - 1]!!).to(eq(n - 1))
+      n = n + 1
+    }
   }
 
   suite.it("is_sorted") { _ctx =>

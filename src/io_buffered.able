@@ -161,36 +161,51 @@ impl Iterator String for BufferedLines {
 ## small writes cost about n / capacity sink writes. Writes of at least
 ## `capacity` bytes go straight to the sink. Call `flush()` before dropping
 ## the writer: buffered bytes are not written otherwise.
+##
+## On the JVM the bytes collect in a host buffer that text is encoded into
+## directly; it behaves the same.
 struct BufferedWriter {
   sink: Writer,
   buffer: Array u8,
-  capacity: i32
+  capacity: i32,
+  host_buffer: ?IoHandle
 }
 
 methods BufferedWriter {
   ## Buffers writes to a host handle. `capacity` defaults to 4096 bytes.
   fn new(handle: IoHandle, capacity: ?i32) -> BufferedWriter {
     size := buffer_size(capacity)
-    BufferedWriter { sink: Stream { handle }, buffer: Array.with_capacity(size), capacity: size }
+    buffered_writer(Stream { handle }, size)
   }
 
   ## Buffers writes to any Writer. `capacity` defaults to 4096 bytes.
   fn wrap(sink: Writer, capacity: ?i32) -> BufferedWriter {
     size := buffer_size(capacity)
-    BufferedWriter { sink, buffer: Array.with_capacity(size), capacity: size }
+    buffered_writer(sink, size)
   }
 
   ## Same as `write`. Kept for older callers.
   fn write_bytes(self: Self, bytes: Array u8) -> !void { self.write(bytes) }
 
   ## Bytes waiting in the buffer.
-  fn buffered(self: Self) -> i32 { self.buffer.len() }
+  fn buffered(self: Self) -> i32 {
+    self.host_buffer match {
+      case state: IoHandle => io_java_pending(state),
+      case nil => self.buffer.len()
+    }
+  }
 
   fn drain(self: Self) -> !void {
-    if self.buffer.len() == 0 { return void }
+    if self.buffered() == 0 { return void }
     ## Clear first so a failed write does not repeat these bytes later.
-    pending := self.buffer
-    self.buffer = Array.with_capacity(self.capacity)
+    pending := self.host_buffer match {
+      case state: IoHandle => io_java_take(state),
+      case nil => {
+        bytes := self.buffer
+        self.buffer = Array.with_capacity(self.capacity)
+        bytes
+      }
+    }
     self.sink.write(pending)
   }
 }
@@ -198,9 +213,15 @@ methods BufferedWriter {
 impl Writer for BufferedWriter {
   ## Amortized O(bytes.len()).
   fn write(self: Self, bytes: Array u8) -> !void {
-    if self.buffer.len() + bytes.len() > self.capacity { self.drain()! }
+    if self.buffered() + bytes.len() > self.capacity { self.drain()! }
     if bytes.len() >= self.capacity { return self.sink.write(bytes) }
-    self.buffer.push_all(bytes)
+    self.host_buffer match {
+      case state: IoHandle => {
+        io_java_put_bytes(state, bytes)
+        void
+      },
+      case nil => self.buffer.push_all(bytes)
+    }
     void
   }
 
@@ -210,10 +231,41 @@ impl Writer for BufferedWriter {
     self.sink.flush()
   }
 
-  fn write_line(self: Self, text: String) -> !void {
-    self.write(string_to_bytes(text))!
-    if self.buffer.len() + 1 > self.capacity { self.drain()! }
-    self.buffer.push(10_u8)
-    void
+  fn write_string(self: Self, text: String) -> !void {
+    self.host_buffer match {
+      case state: IoHandle => put_host_text(self, state, text, false),
+      case nil => self.write(string_to_bytes(text))
+    }
   }
+
+  fn write_line(self: Self, text: String) -> !void {
+    self.host_buffer match {
+      case state: IoHandle => put_host_text(self, state, text, true),
+      case nil => {
+        self.write(string_to_bytes(text))!
+        if self.buffer.len() + 1 > self.capacity { self.drain()! }
+        self.buffer.push(10_u8)
+        void
+      }
+    }
+  }
+}
+
+private fn buffered_writer(sink: Writer, size: i32) -> BufferedWriter {
+  host_buffer := io_write_state(size)
+  buffer: Array u8 := host_buffer match {
+    case _: IoHandle => Array.new(),
+    case nil => Array.with_capacity(size)
+  }
+  BufferedWriter { sink, buffer, capacity: size, host_buffer }
+}
+
+## Buffers `text` (and a "\n" with `newline`) in the writer's host buffer.
+## Text that does not fit goes through `write`, which drains the buffer or
+## writes past it exactly as for bytes.
+private fn put_host_text(writer: BufferedWriter, state: IoHandle, text: String, newline: bool) -> !void {
+  if io_java_put_text(state, text, newline) { return void }
+  writer.write(string_to_bytes(text))!
+  if newline { writer.write([10_u8])! }
+  void
 }

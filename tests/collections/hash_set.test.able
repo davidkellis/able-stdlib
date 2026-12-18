@@ -36,6 +36,48 @@ describe("HashSet") { suite =>
     expect(common.contains("a")).to(be_false())
   }
 
+  suite.it("unions, intersects and removes across many values") { _ctx =>
+    twos: HashSet i64 := HashSet.with_capacity(3000)
+    threes: HashSet i64 := HashSet.new()
+    i := 0
+    while i < 3000 {
+      twos.add((i as i64) * 2)
+      threes.add((i as i64) * 3)
+      i = i + 1
+    }
+    both := twos.union(threes)
+    expect(both.len()).to(eq(5000))
+    expect(twos.len()).to(eq(3000))
+    common := twos.intersection(threes)
+    expect(common.len()).to(eq(1000))
+    expect(common.contains(5994)).to(be_truthy())
+    expect(common.contains(4)).to(be_false())
+    j := 0
+    while j < 9000 {
+      both.remove(j as i64)
+      j = j + 2
+    }
+    expect(both.len()).to(eq(1500))
+    expect(both.contains(3)).to(be_truthy())
+    expect(both.contains(6)).to(be_false())
+    expect(both.contains(8997)).to(be_truthy())
+    copy := both.clone()
+    copy.add(6)
+    expect(both.contains(6)).to(be_false())
+    expect(copy.len()).to(eq(1501))
+    counts: HashMap String i64 := HashMap.new()
+    k := 0
+    while k < 2000 {
+      key := `w${k % 300}`
+      seen := counts.get(key) match { case nil => 0, case n: i64 => n }
+      counts.set(key, seen + 1)
+      k = k + 1
+    }
+    expect(counts.len()).to(eq(300))
+    expect(counts.get("w7")).to(eq(7))
+    expect(counts.get("w299")).to(eq(6))
+  }
+
   suite.it("differences and symmetric differences") { _ctx =>
     left := HashSet.new()
     left.add(1)

@@ -185,7 +185,7 @@ fn biguint_pad_group(value: i64) -> String {
       if count >= BIGUINT_GROUP_DIGITS {
         return text
       }
-      builder := StringBuilder.with_capacity(BIGUINT_GROUP_DIGITS)
+      builder := StringBuilder.with_capacity_bytes(BIGUINT_GROUP_DIGITS)
       zeros := BIGUINT_GROUP_DIGITS - count
       i := 0
       loop {
@@ -312,7 +312,7 @@ methods BigUint {
   fn to_string(self: Self) -> String {
     if self.is_zero() { return "0" }
     estimated := self.digits.len() * BIGUINT_GROUP_DIGITS + 1
-    builder := StringBuilder.with_capacity(estimated)
+    builder := StringBuilder.with_capacity_bytes(estimated)
     last := self.digits.len() - 1
     builder.push_string(`${self.digits.read_slot(last)}`)
     idx := last - 1
