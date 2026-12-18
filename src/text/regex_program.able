@@ -54,7 +54,7 @@ fn regex_program_clone_symbol(symbol: NFASymbol) -> NFASymbol {
     case NFAEndAnchor {} => NFAEndAnchor {},
     case NFALineStartAnchor {} => NFALineStartAnchor {},
     case NFALineEndAnchor {} => NFALineEndAnchor {},
-    case NFAWordBoundary { negated } => NFAWordBoundary { negated },
+    case NFAWordBoundary { negated, unicode } => NFAWordBoundary { negated, unicode },
     case NFAGroupStart { group_index } => NFAGroupStart { group_index },
     case NFAGroupEnd { group_index } => NFAGroupEnd { group_index },
     case NFAChar { value } => NFAChar { value },

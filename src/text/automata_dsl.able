@@ -35,7 +35,7 @@ struct AutomataNodeStartAnchor {}
 struct AutomataNodeEndAnchor {}
 struct AutomataNodeLineStartAnchor {}
 struct AutomataNodeLineEndAnchor {}
-struct AutomataNodeWordBoundary { negated: bool }
+struct AutomataNodeWordBoundary { negated: bool, unicode: bool }
 struct AutomataNodeCapture { expr: AutomataExpr, group_index: i32 }
 struct AutomataNodeLiteral { value: char }
 struct AutomataNodeSimpleFoldLiteral { value: char }
@@ -78,11 +78,20 @@ union AutomataNode =
 struct AutomataRepeatZeroOrMore {}
 struct AutomataRepeatOneOrMore {}
 struct AutomataRepeatOptional {}
+## Lazy forms: the same languages, but the NFA lists the edge that stops
+## repeating before the edge that repeats, so a priority-ordered (leftmost-
+## first) search prefers fewer repetitions.
+struct AutomataRepeatLazyZeroOrMore {}
+struct AutomataRepeatLazyOneOrMore {}
+struct AutomataRepeatLazyOptional {}
 
 union AutomataRepeatKind =
   AutomataRepeatZeroOrMore |
   AutomataRepeatOneOrMore |
-  AutomataRepeatOptional
+  AutomataRepeatOptional |
+  AutomataRepeatLazyZeroOrMore |
+  AutomataRepeatLazyOneOrMore |
+  AutomataRepeatLazyOptional
 
 struct AutomataFragment {
   start: i32,
@@ -103,7 +112,7 @@ fn clone_node(node: AutomataNode) -> AutomataNode {
     case AutomataNodeEndAnchor {} => AutomataNodeEndAnchor {},
     case AutomataNodeLineStartAnchor {} => AutomataNodeLineStartAnchor {},
     case AutomataNodeLineEndAnchor {} => AutomataNodeLineEndAnchor {},
-    case AutomataNodeWordBoundary { negated } => AutomataNodeWordBoundary { negated },
+    case AutomataNodeWordBoundary { negated, unicode } => AutomataNodeWordBoundary { negated, unicode },
     case AutomataNodeCapture { expr, group_index } => AutomataNodeCapture { expr: expr.clone(), group_index },
     case AutomataNodeLiteral { value } => AutomataNodeLiteral { value },
     case AutomataNodeSimpleFoldLiteral { value } => AutomataNodeSimpleFoldLiteral { value },
@@ -208,6 +217,21 @@ methods AutomataExpr {
   fn optional(self: Self) -> AutomataExpr {
     AutomataExpr { node: AutomataNodeRepeat { expr: self, kind: AutomataRepeatOptional {} } }
   }
+
+  ## `star` preferring fewer repetitions (regex `*?`).
+  fn star_lazy(self: Self) -> AutomataExpr {
+    AutomataExpr { node: AutomataNodeRepeat { expr: self, kind: AutomataRepeatLazyZeroOrMore {} } }
+  }
+
+  ## `plus` preferring fewer repetitions (regex `+?`).
+  fn plus_lazy(self: Self) -> AutomataExpr {
+    AutomataExpr { node: AutomataNodeRepeat { expr: self, kind: AutomataRepeatLazyOneOrMore {} } }
+  }
+
+  ## `optional` preferring to skip (regex `??`).
+  fn optional_lazy(self: Self) -> AutomataExpr {
+    AutomataExpr { node: AutomataNodeRepeat { expr: self, kind: AutomataRepeatLazyOptional {} } }
+  }
 }
 
 struct AutomataDSL {}
@@ -271,7 +295,13 @@ methods AutomataDSL {
 
   ## Zero-width ASCII word boundary (`\b`), or its negation (`\B`) when `negated`.
   fn word_boundary(negated: bool) -> AutomataExpr {
-    AutomataExpr { node: AutomataNodeWordBoundary { negated } }
+    AutomataExpr { node: AutomataNodeWordBoundary { negated, unicode: false } }
+  }
+
+  ## Zero-width Unicode word boundary: word characters are letters, marks,
+  ## decimal digits and connector punctuation.
+  fn unicode_word_boundary(negated: bool) -> AutomataExpr {
+    AutomataExpr { node: AutomataNodeWordBoundary { negated, unicode: true } }
   }
 
   fn capture(expr: AutomataExpr, group_index: i32) -> AutomataExpr {
@@ -384,7 +414,7 @@ fn build_expr(expr: AutomataExpr, builder: NFABuilder) -> AutomataFragment {
     case AutomataNodeEndAnchor {} => build_end_anchor(builder),
     case AutomataNodeLineStartAnchor {} => build_line_start_anchor(builder),
     case AutomataNodeLineEndAnchor {} => build_line_end_anchor(builder),
-    case AutomataNodeWordBoundary { negated } => build_word_boundary(builder, negated),
+    case AutomataNodeWordBoundary { negated, unicode } => build_word_boundary(builder, negated, unicode),
     case AutomataNodeCapture { expr, group_index } => build_capture(builder, expr, group_index),
     case AutomataNodeLiteral { value } => build_literal(builder, value),
     case AutomataNodeSimpleFoldLiteral { value } => build_simple_fold_literal(builder, value),
@@ -450,10 +480,10 @@ fn build_line_end_anchor(builder: NFABuilder) -> AutomataFragment {
   AutomataFragment { start, accepts }
 }
 
-fn build_word_boundary(builder: NFABuilder, negated: bool) -> AutomataFragment {
+fn build_word_boundary(builder: NFABuilder, negated: bool, unicode: bool) -> AutomataFragment {
   start := builder.add_state()
   accept := builder.add_state()
-  builder.add_transition(start, accept, NFAWordBoundary { negated })
+  builder.add_transition(start, accept, NFAWordBoundary { negated, unicode })
   accepts: Array i32 := Array.with_capacity(1)
   accepts.push(accept)
   AutomataFragment { start, accepts }
@@ -640,6 +670,22 @@ fn build_repeat(builder: NFABuilder, expr: AutomataExpr, kind: AutomataRepeatKin
     case AutomataRepeatOptional {} => {
       builder.add_transition(start, fragment.start, NFAEpsilon {})
       builder.add_transition(start, accept, NFAEpsilon {})
+      connect_accepts(builder, fragment.accepts, accept)
+    },
+    case AutomataRepeatLazyZeroOrMore {} => {
+      builder.add_transition(start, accept, NFAEpsilon {})
+      builder.add_transition(start, fragment.start, NFAEpsilon {})
+      connect_accepts(builder, fragment.accepts, accept)
+      connect_accepts(builder, fragment.accepts, fragment.start)
+    },
+    case AutomataRepeatLazyOneOrMore {} => {
+      builder.add_transition(start, fragment.start, NFAEpsilon {})
+      connect_accepts(builder, fragment.accepts, accept)
+      connect_accepts(builder, fragment.accepts, fragment.start)
+    },
+    case AutomataRepeatLazyOptional {} => {
+      builder.add_transition(start, accept, NFAEpsilon {})
+      builder.add_transition(start, fragment.start, NFAEpsilon {})
       connect_accepts(builder, fragment.accepts, accept)
     }
   }

@@ -192,7 +192,7 @@ fn trim_trailing_separator(value: String) -> String {
 }
 
 fn substring_unchecked(value: String, start: i32, length: i32) -> String {
-  value.substring(start, length) match {
+  value.substring_chars(start as u64, length as u64) match {
     case err: Error => { raise err },
     case result: String => result
   }
@@ -251,7 +251,8 @@ fn string_len(value: String) -> i32 {
 }
 
 fn char_at(value: String, idx: i32) -> ?String {
-  value.substring(idx, 1) match {
+  if idx < 0 { return nil }
+  value.substring_chars(idx as u64, 1_u64) match {
     case ch: String => ch,
     case _ => nil
   }

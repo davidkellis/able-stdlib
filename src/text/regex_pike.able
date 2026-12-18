@@ -1,0 +1,257 @@
+package regex
+
+import able.kernel.{Array, __able_char_from_codepoint}
+import able.text.automata.{NFA, NFAEpsilon, NFAStartAnchor, NFAEndAnchor, NFALineStartAnchor, NFALineEndAnchor, NFAWordBoundary, NFAGroupStart, NFAGroupEnd}
+
+## The general leftmost-first engine (a Pike VM), used for patterns with
+## capture groups and for the rest when the capture-free plan is disabled.
+##
+## Threads live in a list ordered by priority: the order in which a
+## backtracking matcher would try them. Zero-width edges are followed depth
+## first in the NFA's edge order (alternatives left to right; a greedy
+## repetition lists "repeat" before "stop", a lazy one the reverse), and a
+## state already in the list keeps its earlier, higher-priority thread.
+## Stepping the list in order keeps that order; the thread started at a new
+## position goes last, so earlier starts outrank later ones. When a step
+## meets an accepting thread it records the match and drops every thread
+## after it; the threads before it may still find a preferred (longer or
+## earlier-starting) match. The search ends when no thread is left.
+##
+## O(n * m) for n scalars and an m-state program; each closure visits a
+## state at most once per position. Capture arrays are copy-on-write, so a
+## group edge costs O(groups).
+
+## One priority-ordered thread list. `mark[s] == generation` when state `s`
+## is in the list, which clears in O(1) by moving to a new generation.
+struct RegexPikeThreads {
+  states: Array i32,
+  starts: Array i32,
+  captures: Array (Array RegexCaptureTag),
+  used: i32,
+  mark: Array i32,
+  generation: i32
+}
+
+## The depth-first stack of a closure: states with the captures of the path
+## that reached them.
+struct RegexPikeStack {
+  states: Array i32,
+  captures: Array (Array RegexCaptureTag),
+  top: i32
+}
+
+fn regex_pike_threads_new(state_count: i32) -> RegexPikeThreads {
+  mark: Array i32 := Array.with_capacity(state_count)
+  idx := 0
+  while idx < state_count {
+    mark.push(-1)
+    idx = idx + 1
+  }
+  RegexPikeThreads {
+    states: Array.with_capacity(state_count),
+    starts: Array.with_capacity(state_count),
+    captures: Array.with_capacity(state_count),
+    used: 0,
+    mark,
+    generation: 0
+  }
+}
+
+fn regex_pike_stack_new() -> RegexPikeStack {
+  RegexPikeStack { states: Array.with_capacity(8), captures: Array.with_capacity(8), top: 0 }
+}
+
+fn regex_pike_clear(threads: RegexPikeThreads) -> void {
+  threads.used = 0
+  if threads.generation >= 1000000000 {
+    idx := 0
+    while idx < threads.mark.len() {
+      threads.mark.write_slot(idx, -1)
+      idx = idx + 1
+    }
+    threads.generation = 0
+  } else {
+    threads.generation = threads.generation + 1
+  }
+}
+
+fn regex_pike_push(stack: RegexPikeStack, state: i32, captures: Array RegexCaptureTag) -> void {
+  if stack.top < stack.states.len() {
+    stack.states.write_slot(stack.top, state)
+    stack.captures.write_slot(stack.top, captures)
+  } else {
+    stack.states.push(state)
+    stack.captures.push(captures)
+  }
+  stack.top = stack.top + 1
+}
+
+fn regex_pike_append(threads: RegexPikeThreads, state: i32, start: i32, captures: Array RegexCaptureTag) -> void {
+  threads.mark.write_slot(state, threads.generation)
+  slot := threads.used
+  if slot < threads.states.len() {
+    threads.states.write_slot(slot, state)
+    threads.starts.write_slot(slot, start)
+    threads.captures.write_slot(slot, captures)
+  } else {
+    threads.states.push(state)
+    threads.starts.push(start)
+    threads.captures.push(captures)
+  }
+  threads.used = slot + 1
+}
+
+## Appends `state` and every state its zero-width edges reach at this
+## position (byte `boundary`), depth first in edge order, skipping states
+## already in `threads`. `at_line_start`, `at_line_end` and `word` (a
+## `REGEX_WORD_*` mask) describe the position.
+fn regex_pike_add(
+  nfa: NFA,
+  index: RegexNFAIndex,
+  stack: RegexPikeStack,
+  threads: RegexPikeThreads,
+  state: i32,
+  start: i32,
+  captures: Array RegexCaptureTag,
+  boundary: i32,
+  input_end: i32,
+  at_line_start: bool,
+  at_line_end: bool,
+  word: i32
+) -> void {
+  stack.top = 0
+  regex_pike_push(stack, state, captures)
+  generation := threads.generation
+  while stack.top > 0 {
+    stack.top = stack.top - 1
+    current := stack.states.read_slot(stack.top)
+    if threads.mark.read_slot(current) == generation { continue }
+    current_captures := stack.captures.read_slot(stack.top)
+    regex_pike_append(threads, current, start, current_captures)
+    ## Push in reverse edge order so the first edge is explored first.
+    slot := index.transition_offsets.read_slot(current + 1) - 1
+    first := index.transition_offsets.read_slot(current)
+    while slot >= first {
+      transition := nfa.transitions.read_slot(index.transition_indices.read_slot(slot))
+      target := transition.to
+      if threads.mark.read_slot(target) != generation {
+        transition.symbol match {
+          case NFAEpsilon {} => regex_pike_push(stack, target, current_captures),
+          case NFAStartAnchor {} => { if boundary == 0 { regex_pike_push(stack, target, current_captures) } },
+          case NFAEndAnchor {} => { if boundary == input_end { regex_pike_push(stack, target, current_captures) } },
+          case NFALineStartAnchor {} => { if at_line_start { regex_pike_push(stack, target, current_captures) } },
+          case NFALineEndAnchor {} => { if at_line_end { regex_pike_push(stack, target, current_captures) } },
+          case NFAWordBoundary { negated, unicode } => {
+            if regex_word_test(word, negated, unicode) { regex_pike_push(stack, target, current_captures) }
+          },
+          case NFAGroupStart { group_index } => {
+            regex_pike_push(stack, target, regex_nfa_capture_start(current_captures, group_index, boundary))
+          },
+          case NFAGroupEnd { group_index } => {
+            regex_pike_push(stack, target, regex_nfa_capture_end(current_captures, group_index, boundary))
+          },
+          case _ => {}
+        }
+      }
+      slot = slot - 1
+    }
+  }
+}
+
+## Whether position `idx` starts a line: the text start or just after U+000A.
+fn regex_pike_line_start(values: Array RegexCodePoint, idx: i32) -> bool {
+  idx == 0 || (idx > 0 && idx <= values.len() && regex_is_newline(values.read_slot(idx - 1).value))
+}
+
+## Whether position `idx` ends a line: just before U+000A.
+fn regex_pike_line_end(values: Array RegexCodePoint, idx: i32) -> bool {
+  idx < values.len() && regex_is_newline(values.read_slot(idx).value)
+}
+
+## The leftmost-first match starting at or after byte `start`, with captures.
+fn regex_pike_find(search: RegexSearch, nfa: NFA, index: RegexNFAIndex, start: i32) -> ?RegexNFAMatch {
+  values := search.values
+  count := values.len()
+  idx := regex_search_start_index(search, start)
+  input_end := search.input_end
+  threads := search.pike_threads
+  spare := search.pike_spare
+  stack := search.pike_stack
+  initial_captures := search.initial_captures
+  accepting := index.accepting
+  regex_pike_clear(threads)
+  found := false
+  best_start := 0
+  best_end := 0
+  best_idx := 0
+  best_captures := initial_captures
+
+  loop {
+    boundary := input_end
+    if idx < count { boundary = values.read_slot(idx).start }
+    if !found {
+      regex_pike_add(
+        nfa, index, stack, threads, nfa.start_state, boundary, initial_captures, boundary, input_end,
+        regex_pike_line_start(values, idx), regex_pike_line_end(values, idx),
+        if index.uses_word { regex_word_mask_at(values, idx) } else { 0 }
+      )
+    }
+    if threads.used == 0 { break }
+
+    regex_pike_clear(spare)
+    has_next := idx < count
+    value := if has_next { values.read_slot(idx) } else { RegexCodePoint { value: __able_char_from_codepoint(0), start: input_end, end: input_end } }
+    code := regex_char_codepoint(value.value)
+    next_line_start := false
+    next_line_end := false
+    next_word := 0
+    if has_next {
+      next_line_start = regex_is_newline(value.value)
+      next_line_end = regex_pike_line_end(values, idx + 1)
+      if index.uses_word { next_word = regex_word_mask_at(values, idx + 1) }
+    }
+    thread_idx := 0
+    while thread_idx < threads.used {
+      state := threads.states.read_slot(thread_idx)
+      if accepting.read_slot(state) {
+        found = true
+        best_start = threads.starts.read_slot(thread_idx)
+        best_end = boundary
+        best_idx = idx
+        best_captures = threads.captures.read_slot(thread_idx)
+        break
+      }
+      if has_next {
+        slot := index.transition_offsets.read_slot(state)
+        slot_end := index.transition_offsets.read_slot(state + 1)
+        while slot < slot_end {
+          transition_idx := index.transition_indices.read_slot(slot)
+          if regex_nfa_index_consumes(index, nfa, transition_idx, value.value, code) {
+            regex_pike_add(
+              nfa, index, stack, spare, nfa.transitions.read_slot(transition_idx).to, threads.starts.read_slot(thread_idx),
+              threads.captures.read_slot(thread_idx), value.end, input_end,
+              next_line_start, next_line_end, next_word
+            )
+          }
+          slot = slot + 1
+        }
+      }
+      thread_idx = thread_idx + 1
+    }
+    if !has_next { break }
+    previous := threads
+    threads = spare
+    spare = previous
+    idx = idx + 1
+  }
+
+  search.pike_threads = threads
+  search.pike_spare = spare
+  if !found { return nil }
+  search.cursor_byte = best_end
+  search.cursor_idx = best_idx
+  RegexNFAMatch {
+    span: RegexByteSpan { start: best_start, end: best_end },
+    captures: best_captures
+  }
+}

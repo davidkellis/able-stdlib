@@ -6,7 +6,7 @@ import able.collections.list.{List}
 import able.collections.vector.{Vector}
 import able.collections.deque.{Deque}
 import able.collections.hash_set.{HashSet}
-import able.core.iteration.{Iterator, Pair, unzip}
+import able.core.iteration.{Iterator, IteratorEnd, Pair, unzip}
 import able.core.interfaces.{Ordering}
 
 fn naturals() -> (Iterator i32) {
@@ -16,6 +16,83 @@ fn naturals() -> (Iterator i32) {
       gen.yield(n)
       n = n + 1
     }
+  }
+}
+
+## Counts 0 until limit and records each close.
+struct Countdown { next_value: i32, limit: i32, closes: Array i32 }
+
+impl Iterator i32 for Countdown {
+  fn next(self: Self) -> i32 | IteratorEnd {
+    if self.next_value >= self.limit { return IteratorEnd {} }
+    value := self.next_value
+    self.next_value = value + 1
+    value
+  }
+
+  fn close(self: Self) -> void { self.closes.push(1) }
+}
+
+describe("each_remaining pushes through adapter chains") { suite =>
+  suite.it("consuming methods see every element of a map/filter chain") { _ctx =>
+    ## sum and product on iterators are covered on the JVM by the benchmarks;
+    ## the Go interpreters cannot yet resolve `T.zero()` there.
+    expect((0...10).lazy().map { x => x * 3 }.filter { x => x % 2 == 0 }.fold(0) { acc, x => acc + x }).to(eq(60))
+    expect((0...10).lazy().filter_map { x => if x % 3 == 0 { x } else { nil } }.to_array().join(",")).to(eq("0,3,6,9"))
+    expect([4, 1, 7].lazy().map { x => x - 1 }.min()).to(eq(0))
+    expect([4, 1, 7].lazy().map { x => x - 1 }.max()).to(eq(6))
+    expect((1..5).lazy().map { x => x * 2 }.fold(1) { acc, x => acc * x }).to(eq(3840))
+    expect((1..5).lazy().count { x => x % 2 == 1 }).to(eq(3))
+    expect((1..4).lazy().fold("") { acc, x => acc + `${x}` }).to(eq("1234"))
+    expect((1..4).lazy().reduce { a, b => a * b }).to(eq(24))
+    expect((1..4).lazy().last()).to(eq(4))
+    seen: Array i32 := []
+    expect([1, 2, 3].lazy().inspect { x => seen.push(x) }.map { x => x * 10 }.fold(0) { acc, x => acc + x }).to(eq(60))
+    expect(seen.join(",")).to(eq("1,2,3"))
+  }
+
+  suite.it("ranges count up, down, inclusive and exclusive") { _ctx =>
+    expect((5..1).lazy().to_array().join(",")).to(eq("5,4,3,2,1"))
+    expect((5...1).lazy().to_array().join(",")).to(eq("5,4,3,2"))
+    expect((1...1).lazy().to_array().len()).to(eq(0))
+    expect((2..2).lazy().to_array().join(",")).to(eq("2"))
+    expect((2147483645..2147483647).lazy().map { x => x - 2147483640 }.to_array().join(",")).to(eq("5,6,7"))
+    expect((-2147483647...-2147483648).lazy().to_array().len()).to(eq(1))
+  }
+
+  suite.it("continues a partly consumed iterator and leaves it exhausted") { _ctx =>
+    range := (0...10).lazy()
+    range.next()
+    range.next()
+    expect(range.fold(0) { acc, x => acc + x }).to(eq(44))
+    expect(range.to_array().len()).to(eq(0))
+    down := (9..0).lazy()
+    down.next()
+    expect(down.to_array().join(",")).to(eq("8,7,6,5,4,3,2,1,0"))
+    xs := [1, 2, 3, 4].lazy()
+    xs.next()
+    expect(xs.to_array().join(",")).to(eq("2,3,4"))
+    expect(xs.to_array().len()).to(eq(0))
+  }
+
+  suite.it("resumes after the element whose visit raised") { _ctx =>
+    range := (0...6).lazy()
+    expect(fn() { range.each { x => if x == 2 { raise "stop" } } }).to(raise_error())
+    expect(range.to_array().join(",")).to(eq("3,4,5"))
+    xs := [1, 2, 3, 4].lazy()
+    expect(fn() { xs.each { x => if x == 2 { raise "stop" } } }).to(raise_error())
+    expect(xs.to_array().join(",")).to(eq("3,4"))
+  }
+
+  suite.it("closes the source when the chain runs out or its visit raises") { _ctx =>
+    closes: Array i32 := []
+    source := Countdown { next_value: 0, limit: 5, closes: closes }
+    expect(source.map { x => x + 1 }.filter { x => x > 2 }.fold(0) { acc, x => acc + x }).to(eq(12))
+    expect(closes.len() > 0).to(be_truthy())
+    raised: Array i32 := []
+    failing := Countdown { next_value: 0, limit: 5, closes: raised }
+    expect(fn() { failing.map { x => x + 1 }.each { x => if x == 3 { raise "stop" } } }).to(raise_error())
+    expect(raised.len() > 0).to(be_truthy())
   }
 }
 

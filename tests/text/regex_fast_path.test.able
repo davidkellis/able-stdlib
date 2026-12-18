@@ -3,11 +3,11 @@ package regex_fast_path_specs
 import able.spec.*
 import able.kernel.{Array, __able_String_from_builtin}
 import able.core.interfaces.{Error}
-import able.text.regex.{Regex, RegexOptions, RegexNFAMatch, RegexCodePoint, regex_codepoints, regex_codepoints_of, regex_search_new, regex_search_find, regex_search_find_general, regex_dfa_min_scalars}
+import able.text.regex.{Regex, RegexOptions, RegexNFAMatch, RegexCodePoint, regex_codepoints, regex_codepoints_of, regex_search_new, regex_search_find, regex_pike_find, regex_dfa_min_scalars}
 
 ## Every match from every start offset, as "start-end" or "-".
-## `engine` 0 is the general engine, 1 the fast path's thread lists, 2 its
-## lazily built DFA.
+## `engine` 0 is the general (Pike VM) engine, 1 the fast path's thread
+## lists, 2 its lazily built DFA.
 fn all_matches(regex: Regex, haystack: String, engine: i32) -> String {
   program := regex.program
   search := regex_search_new(program.nfa, program.capture_count, haystack)
@@ -17,7 +17,7 @@ fn all_matches(regex: Regex, haystack: String, engine: i32) -> String {
   offset := 0
   while offset <= search.input_end {
     result := if general {
-      regex_search_find_general(search, program.nfa, program.transition_index, offset)
+      regex_pike_find(search, program.nfa, program.transition_index, offset)
     } else {
       regex_search_find(search, program.nfa, program.transition_index, offset)
     }
@@ -123,6 +123,24 @@ describe("Regex capture-free fast path") { suite =>
     expect(agrees("ab|abcd|b", texts())).to(eq("ok"))
     expect(agrees("foo|foo.bar|bar", texts())).to(eq("ok"))
     expect(agrees("(?:a|aa)+b", texts())).to(eq("ok"))
+    expect(agrees("a|ab|abc", texts())).to(eq("ok"))
+    expect(agrees("b|ab|abcd", texts())).to(eq("ok"))
+    expect(agrees("(?:|a)+", texts())).to(eq("ok"))
+  }
+
+  suite.it("agrees on lazy repeats") { _ctx =>
+    expect(agrees("a+?", texts())).to(eq("ok"))
+    expect(agrees("\\w*?b", texts())).to(eq("ok"))
+    expect(agrees("a.*?b|b", texts())).to(eq("ok"))
+    expect(agrees("[a-c]{1,3}?c", texts())).to(eq("ok"))
+    expect(agrees("x??y?", texts())).to(eq("ok"))
+  }
+
+  suite.it("agrees on Unicode classes and ASCII-only ones") { _ctx =>
+    expect(agrees("\\p{L}+", texts())).to(eq("ok"))
+    expect(agrees("\\P{L}+", texts())).to(eq("ok"))
+    expect(agrees("(?-u:\\b\\w+\\b)", texts())).to(eq("ok"))
+    expect(agrees("\\b\\w+(?-u:\\b)", texts())).to(eq("ok"))
   }
 
   suite.it("agrees on anchors and word boundaries") { _ctx =>

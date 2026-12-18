@@ -80,11 +80,6 @@ extern java fn string_strip(value: String, affix: String, prefix: bool) -> ?Stri
   return value.endsWith(affix) ? value.substring(0, value.length() - affix.length()) : null;
 }
 
-extern java fn string_find(value: String, needle: String, last: bool) -> i64 {
-  int at = last ? value.lastIndexOf(needle) : value.indexOf(needle);
-  return at < 0 ? -1L : (long) value.codePointCount(0, at);
-}
-
 extern java fn string_replace_first(value: String, old: String, replacement: String) -> String {
   if (old.isEmpty()) return value;
   int at = value.indexOf(old);

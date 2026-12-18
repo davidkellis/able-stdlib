@@ -1,22 +1,25 @@
 package regex
 
 import able.kernel.{Array, __able_char_from_codepoint}
+import able.text.unicode_props.{is_unicode_word_code}
 import able.text.automata.{NFA, NFASymbol, NFAEpsilon, NFAStartAnchor, NFAEndAnchor, NFALineStartAnchor, NFALineEndAnchor, NFAWordBoundary, NFAGroupStart, NFAGroupEnd, NFAChar, NFASimpleFoldChar, NFAAny, NFACharSet, NFASimpleFoldCharSet}
 
 ## Execution plan for NFAs without capture groups, built once per compiled
 ## regex and read-only afterwards. Without groups every thread carries the
-## same (empty) captures, so a search only needs, for each live state, the
-## earliest start that reaches it; that set does not depend on the order
-## threads are explored, which lets threads live in flat arrays indexed by
-## state.
+## same (empty) captures, so a thread is just a state and its start: threads
+## live in flat arrays indexed by state, in the priority order of the
+## leftmost-first engine (see regex_pike.able).
 ##
 ## Consuming edges carry a 128-entry table of the ASCII scalars they accept,
 ## evaluated with the general engine's own predicate; other scalars call that
 ## predicate. Zero-width edges are folded into precomputed closures: for each
-## assertion context (which of start/end of text, start/end of line and word
-## boundary hold at a position, counting only the kinds the NFA uses) and
-## state, the list of states reachable through zero-width edges whose
-## assertions hold.
+## assertion context (which of start/end of text, start/end of line and
+## ASCII and Unicode word boundary hold at a position, counting only the kinds
+## the NFA uses) and state, the list of states reachable through zero-width
+## edges whose assertions hold, in depth-first edge order (priority order).
+## Adding such a list to a thread list while skipping states already there
+## gives the same order a live depth-first walk would: a state already
+## present brings every state it reaches along with it.
 struct RegexFastPlan {
   enabled: bool,
   accepting: Array bool,
@@ -30,8 +33,12 @@ struct RegexFastPlan {
   line_start_weight: i32,
   line_end_weight: i32,
   word_weight: i32,
+  unicode_word_weight: i32,
   ## Number of assertion contexts: 2 to the number of kinds in use.
   contexts: i32,
+  ## `context_table[b * 5 + a]` is the context between scalars of code
+  ## classes `b` and `a` (see `regex_fast_code_class`).
+  context_table: Array i32,
   ## Closure of state `s` in context `c` is
   ## `closure_states[closure_offsets[k] .. closure_offsets[k + 1]]` for
   ## `k = c * state_count + s`.
@@ -45,9 +52,9 @@ struct RegexFastPlan {
   skip: bool
 }
 
-## One generation of live threads: `states` lists them in arrival order,
-## `start_of` holds each live state's earliest start, and `mark` tells live
-## states apart (equal to `generation`) without clearing between steps.
+## One generation of live threads: `states` lists them in priority order,
+## `start_of` holds each live state's start, and `mark` tells live states
+## apart (equal to `generation`) without clearing between steps.
 struct RegexFastThreads {
   states: Array i32,
   used: i32,
@@ -66,8 +73,10 @@ REGEX_TEST_LINE_START := 3
 REGEX_TEST_LINE_END := 4
 REGEX_TEST_WORD_BOUNDARY := 5
 REGEX_TEST_NOT_WORD_BOUNDARY := 6
-REGEX_TEST_CONSUMES := 7
-REGEX_TEST_GROUP := 8
+REGEX_TEST_UNICODE_WORD_BOUNDARY := 7
+REGEX_TEST_NOT_UNICODE_WORD_BOUNDARY := 8
+REGEX_TEST_CONSUMES := 9
+REGEX_TEST_GROUP := 10
 
 fn regex_fast_test(symbol: NFASymbol) -> i32 {
   symbol match {
@@ -76,7 +85,13 @@ fn regex_fast_test(symbol: NFASymbol) -> i32 {
     case NFAEndAnchor {} => REGEX_TEST_TEXT_END,
     case NFALineStartAnchor {} => REGEX_TEST_LINE_START,
     case NFALineEndAnchor {} => REGEX_TEST_LINE_END,
-    case NFAWordBoundary { negated } => if negated { REGEX_TEST_NOT_WORD_BOUNDARY } else { REGEX_TEST_WORD_BOUNDARY },
+    case NFAWordBoundary { negated, unicode } => {
+      if unicode {
+        if negated { REGEX_TEST_NOT_UNICODE_WORD_BOUNDARY } else { REGEX_TEST_UNICODE_WORD_BOUNDARY }
+      } else {
+        if negated { REGEX_TEST_NOT_WORD_BOUNDARY } else { REGEX_TEST_WORD_BOUNDARY }
+      }
+    },
     case NFAGroupStart {} => REGEX_TEST_GROUP,
     case NFAGroupEnd {} => REGEX_TEST_GROUP,
     case _ => REGEX_TEST_CONSUMES
@@ -98,6 +113,7 @@ fn regex_nfa_symbol_consumes(symbol: NFASymbol, value: char) -> bool {
 fn regex_fast_disabled() -> RegexFastPlan {
   RegexFastPlan {
     enabled: false,
+    context_table: Array.new(),
     accepting: Array.new(),
     move_offsets: Array.new(),
     move_to: Array.new(),
@@ -108,6 +124,7 @@ fn regex_fast_disabled() -> RegexFastPlan {
     line_start_weight: 0,
     line_end_weight: 0,
     word_weight: 0,
+    unicode_word_weight: 0,
     contexts: 1,
     closure_offsets: Array.new(),
     closure_states: Array.new(),
@@ -149,12 +166,14 @@ fn regex_fast_test_holds(test: i32, context: i32, plan: RegexFastPlan) -> bool {
   if test == REGEX_TEST_LINE_END { return regex_fast_context_has(context, plan.line_end_weight) }
   if test == REGEX_TEST_WORD_BOUNDARY { return regex_fast_context_has(context, plan.word_weight) }
   if test == REGEX_TEST_NOT_WORD_BOUNDARY { return !regex_fast_context_has(context, plan.word_weight) }
+  if test == REGEX_TEST_UNICODE_WORD_BOUNDARY { return regex_fast_context_has(context, plan.unicode_word_weight) }
+  if test == REGEX_TEST_NOT_UNICODE_WORD_BOUNDARY { return !regex_fast_context_has(context, plan.unicode_word_weight) }
   false
 }
 
 ## Builds the plan from the transition index, or a disabled plan when the
 ## NFA has capture groups or its closures exceed the budget.
-## O(128 * edges + contexts * closure sizes), contexts <= 32.
+## O(128 * edges + contexts * closure sizes), contexts <= 64.
 fn regex_fast_plan(nfa: NFA, offsets: Array i32, indices: Array i32) -> RegexFastPlan {
   states := nfa.state_count
   accepting := regex_fast_filled_bools(states)
@@ -229,9 +248,15 @@ fn regex_fast_plan(nfa: NFA, offsets: Array i32, indices: Array i32) -> RegexFas
     word_weight = contexts
     contexts = contexts * 2
   }
+  unicode_word_weight := 0
+  if used_tests.read_slot(REGEX_TEST_UNICODE_WORD_BOUNDARY) || used_tests.read_slot(REGEX_TEST_NOT_UNICODE_WORD_BOUNDARY) {
+    unicode_word_weight = contexts
+    contexts = contexts * 2
+  }
 
   plan := RegexFastPlan {
     enabled: true,
+    context_table: Array.with_capacity(25),
     accepting,
     move_offsets,
     move_to,
@@ -242,11 +267,21 @@ fn regex_fast_plan(nfa: NFA, offsets: Array i32, indices: Array i32) -> RegexFas
     line_start_weight,
     line_end_weight,
     word_weight,
+    unicode_word_weight,
     contexts,
     closure_offsets: Array.with_capacity(contexts * states + 1),
     closure_states: Array.new(),
     first_ascii: regex_fast_filled_bools(128),
     skip: false
+  }
+
+  ## Representatives of the code classes: other, U+000A, ASCII word,
+  ## non-ASCII word, no scalar.
+  representatives := [32, 10, 97, 0xE9, -1]
+  idx = 0
+  while idx < 25 {
+    plan.context_table.push(regex_fast_context_codes(plan, representatives.read_slot(idx // 5), representatives.read_slot(idx % 5)))
+    idx = idx + 1
   }
 
   seen := regex_fast_filled_i32(states, -1)
@@ -257,20 +292,24 @@ fn regex_fast_plan(nfa: NFA, offsets: Array i32, indices: Array i32) -> RegexFas
     state = 0
     while state < states {
       plan.closure_offsets.push(plan.closure_states.len())
+      ## Depth first in edge order: a state is listed when first popped,
+      ## and its edges are pushed last to first.
       top := regex_fast_push(pending, 0, state)
-      seen.write_slot(state, stamp)
       while top > 0 {
         top = top - 1
         current := pending.read_slot(top)
-        plan.closure_states.push(current)
-        edge := zero_offsets.read_slot(current)
-        while edge < zero_offsets.read_slot(current + 1) {
-          target := zero_to.read_slot(edge)
-          if seen.read_slot(target) != stamp && regex_fast_test_holds(zero_test.read_slot(edge), context, plan) {
-            seen.write_slot(target, stamp)
-            top = regex_fast_push(pending, top, target)
+        if seen.read_slot(current) != stamp {
+          seen.write_slot(current, stamp)
+          plan.closure_states.push(current)
+          first_edge := zero_offsets.read_slot(current)
+          edge := zero_offsets.read_slot(current + 1) - 1
+          while edge >= first_edge {
+            target := zero_to.read_slot(edge)
+            if seen.read_slot(target) != stamp && regex_fast_test_holds(zero_test.read_slot(edge), context, plan) {
+              top = regex_fast_push(pending, top, target)
+            }
+            edge = edge - 1
           }
-          edge = edge + 1
         }
       }
       if plan.closure_states.len() > REGEX_FAST_CLOSURE_BUDGET { return regex_fast_disabled() }
@@ -354,8 +393,8 @@ fn regex_fast_push(pending: Array i32, top: i32, state: i32) -> i32 {
   top + 1
 }
 
-## Adds the closure of `state` in `context` with `start`, keeping the
-## earliest start for states already live. O(closure size).
+## Appends the closure of `state` in `context` with `start`, skipping states
+## already live (they hold a higher-priority thread). O(closure size).
 fn regex_fast_add(plan: RegexFastPlan, threads: RegexFastThreads, state: i32, context: i32, start: i32) -> void {
   key := context * threads.mark.len() + state
   idx := plan.closure_offsets.read_slot(key)
@@ -363,9 +402,7 @@ fn regex_fast_add(plan: RegexFastPlan, threads: RegexFastThreads, state: i32, co
   generation := threads.generation
   while idx < end {
     current := plan.closure_states.read_slot(idx)
-    if threads.mark.read_slot(current) == generation {
-      if start < threads.start_of.read_slot(current) { threads.start_of.write_slot(current, start) }
-    } else {
+    if threads.mark.read_slot(current) != generation {
       threads.mark.write_slot(current, generation)
       threads.start_of.write_slot(current, start)
       if threads.used < threads.states.len() {
@@ -379,51 +416,67 @@ fn regex_fast_add(plan: RegexFastPlan, threads: RegexFastThreads, state: i32, co
   }
 }
 
-## The assertion context at scalar index `idx` (byte offset `boundary`).
-fn regex_fast_context(plan: RegexFastPlan, values: Array RegexCodePoint, idx: i32, boundary: i32, input_end: i32) -> i32 {
+## The assertion context between the scalars with code points `before` and
+## `after`, -1 standing for the start or end of the text. Unused kinds have
+## weight 0, so they add nothing.
+fn regex_fast_context_codes(plan: RegexFastPlan, before: i32, after: i32) -> i32 {
+  if plan.contexts == 1 { return 0 }
   context := 0
-  if plan.text_start_weight > 0 && boundary == 0 { context = context + plan.text_start_weight }
-  if plan.text_end_weight > 0 && boundary == input_end { context = context + plan.text_end_weight }
-  if plan.line_start_weight > 0 && (idx == 0 || (idx > 0 && regex_is_newline(values.read_slot(idx - 1).value))) {
+  if before < 0 {
+    context = context + plan.text_start_weight + plan.line_start_weight
+  } elsif before == 10 {
     context = context + plan.line_start_weight
   }
-  if plan.line_end_weight > 0 && idx < values.len() && regex_is_newline(values.read_slot(idx).value) {
+  if after < 0 {
+    context = context + plan.text_end_weight
+  } elsif after == 10 {
     context = context + plan.line_end_weight
   }
-  if plan.word_weight > 0 && regex_word_at(values, idx - 1) != regex_word_at(values, idx) {
+  if plan.word_weight > 0 && regex_ascii_word_code(before) != regex_ascii_word_code(after) {
     context = context + plan.word_weight
+  }
+  if plan.unicode_word_weight > 0 && is_unicode_word_code(before) != is_unicode_word_code(after) {
+    context = context + plan.unicode_word_weight
   }
   context
 }
 
-## The earliest start among accepting live threads, or -1.
-fn regex_fast_accepted_start(plan: RegexFastPlan, threads: RegexFastThreads) -> i32 {
-  best := -1
-  idx := 0
-  while idx < threads.used {
-    state := threads.states.read_slot(idx)
-    if plan.accepting.read_slot(state) {
-      start := threads.start_of.read_slot(state)
-      if best < 0 || start < best { best = start }
-    }
-    idx = idx + 1
+## The class of code point `code` for assertion contexts: 0 other, 1
+## U+000A, 2 ASCII word character, 3 non-ASCII word character (only told
+## apart when the plan uses Unicode `\b`), 4 no scalar (`code` < 0).
+fn regex_fast_code_class(plan: RegexFastPlan, code: i32) -> i32 {
+  if code < 0 { return 4 }
+  if code < 128 {
+    if code == 10 { return 1 }
+    if regex_ascii_word_code(code) { return 2 }
+    return 0
   }
-  best
+  if plan.unicode_word_weight > 0 && is_unicode_word_code(code) { return 3 }
+  0
 }
 
-fn regex_fast_has_start(threads: RegexFastThreads, start: i32) -> bool {
-  idx := 0
-  while idx < threads.used {
-    if threads.start_of.read_slot(threads.states.read_slot(idx)) == start { return true }
-    idx = idx + 1
-  }
-  false
+## Code point of the scalar at index `idx`, or -1 outside the text.
+fn regex_code_at(values: Array RegexCodePoint, idx: i32) -> i32 {
+  if idx < 0 || idx >= values.len() { return -1 }
+  regex_char_codepoint(values.read_slot(idx).value)
 }
 
-## Leftmost-longest match starting at or after byte `start`, with the same
-## result as `regex_search_find` for NFAs without capture groups. Threads that
-## start after the best match found so far cannot change the result, so they
-## are neither started nor advanced.
+## The assertion context at scalar index `idx`.
+fn regex_fast_context(plan: RegexFastPlan, values: Array RegexCodePoint, idx: i32) -> i32 {
+  if plan.contexts == 1 { return 0 }
+  before := regex_fast_code_class(plan, regex_code_at(values, idx - 1))
+  plan.context_table.read_slot(before * 5 + regex_fast_code_class(plan, regex_code_at(values, idx)))
+}
+
+## Whether code point `code` is an ASCII word character (`-1`: no scalar).
+fn regex_ascii_word_code(code: i32) -> bool {
+  (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 95
+}
+
+## The leftmost-first match starting at or after byte `start`, with the same
+## result as `regex_pike_find` for NFAs without capture groups: the thread
+## list is stepped in priority order, an accepting thread records the match
+## and cuts the threads after it, and no thread starts once a match is found.
 fn regex_fast_find(search: RegexSearch, plan: RegexFastPlan, nfa: NFA, start: i32) -> ?RegexNFAMatch {
   values := search.values
   count := values.len()
@@ -438,7 +491,7 @@ fn regex_fast_find(search: RegexSearch, plan: RegexFastPlan, nfa: NFA, start: i3
   best_idx := 0
 
   loop {
-    if plan.skip && threads.used == 0 {
+    if plan.skip && threads.used == 0 && !found {
       loop {
         if idx >= count { break }
         code := regex_char_codepoint(values.read_slot(idx).value)
@@ -449,33 +502,37 @@ fn regex_fast_find(search: RegexSearch, plan: RegexFastPlan, nfa: NFA, start: i3
     boundary := input_end
     if idx < count { boundary = values.read_slot(idx).start }
     if !found {
-      regex_fast_add(plan, threads, nfa.start_state, regex_fast_context(plan, values, idx, boundary, input_end), boundary)
-      accepted := regex_fast_accepted_start(plan, threads)
-      if accepted >= 0 && (!found || accepted < best_start) {
-        found = true
-        best_start = accepted
-        best_end = boundary
-        best_idx = idx
-      }
+      regex_fast_add(plan, threads, nfa.start_state, regex_fast_context(plan, values, idx), boundary)
     }
+    if threads.used == 0 { break }
 
-    if idx >= count { break }
-    value := values.read_slot(idx)
-    code := regex_char_codepoint(value.value)
-    next_context := regex_fast_context(plan, values, idx + 1, value.end, input_end)
     regex_fast_threads_clear(spare)
+    has_next := idx < count
+    code := 0
+    next_context := 0
+    if has_next {
+      code = regex_char_codepoint(values.read_slot(idx).value)
+      next_context = regex_fast_context(plan, values, idx + 1)
+    }
     thread_idx := 0
     while thread_idx < threads.used {
       state := threads.states.read_slot(thread_idx)
       thread_start := threads.start_of.read_slot(state)
-      if !found || thread_start <= best_start {
+      if plan.accepting.read_slot(state) {
+        found = true
+        best_start = thread_start
+        best_end = boundary
+        best_idx = idx
+        break
+      }
+      if has_next {
         edge := plan.move_offsets.read_slot(state)
         edge_end := plan.move_offsets.read_slot(state + 1)
         while edge < edge_end {
           consumes := if code < 128 {
             plan.move_ascii.read_slot(edge * 128 + code)
           } else {
-            regex_nfa_symbol_consumes(nfa.transitions.read_slot(plan.move_transition.read_slot(edge)).symbol, value.value)
+            regex_nfa_symbol_consumes(nfa.transitions.read_slot(plan.move_transition.read_slot(edge)).symbol, values.read_slot(idx).value)
           }
           if consumes {
             regex_fast_add(plan, spare, plan.move_to.read_slot(edge), next_context, thread_start)
@@ -485,23 +542,10 @@ fn regex_fast_find(search: RegexSearch, plan: RegexFastPlan, nfa: NFA, start: i3
       }
       thread_idx = thread_idx + 1
     }
+    if !has_next { break }
     previous := threads
     threads = spare
     spare = previous
-
-    accepted := regex_fast_accepted_start(plan, threads)
-    if accepted >= 0 {
-      if !found || accepted < best_start {
-        found = true
-        best_start = accepted
-        best_end = value.end
-        best_idx = idx + 1
-      } elsif accepted == best_start {
-        best_end = value.end
-        best_idx = idx + 1
-      }
-    }
-    if found && !regex_fast_has_start(threads, best_start) { break }
     idx = idx + 1
   }
 
@@ -512,6 +556,6 @@ fn regex_fast_find(search: RegexSearch, plan: RegexFastPlan, nfa: NFA, start: i3
   search.cursor_idx = best_idx
   RegexNFAMatch {
     span: RegexByteSpan { start: best_start, end: best_end },
-    captures: regex_nfa_clone_captures(search.initial_captures)
+    captures: search.initial_captures
   }
 }

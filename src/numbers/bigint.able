@@ -230,7 +230,7 @@ fn bigint_pad_group(value: i64) -> String {
       if count >= BIGINT_GROUP_DIGITS {
         return text
       }
-      builder := StringBuilder.with_capacity(BIGINT_GROUP_DIGITS)
+      builder := StringBuilder.with_capacity_bytes(BIGINT_GROUP_DIGITS)
       zeros := BIGINT_GROUP_DIGITS - count
       i := 0
       loop {

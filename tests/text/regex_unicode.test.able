@@ -1,0 +1,152 @@
+package regex_unicode_specs
+
+import able.spec.*
+import able.kernel.{Array}
+import able.core.interfaces.{Error}
+import able.text.regex.{Match, Regex, RegexInvalidPattern, RegexOptions, RegexUnsupportedFeature}
+import able.text.unicode_props.{unicode_props_ranges, unicode_props_contains, is_unicode_word_char}
+
+## First match as "text@start-end", "none", or the compile error kind.
+fn first_with(pattern: String, haystack: String, options: RegexOptions) -> String {
+  Regex.compile_with_options(pattern, options) match {
+    case regex: Regex => regex.match(haystack) match {
+      case nil => "none",
+      case found: Match => `${found.matched}@${found.span.start}-${found.span.end}`
+    },
+    case _: RegexUnsupportedFeature => "unsupported",
+    case _: RegexInvalidPattern => "invalid",
+    case err: Error => `error ${err.message()}`
+  }
+}
+
+fn first(pattern: String, haystack: String) -> String {
+  first_with(pattern, haystack, RegexOptions.default())
+}
+
+fn ascii_options() -> RegexOptions {
+  options := RegexOptions.default()
+  options.unicode = false
+  options
+}
+
+fn folding() -> RegexOptions {
+  options := RegexOptions.default()
+  options.case_insensitive = true
+  options
+}
+
+fn in_table(name: String, code: i32) -> bool {
+  unicode_props_ranges(name) match {
+    case ranges: Array i32 => unicode_props_contains(ranges, code),
+    case nil => false
+  }
+}
+
+describe("Regex Unicode properties") { suite =>
+  suite.it("matches general categories and their groups") { _ctx =>
+    expect(first("\\p{L}", "1a")).to(eq("a@1-2"))
+    expect(first("\\pL+", "123 \u{3a9}mega")).to(eq("\u{3a9}mega@4-10"))
+    expect(first("\\p{Lu}+", "abCDe")).to(eq("CD@2-4"))
+    expect(first("\\pN+", "x\u{b2}3")).to(eq("\u{b2}3@1-4"))
+    expect(first("\\p{Nd}+", "x\u{b2}3")).to(eq("3@3-4"))
+    expect(first("\\p{Sc}", "a$\u{20ac}")).to(eq("$@1-2"))
+    expect(first("\\p{Zs}", "a\u{a0}")).to(eq("\u{a0}@1-3"))
+    expect(first("\\p{Mn}", "e\u{301}")).to(eq("\u{301}@1-3"))
+    expect(first("\\p{Cn}", "a\u{378}")).to(eq("\u{378}@1-3"))
+    expect(first("\\p{C}", "a\u{378}")).to(eq("\u{378}@1-3"))
+    expect(first("\\p{Cc}", "a\n")).to(eq("\n@1-2"))
+    expect(first("\\p{Any}", "\n")).to(eq("\n@0-1"))
+  }
+
+  suite.it("matches scripts by their long names") { _ctx =>
+    expect(first("\\p{Greek}+", "abc \u{3b1}\u{3b2}\u{3b3} def")).to(eq("\u{3b1}\u{3b2}\u{3b3}@4-10"))
+    expect(first("\\p{Han}+", "x\u{6f22}\u{5b57}y")).to(eq("\u{6f22}\u{5b57}@1-7"))
+    expect(first("\\p{Cyrillic}+", "da \u{434}\u{430}")).to(eq("\u{434}\u{430}@3-7"))
+    expect(first("\\p{Latin}+", "\u{3b1}caf\u{e9}")).to(eq("caf\u{e9}@2-7"))
+    expect(first("\\p{Common}", "a1")).to(eq("1@1-2"))
+    expect(first("\\p{Old_Italic}", "a\u{10300}")).to(eq("\u{10300}@1-5"))
+  }
+
+  suite.it("complements with \\P and \\p{^...}") { _ctx =>
+    expect(first("\\PL", "a1")).to(eq("1@1-2"))
+    expect(first("\\P{L}+", "abc 123 def")).to(eq(" 123 @3-8"))
+    expect(first("\\p{^Greek}", "\u{3b1}1")).to(eq("1@2-3"))
+    expect(first("\\P{^Greek}", "1\u{3b1}")).to(eq("\u{3b1}@1-3"))
+  }
+
+  suite.it("combines properties in bracket classes") { _ctx =>
+    expect(first("[\\p{Lu}\\p{Nd}]+", "abCD12e")).to(eq("CD12@2-6"))
+    expect(first("[^\\p{L}]+", "ab12cd")).to(eq("12@2-4"))
+    expect(first("[\\P{L}a]+", "bb1a2c")).to(eq("1a2@2-5"))
+    expect(first("[\\p{Greek}\\d]+", "x\u{3b1}9\u{3b2}y")).to(eq("\u{3b1}9\u{3b2}@1-6"))
+  }
+
+  suite.it("folds case for category classes under case_insensitive") { _ctx =>
+    expect(first_with("\\p{Lu}", "a", folding())).to(eq("a@0-1"))
+    expect(first_with("\\P{Lu}", "aA1", folding())).to(eq("1@2-3"))
+  }
+
+  suite.it("keeps properties under (?-u) and unicode=false") { _ctx =>
+    expect(first("(?-u)\\p{Latin}+", "\u{e9}t\u{e9}")).to(eq("\u{e9}t\u{e9}@0-5"))
+    expect(first_with("\\p{L}+", "\u{e9}t\u{e9}", ascii_options())).to(eq("\u{e9}t\u{e9}@0-5"))
+  }
+
+  suite.it("rejects unknown and malformed property names") { _ctx =>
+    expect(first("\\p{Bogus}", "x")).to(eq("invalid"))
+    expect(first("\\p{latin}", "x")).to(eq("invalid"))
+    expect(first("\\p{Word}", "x")).to(eq("invalid"))
+    expect(first("\\p{White_Space}", "x")).to(eq("invalid"))
+    expect(first("\\p{L", "x")).to(eq("invalid"))
+    expect(first("\\p", "x")).to(eq("invalid"))
+    expect(first("\\pQ", "x")).to(eq("invalid"))
+  }
+}
+
+describe("Regex u flag") { suite =>
+  suite.it("turns ASCII classes on for the rest of the group with (?-u)") { _ctx =>
+    expect(first("(?-u)\\w+", "a\u{e9}")).to(eq("a@0-1"))
+    expect(first("(?-u)\\w(?u)\\w", "a\u{e9}")).to(eq("a\u{e9}@0-3"))
+    expect(first("(?:(?-u)\\w)\\w", "a\u{e9}")).to(eq("a\u{e9}@0-3"))
+    expect(first("(?-u)(?:\\w)\\w", "a\u{e9}")).to(eq("none"))
+    expect(first("x|(?-u)\\w+|y", "\u{e9}y")).to(eq("y@2-3"))
+  }
+
+  suite.it("scopes (?-u:...) to its group") { _ctx =>
+    expect(first("(?-u:\\w+)", "\u{e9}a")).to(eq("a@2-3"))
+    expect(first("(?-u:\\w)\\w", "a\u{e9}")).to(eq("a\u{e9}@0-3"))
+    expect(first("(?-u:(a)|\\w)", "\u{e9}")).to(eq("none"))
+  }
+
+  suite.it("follows unicode=false, which (?u) turns back on") { _ctx =>
+    expect(first_with("\\w+", "a\u{e9}", ascii_options())).to(eq("a@0-1"))
+    expect(first_with("(?u)\\w+", "a\u{e9}", ascii_options())).to(eq("a\u{e9}@0-3"))
+    expect(first_with("\\d", "\u{663}", ascii_options())).to(eq("none"))
+  }
+
+  suite.it("rejects unknown flags, lookaround and malformed flag groups") { _ctx =>
+    expect(first("(?)a", "a")).to(eq("invalid"))
+    expect(first("(?-)a", "a")).to(eq("invalid"))
+    expect(first("(?--u)a", "a")).to(eq("invalid"))
+    expect(first("(?x)a", "a")).to(eq("invalid"))
+    expect(first("(?u", "a")).to(eq("invalid"))
+    expect(first("(?u)*", "a")).to(eq("invalid"))
+    expect(first("(?=a)", "a")).to(eq("unsupported"))
+    expect(first("(?<!a)b", "b")).to(eq("unsupported"))
+  }
+}
+
+describe("able.text.unicode_props") { suite =>
+  suite.it("answers membership for categories, scripts and the word set") { _ctx =>
+    expect(in_table("Lu", 0x41)).to(be_truthy())
+    expect(in_table("Lu", 0x61)).to(be_false())
+    expect(in_table("Greek", 0x3b1)).to(be_truthy())
+    expect(in_table("Nd", 0x663)).to(be_truthy())
+    expect(in_table("Cn", 0x378)).to(be_truthy())
+    expect(in_table("Any", 0x10FFFF)).to(be_truthy())
+    expect(unicode_props_ranges("Nope") == nil).to(be_truthy())
+    expect(is_unicode_word_char('\u{e9}')).to(be_truthy())
+    expect(is_unicode_word_char('\u{203F}')).to(be_truthy())
+    expect(is_unicode_word_char('\u{b2}')).to(be_false())
+    expect(is_unicode_word_char('!')).to(be_false())
+  }
+}
