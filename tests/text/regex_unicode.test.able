@@ -132,6 +132,8 @@ describe("Regex u flag") { suite =>
     expect(first("(?x)a", "a")).to(eq("invalid"))
     expect(first("(?u", "a")).to(eq("invalid"))
     expect(first("(?u)*", "a")).to(eq("invalid"))
+    expect(first("(?=a)", "a")).to(eq("unsupported"))
+    expect(first("(?<!a)b", "b")).to(eq("unsupported"))
   }
 }
 

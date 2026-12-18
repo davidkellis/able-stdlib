@@ -494,6 +494,14 @@ fn parse_regex_flag_group(
   capture_infos: Array RegexCaptureInfo,
   flags: RegexParseFlags
 ) -> RegexExpressionParse | RegexFlagChange | RegexInvalidPattern | RegexUnsupportedFeature {
+  if start < chars.len() {
+    first := regex_char_codepoint(chars.read_slot(start).value)
+    is_letter := (first >= 65 && first <= 90) || (first >= 97 && first <= 122)
+    if !is_letter && first != 45 && first != 41 && first != 58 {
+      ## Lookaround (`(?=`, `(?!`, `(?<=`, `(?<!`) and other group syntax.
+      return unsupported("group extensions")
+    }
+  }
   unicode := flags.unicode
   negate := false
   seen := false
