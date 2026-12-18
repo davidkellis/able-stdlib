@@ -201,7 +201,7 @@ fn parse_regex_property_escape(
 
 ## The pattern text of `chars[first .. end)`.
 fn regex_codepoints_text(chars: Array RegexCodePoint, first: i32, end: i32) -> String {
-  builder := StringBuilder.with_capacity(end - first)
+  builder := StringBuilder.with_capacity_bytes(end - first)
   idx := first
   while idx < end {
     builder.push_char(chars.read_slot(idx).value)
