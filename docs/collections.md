@@ -54,7 +54,13 @@ result.
 | Free function | `unzip(pairs) -> Pair (Array A) (Array B)` | O(n) |
 
 Most lazy adapters are small structs whose `next()` pulls from the source,
-so a long chain costs a few calls per element. `flat_map`, `chunks`,
+so a long chain costs a few calls per element. The terminal operations that
+visit every element (`each`, `fold`, `reduce`, `count`, `sum`, `product`,
+`min`, `max`, `last`, `to_array`, `collect`) instead go through
+`Iterator.each_remaining`, which `map`, `filter`, `filter_map`, `inspect`
+and the array and range iterators override to push each element straight
+through the chain in one loop: no per-element `next` call or
+`T | IteratorEnd` value per stage. `flat_map`, `chunks`,
 `windows`, `distinct` and `distinct_by` are generator literals, which cost
 noticeably more per element on the JVM. `chain(other)` creates `other`'s
 iterator when it is called.
