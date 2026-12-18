@@ -45,15 +45,15 @@ describe("String trimming") { suite =>
 
 describe("String searching") { suite =>
   suite.it("reports char indices") { _ctx =>
-    expect("hello".index_of("l")).to(eq(2_u64))
-    expect("hello".last_index_of("l")).to(eq(3_u64))
-    expect("héllo wörld".index_of("wö")).to(eq(6_u64))
-    expect("😀a😀a".last_index_of("a")).to(eq(3_u64))
-    expect("hello".index_of("xyz")).to(be_nil())
-    expect("hi".index_of("high")).to(be_nil())
-    expect("abc".index_of("")).to(eq(0_u64))
-    expect("héllo".last_index_of("")).to(eq(5_u64))
-    expect("".index_of("")).to(eq(0_u64))
+    expect("hello".index_of_chars("l")).to(eq(2_u64))
+    expect("hello".last_index_of_chars("l")).to(eq(3_u64))
+    expect("héllo wörld".index_of_chars("wö")).to(eq(6_u64))
+    expect("😀a😀a".last_index_of_chars("a")).to(eq(3_u64))
+    expect("hello".index_of_chars("xyz")).to(be_nil())
+    expect("hi".index_of_chars("high")).to(be_nil())
+    expect("abc".index_of_chars("")).to(eq(0_u64))
+    expect("héllo".last_index_of_chars("")).to(eq(5_u64))
+    expect("".index_of_chars("")).to(eq(0_u64))
   }
 
   suite.it("replaces the first occurrence only") { _ctx =>
@@ -85,11 +85,11 @@ describe("String building helpers") { suite =>
   }
 
   suite.it("pads to a width in chars") { _ctx =>
-    expect("7".pad_start(3, '0')).to(eq_string("007"))
-    expect("é".pad_end(3)).to(eq_string("é  "))
-    expect("abc".pad_start(2)).to(eq_string("abc"))
-    expect("ab".pad_end(4, '·')).to(eq_string("ab··"))
-    expect("".pad_start(2, '😀')).to(eq_string("😀😀"))
+    expect("7".pad_start_chars(3, '0')).to(eq_string("007"))
+    expect("é".pad_end_chars(3)).to(eq_string("é  "))
+    expect("abc".pad_start_chars(2)).to(eq_string("abc"))
+    expect("ab".pad_end_chars(4, '·')).to(eq_string("ab··"))
+    expect("".pad_start_chars(2, '😀')).to(eq_string("😀😀"))
   }
 
   suite.it("reverses grapheme clusters") { _ctx =>

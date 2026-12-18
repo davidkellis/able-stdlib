@@ -9,7 +9,7 @@ fn check_roundtrip() -> void {
   if !(text.len_chars() == 5) { raise "len_chars should count code points" }
   if !(text.len_graphemes() == 5) { raise "len_graphemes should count graphemes" }
 
-  text.substring(0, 4) match {
+  text.substring_chars(0, 4) match {
     case slice: String => {
       if !(slice == "Able") { raise "substring should slice by Unicode scalars" }
     },

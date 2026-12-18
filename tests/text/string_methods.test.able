@@ -26,12 +26,12 @@ describe("String methods") { suite =>
 
   suite.it("slices substrings with bounds checking") { _ctx =>
     word := s("hello")
-    word.substring(1, 3) match {
+    word.substring_chars(1, 3) match {
       case result: String => expect(result).to(eq("ell")),
       case err: Error => { raise err }
     }
-    word.substring(10) match {
-      case err: RangeError => expect(err.message()).to(eq("substring start out of range")),
+    word.substring_chars(10) match {
+      case err: RangeError => expect(err.message()).to(eq("substring_chars start out of range")),
       case other => { raise other as Error }
     }
   }
