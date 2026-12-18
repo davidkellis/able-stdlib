@@ -110,7 +110,7 @@ private fn position_arg(value: u64) -> i64 {
 private fn length_arg(value: ?u64) -> i64 {
   value match {
     case nil => -1_i64,
-    case count: u64 => position_arg(count)
+    case count => position_arg(count)
   }
 }
 
@@ -120,8 +120,11 @@ private fn substring_error(value: String, start: u64, length: ?u64, unit: String
     elsif unit == "chars" { value.len_chars() }
     else { value.len_graphemes() }
   if start > total { return RangeError { message: `substring_${unit} start out of range` } }
-  if count: u64 = length {
-    if count > total - start { return RangeError { message: `substring_${unit} range out of bounds` } }
+  length match {
+    case nil => {},
+    case count => {
+      if count > total - start { return RangeError { message: `substring_${unit} range out of bounds` } }
+    }
   }
   RangeError { message: `substring_${unit} boundary splits a code point` }
 }
