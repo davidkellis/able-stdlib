@@ -1,0 +1,101 @@
+package regex_inline_flags_specs
+
+import able.spec.*
+import able.kernel.{Array}
+import able.core.interfaces.{Error}
+import able.text.regex.{Match, Regex, RegexInvalidPattern, RegexOptions, RegexUnsupportedFeature}
+
+## All matches as "text@start-end" joined by spaces, "none", or the error kind.
+fn all_with(pattern: String, haystack: String, options: RegexOptions) -> String {
+  Regex.compile_with_options(pattern, options) match {
+    case regex: Regex => {
+      parts: Array String := Array.new()
+      for found in regex.find_all(haystack) {
+        parts.push(`${found.matched}@${found.span.start}-${found.span.end}`)
+      }
+      if parts.len() == 0 { "none" } else { parts.join(" ") }
+    },
+    case _: RegexUnsupportedFeature => "unsupported",
+    case _: RegexInvalidPattern => "invalid",
+    case err: Error => `error ${err.message()}`
+  }
+}
+
+fn all(pattern: String, haystack: String) -> String {
+  all_with(pattern, haystack, RegexOptions.default())
+}
+
+fn with_options(case_insensitive: bool, multiline: bool, dot_all: bool) -> RegexOptions {
+  options := RegexOptions.default()
+  options.case_insensitive = case_insensitive
+  options.multiline = multiline
+  options.dot_matches_newline = dot_all
+  options
+}
+
+describe("Regex inline flags") { suite =>
+  suite.it("i folds case for the rest of the group or inside (?i:...)") { _ctx =>
+    expect(all("(?i)abc", "xABCx aBc")).to(eq("ABC@1-4 aBc@6-9"))
+    expect(all("a(?i)b", "aB AB ab")).to(eq("aB@0-2 ab@6-8"))
+    expect(all("(?i:a)b", "Ab AB ab")).to(eq("Ab@0-2 ab@6-8"))
+    expect(all("(?i)[a-c]+", "xAbCy")).to(eq("AbC@1-4"))
+    expect(all("(?i)\\p{Lu}", "a")).to(eq("a@0-1"))
+    ## The flag reaches later alternatives of the same group, not outer ones.
+    expect(all("(?:x(?i)y|z)Q", "xYQ ZQ zQ zq")).to(eq("xYQ@0-3 ZQ@4-6 zQ@7-9"))
+    expect(all("(?i)a(?-i)b", "AB Ab ab")).to(eq("Ab@3-5 ab@6-8"))
+    expect(all_with("(?-i)a", "a A", with_options(true, false, false))).to(eq("a@0-1"))
+    expect(all_with("(?-i:a)b", "aB AB", with_options(true, false, false))).to(eq("aB@0-2"))
+  }
+
+  suite.it("m makes ^ and $ match at line boundaries") { _ctx =>
+    expect(all("^\\w+", "ab\ncd")).to(eq("ab@0-2"))
+    expect(all("(?m)^\\w+", "ab\ncd")).to(eq("ab@0-2 cd@3-5"))
+    expect(all("(?m)\\w+$", "ab\ncd")).to(eq("ab@0-2 cd@3-5"))
+    expect(all("(?m:^c)|^a", "ab\ncd")).to(eq("a@0-1 c@3-4"))
+    expect(all_with("(?-m)^\\w", "ab\ncd", with_options(false, true, false))).to(eq("a@0-1"))
+    ## \A and \z stay absolute.
+    expect(all("(?m)\\Acd", "ab\ncd")).to(eq("none"))
+  }
+
+  suite.it("s lets . match U+000A") { _ctx =>
+    expect(all("a.b", "a\nb")).to(eq("none"))
+    expect(all("(?s)a.b", "a\nb")).to(eq("a\nb@0-3"))
+    expect(all("(?s:.)", "\n")).to(eq("\n@0-1"))
+    expect(all_with("(?-s)a.b", "a\nb", with_options(false, false, true))).to(eq("none"))
+  }
+
+  suite.it("U swaps greedy and lazy repetition") { _ctx =>
+    expect(all("(?U)a+", "aaa")).to(eq("a@0-1 a@1-2 a@2-3"))
+    expect(all("(?U)a+?", "aaa")).to(eq("aaa@0-3"))
+    expect(all("(?U:a*)b", "aab")).to(eq("aab@0-3"))
+    expect(all("(?U)<.*>", "<a><b>")).to(eq("<a>@0-3 <b>@3-6"))
+    expect(all("(?U)a{1,3}", "aaa")).to(eq("a@0-1 a@1-2 a@2-3"))
+  }
+
+  suite.it("combines flags and turns some off with -") { _ctx =>
+    expect(all("(?im)^ab$", "x\nAB\nab")).to(eq("AB@2-4 ab@5-7"))
+    expect(all("(?is:A.B)", "a\nb")).to(eq("a\nb@0-3"))
+    expect(all_with("(?i-s:a.b)", "A\nb Axb", with_options(false, false, true))).to(eq("Axb@4-7"))
+    expect(all("(?-u)(?i)\\w+", "Ab")).to(eq("Ab@0-2"))
+  }
+
+  suite.it("keeps capture numbering") { _ctx =>
+    Regex.compile("(?i)(a)(?-i:(b))") match {
+      case regex: Regex => regex.match("AB Ab") match {
+        case found: Match => {
+          expect(found.matched).to(eq("Ab"))
+          expect(found.groups.len()).to(eq(2))
+        },
+        case nil => expect("no match").to(eq("match"))
+      },
+      case err: Error => expect(err.message()).to(eq("compiled"))
+    }
+  }
+
+  suite.it("rejects malformed flag groups") { _ctx =>
+    expect(all("(?i", "a")).to(eq("invalid"))
+    expect(all("(?i-)a", "a")).to(eq("invalid"))
+    expect(all("(?q)a", "a")).to(eq("invalid"))
+    expect(all("(?i)*", "a")).to(eq("invalid"))
+  }
+}

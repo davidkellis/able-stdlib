@@ -112,7 +112,11 @@ fn unicode_space_ranges() -> Array i32 {
 ## Whether `ch` is a Unicode word character (see `unicode_word_ranges`).
 ## O(1) for ASCII, O(log r) otherwise.
 fn is_unicode_word_char(ch: char) -> bool {
-  code := __able_char_to_codepoint(ch)
+  is_unicode_word_code(__able_char_to_codepoint(ch))
+}
+
+## `is_unicode_word_char` by code point; false for negative `code`.
+fn is_unicode_word_code(code: i32) -> bool {
   if code < 128 {
     return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 95
   }

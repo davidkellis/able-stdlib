@@ -1,18 +1,37 @@
 package regex
 
-import able.text.automata.{NFA}
-import able.kernel.{Array}
+import able.text.automata.{NFA, NFAWordBoundary}
+import able.kernel.{Array, __able_char_from_codepoint}
 
 ## RegexNFAIndex is an immutable execution plan built with a compiled regex.
 ## Public NFA snapshots remain mutable and deliberately do not retain this cache.
 ## `transition_offsets[s] .. transition_offsets[s + 1]` index, in
 ## `transition_indices`, state `s`'s transitions in the NFA's order, which is
 ## their priority order. `accepting[s]` tells accepting states apart.
+## Bit `c` of `ascii_low[t]` (c < 64) or bit `c - 64` of `ascii_high[t]`
+## tells whether transition `t` consumes ASCII scalar `c`, so the engines
+## test ASCII input without evaluating classes. `uses_word` is set when
+## some transition is a `\b` or `\B` assertion.
 struct RegexNFAIndex {
   transition_offsets: Array i32,
   transition_indices: Array i32,
   accepting: Array bool,
+  ascii_low: Array u64,
+  ascii_high: Array u64,
+  uses_word: bool,
   fast: RegexFastPlan
+}
+
+## Whether NFA transition `transition` consumes `value` (code point `code`).
+## O(1) for ASCII; otherwise the symbol's own test.
+fn regex_nfa_index_consumes(index: RegexNFAIndex, nfa: NFA, transition: i32, value: char, code: i32) -> bool {
+  if code < 64 {
+    return ((index.ascii_low.read_slot(transition) .>> (code as u64)) .& 1_u64) != 0_u64
+  }
+  if code < 128 {
+    return ((index.ascii_high.read_slot(transition) .>> ((code - 64) as u64)) .& 1_u64) != 0_u64
+  }
+  regex_nfa_symbol_consumes(nfa.transitions.read_slot(transition).symbol, value)
 }
 
 fn regex_nfa_transition_index(nfa: NFA) -> RegexNFAIndex {
@@ -70,10 +89,41 @@ fn regex_nfa_transition_index(nfa: NFA) -> RegexNFAIndex {
     if state >= 0 && state < nfa.state_count { accepting.write_slot(state, true) }
     idx = idx + 1
   }
+  ## O(128 * transitions): one symbol test per ASCII scalar and transition.
+  ascii_low: Array u64 := Array.with_capacity(nfa.transitions.len())
+  ascii_high: Array u64 := Array.with_capacity(nfa.transitions.len())
+  uses_word := false
+  idx = 0
+  while idx < nfa.transitions.len() {
+    symbol := nfa.transitions.read_slot(idx).symbol
+    symbol match {
+      case NFAWordBoundary {} => { uses_word = true },
+      case _ => {}
+    }
+    low := 0_u64
+    high := 0_u64
+    code := 0
+    while code < 128 {
+      if regex_nfa_symbol_consumes(symbol, __able_char_from_codepoint(code)) {
+        if code < 64 {
+          low = low .| (1_u64 .<< (code as u64))
+        } else {
+          high = high .| (1_u64 .<< ((code - 64) as u64))
+        }
+      }
+      code = code + 1
+    }
+    ascii_low.push(low)
+    ascii_high.push(high)
+    idx = idx + 1
+  }
   RegexNFAIndex {
     transition_offsets: offsets,
     transition_indices: indices,
     accepting,
+    ascii_low,
+    ascii_high,
+    uses_word,
     fast: regex_fast_plan(nfa, offsets, indices)
   }
 }

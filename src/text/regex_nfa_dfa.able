@@ -308,6 +308,10 @@ fn regex_dfa_find(search: RegexSearch, dfa: RegexDfa, plan: RegexFastPlan, nfa: 
   ## The context of the position after a step, kept for the next add.
   known_context_idx := -1
   known_context := 0
+  ## The code class (see `regex_fast_code_class`) of the scalar at
+  ## `class_idx`, carried from one step to the next.
+  class_idx := -1
+  code_class := 0
 
   loop {
     if plan.skip && used == 0 && !found {
@@ -318,11 +322,22 @@ fn regex_dfa_find(search: RegexSearch, dfa: RegexDfa, plan: RegexFastPlan, nfa: 
         idx = idx + 1
       }
     }
+    has_value := idx < count
     boundary := input_end
-    if idx < count { boundary = values.read_slot(idx).start }
+    code := -1
+    if has_value {
+      here := values.read_slot(idx)
+      boundary = here.start
+      code = regex_char_codepoint(here.value)
+    }
     accept := dfa.accept_group.read_slot(state)
     if accept < 0 && !found {
-      context := if known_context_idx == idx { known_context } else { regex_fast_context(plan, values, idx, boundary, input_end) }
+      context := 0
+      if known_context_idx == idx {
+        context = known_context
+      } elsif dfa.contexts > 1 {
+        context = regex_fast_context(plan, values, idx)
+      }
       slot := state * dfa.contexts + context
       next := dfa.adds.read_slot(slot)
       if next < 0 {
@@ -344,13 +359,18 @@ fn regex_dfa_find(search: RegexSearch, dfa: RegexDfa, plan: RegexFastPlan, nfa: 
       best_end = boundary
       best_idx = idx
     }
-    if used == 0 || idx >= count { break }
+    if used == 0 || !has_value { break }
 
-    value := values.read_slot(idx)
-    code := regex_char_codepoint(value.value)
-    next_context := regex_fast_context(plan, values, idx + 1, value.end, input_end)
-    known_context_idx = idx + 1
-    known_context = next_context
+    next_context := 0
+    if dfa.contexts > 1 {
+      if class_idx != idx { code_class = regex_fast_code_class(plan, code) }
+      next_class := regex_fast_code_class(plan, regex_code_at(values, idx + 1))
+      next_context = plan.context_table.read_slot(code_class * 5 + next_class)
+      class_idx = idx + 1
+      code_class = next_class
+      known_context_idx = idx + 1
+      known_context = next_context
+    }
     survivors := -1
     next := -1
     if code < 128 {
@@ -360,7 +380,7 @@ fn regex_dfa_find(search: RegexSearch, dfa: RegexDfa, plan: RegexFastPlan, nfa: 
         survivors = dfa.move_survivors.read_slot(slot)
       } else {
         epoch := dfa.epoch
-        step := regex_dfa_step_move(dfa, plan, nfa, dfa.groups.read_slot(state), value.value, code, next_context)
+        step := regex_dfa_step_move(dfa, plan, nfa, dfa.groups.read_slot(state), values.read_slot(idx).value, code, next_context)
         next = regex_dfa_intern(dfa, plan, step.groups)
         if !regex_dfa_identity(step.survivors, used) {
           dfa.survivor_lists.push(step.survivors)
@@ -372,7 +392,7 @@ fn regex_dfa_find(search: RegexSearch, dfa: RegexDfa, plan: RegexFastPlan, nfa: 
         }
       }
     } else {
-      step := regex_dfa_step_move(dfa, plan, nfa, dfa.groups.read_slot(state), value.value, code, next_context)
+      step := regex_dfa_step_move(dfa, plan, nfa, dfa.groups.read_slot(state), values.read_slot(idx).value, code, next_context)
       next = regex_dfa_intern(dfa, plan, step.groups)
       if !regex_dfa_identity(step.survivors, used) {
         dfa.survivor_lists.push(step.survivors)

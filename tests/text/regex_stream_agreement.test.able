@@ -1,0 +1,182 @@
+package regex_stream_agreement_specs
+
+import able.spec.*
+import able.kernel.{Array}
+import able.core.interfaces.{Error}
+import able.text.regex.{Group, Match, Regex, RegexOptions, RegexSet, RegexSetMatch, Span}
+import able.text.string.{StringBuilder}
+
+## "text@start-end[groups]" for one match.
+fn describe_match(found: Match) -> String {
+  groups: Array String := Array.new()
+  for group in found.groups {
+    groups.push(group.span match {
+      case nil => "-",
+      case span: Span => `${span.start}-${span.end}`
+    })
+  }
+  `${found.matched}@${found.span.start}-${found.span.end}[${groups.join(",")}]`
+}
+
+fn via_find_all(regex: Regex, text: String) -> String {
+  parts: Array String := Array.new()
+  for found in regex.find_all(text) { parts.push(describe_match(found)) }
+  parts.join(" ")
+}
+
+fn finished(builder: StringBuilder) -> String {
+  builder.finish() match {
+    case text: String => text,
+    case err: Error => err.message()
+  }
+}
+
+## `text` cut into chunks of `size` scalars (all of it when `size` is 0).
+fn chunks(text: String, size: i32) -> Array String {
+  result: Array String := Array.new()
+  if size == 0 {
+    result.push(text)
+    return result
+  }
+  current := StringBuilder.new()
+  count := 0
+  for ch in text.chars() {
+    current.push_char(ch)
+    count = count + 1
+    if count == size {
+      result.push(finished(current))
+      current = StringBuilder.new()
+      count = 0
+    }
+  }
+  if count > 0 { result.push(finished(current)) }
+  result
+}
+
+## Matches from a scanner fed `text` in chunks of `size` scalars, draining
+## after every feed (an empty chunk first, so `scan("")` is covered too).
+fn via_scanner(regex: Regex, text: String, size: i32) -> String {
+  parts: Array String := Array.new()
+  scanner := regex.scan("")
+  for chunk in chunks(text, size) {
+    scanner.feed(chunk)
+    loop {
+      scanner.next() match {
+        case found: Match => parts.push(describe_match(found)),
+        case _ => { break }
+      }
+    }
+  }
+  scanner.flush()
+  loop {
+    scanner.next() match {
+      case found: Match => parts.push(describe_match(found)),
+      case _ => { break }
+    }
+  }
+  parts.join(" ")
+}
+
+## The first chunking whose scanner result differs from find_all, or "same".
+fn disagreement(pattern: String, text: String, options: RegexOptions) -> String {
+  regex := Regex.compile_with_options(pattern, options) match {
+    case compiled: Regex => compiled,
+    case err: Error => { return `${pattern}: ${err.message()}` }
+  }
+  expected := via_find_all(regex, text)
+  sizes := [0, 1, 2, 3, 5]
+  for size in sizes {
+    actual := via_scanner(regex, text, size)
+    if actual != expected {
+      return `${pattern} on ${text} chunk ${size}: scan ${actual} find_all ${expected}`
+    }
+  }
+  "same"
+}
+
+## Set matches as "pattern@start-end" joined by spaces.
+fn set_iter(patterns: Array String, text: String) -> String {
+  RegexSet.compile(patterns) match {
+    case set: RegexSet => {
+      parts: Array String := Array.new()
+      for found in set.iter(text) { parts.push(`${found.pattern_index}@${found.span.start}-${found.span.end}`) }
+      parts.join(" ")
+    },
+    case err: Error => err.message()
+  }
+}
+
+## Spans of find_all, as a one-pattern set reports them.
+fn find_all_spans(pattern: String, text: String) -> String {
+  Regex.compile(pattern) match {
+    case regex: Regex => {
+      parts: Array String := Array.new()
+      for found in regex.find_all(text) { parts.push(`0@${found.span.start}-${found.span.end}`) }
+      parts.join(" ")
+    },
+    case err: Error => err.message()
+  }
+}
+
+fn multiline() -> RegexOptions {
+  options := RegexOptions.default()
+  options.multiline = true
+  options
+}
+
+describe("RegexScanner") { suite =>
+  suite.it("yields what find_all yields, however the text is chunked") { _ctx =>
+    patterns := [
+      "a|ab", "ab|a", "a*", "a*?", "a+?", "(a|ab)(c|bcd)(d*)", "(a|)+", "(a*)+",
+      "\\b\\w+\\b", "\\B", "\\d+", "x*", "(?:ab)*c", "(a)(b)?", ".*?b", "<.+?>",
+      "$", "^", "(?i)é+", "\\p{Greek}+|\\w", "(?U)a+", "a{2,3}?", "[^ ]+", ""
+    ]
+    texts := ["", "ab abcd aab", "aaa b aa", "héllo wörld αβγ 12", "<a><b>c", "xaxbx\nab\n"]
+    for pattern in patterns {
+      for text in texts {
+        expect(disagreement(pattern, text, RegexOptions.default())).to(eq("same"))
+      }
+    }
+  }
+
+  suite.it("agrees on multi-line anchors across chunks") { _ctx =>
+    patterns := ["^\\w+$", "^", "$", "^$", "\\w$", "(?s).+"]
+    texts := ["ab\ncd", "\n\nx\n", "a\n"]
+    for pattern in patterns {
+      for text in texts {
+        expect(disagreement(pattern, text, multiline())).to(eq("same"))
+      }
+    }
+  }
+
+  suite.it("prefers the first alternative like find_all") { _ctx =>
+    Regex.compile("a|ab") match {
+      case regex: Regex => expect(via_scanner(regex, "ab", 1)).to(eq("a@0-1[]")),
+      case err: Error => expect(err.message()).to(eq("compiled"))
+    }
+  }
+}
+
+describe("RegexSet.iter") { suite =>
+  suite.it("gives a one-pattern set the spans of find_all") { _ctx =>
+    patterns := ["a|ab", "ab|a", "a*", "a*?", "\\b\\w+\\b", "x*", "(a|)+", "\\B", "$", ""]
+    texts := ["", "ab abcd aab", "héllo wörld", "aaa"]
+    for pattern in patterns {
+      for text in texts {
+        one: Array String := [pattern]
+        expect(set_iter(one, text)).to(eq(find_all_spans(pattern, text)))
+      }
+    }
+  }
+
+  suite.it("selects like the alternation of its patterns, in source order") { _ctx =>
+    expect(set_iter(["a", "ab"], "ab")).to(eq("0@0-1"))
+    expect(set_iter(["ab", "a"], "ab")).to(eq("0@0-2"))
+    expect(set_iter(["b", "ab"], "ab")).to(eq("1@0-2"))
+    expect(set_iter(["a+", "a+?", "a"], "aa")).to(eq("0@0-2"))
+    expect(set_iter(["a+?", "a", "a+"], "aa")).to(eq("0@0-1 1@0-1 0@1-2 1@1-2 2@1-2"))
+    expect(set_iter(["ab", "a.", "x"], "ab ab")).to(eq("0@0-2 1@0-2 0@3-5 1@3-5"))
+    expect(set_iter(["\\w+", "\\d+"], "ab 12")).to(eq("0@0-2 0@3-5 1@3-5"))
+  }
+}
+

@@ -133,4 +133,15 @@ describe("Regex greedy and lazy repetition") { suite =>
     expect(first("a??b", "ab")).to(eq("ab@0-2"))
     expect(first("a???", "a")).to(eq("error quantifier missing atom"))
   }
+
+  ## Spec 14.2.3: a repeated group reports its final successful iteration,
+  ## also when that iteration matched the empty string (as in Perl and
+  ## Python; Go reports the last non-empty one).
+  suite.it("reports a repeated group's final iteration") { _ctx =>
+    expect(first("(a|)+", "a")).to(eq("a@0-1 1-1"))
+    expect(first("(a|b)*", "ab")).to(eq("ab@0-2 1-2"))
+    expect(first("(a*)+", "b")).to(eq("@0-0 0-0"))
+    expect(first("(?:(a)|b)+", "ab")).to(eq("ab@0-2 0-1"))
+    expect(first("(a|ab)(c|bcd)(d*)", "abcd")).to(eq("abcd@0-4 0-1 1-4 4-4"))
+  }
 }

@@ -243,6 +243,8 @@ fn parse_regex_term(
   next := start + 1
   can_quantify := true
   following_group := next_group
+  ## Groups carry their flags inside; atoms are wrapped below.
+  is_atom := true
 
   if codepoint == 92 {
     parse_regex_escape(chars, start, false, flags) match {
@@ -283,6 +285,7 @@ fn parse_regex_term(
       }
     }
   } elsif codepoint == 40 {
+    is_atom = false
     if next < chars.len() && regex_char_codepoint(chars.read_slot(next).value) == 63 {
       if next + 1 < chars.len() && regex_char_codepoint(chars.read_slot(next + 1).value) == 58 {
         parse_regex_alternation(chars, next + 2, following_group, capture_infos, regex_flags_copy(flags)) match {
@@ -377,6 +380,17 @@ fn parse_regex_term(
     return invalid_pattern("alternation missing expression", source.start, source.end)
   }
 
+  if is_atom && flags.changed {
+    parts: Array RegexExpression := Array.with_capacity(1)
+    parts.push(expression)
+    expression = RegexExpression { node: RegexFlagsExpression {
+      parts,
+      case_insensitive: flags.fold,
+      multiline: flags.multiline,
+      dot_matches_newline: flags.dot_all
+    } }
+  }
+
   parse_regex_quantifier(chars, next) match {
     case err: RegexInvalidPattern => err,
     case quantifier: RegexQuantifierParse => {
@@ -384,7 +398,7 @@ fn parse_regex_term(
         return invalid_pattern("quantifier cannot repeat an anchor", source.start, chars.read_slot(quantifier.next - 1).end)
       }
       RegexExpressionParse {
-        expression: regex_repeat_expression(expression, quantifier.min, quantifier.max, quantifier.greedy),
+        expression: regex_repeat_expression(expression, quantifier.min, quantifier.max, quantifier.greedy != flags.ungreedy),
         next: quantifier.next,
         next_group: following_group
       }
@@ -458,10 +472,18 @@ fn parse_regex_alternation(
   }
 }
 
-fn parse_regex_expression(pattern: String, fold: bool, unicode: bool) -> RegexParsedExpression | Error {
+fn parse_regex_expression(pattern: String, options: RegexOptions) -> RegexParsedExpression | Error {
   chars := regex_codepoints(pattern)
   capture_infos: Array RegexCaptureInfo := Array.new()
-  parse_regex_alternation(chars, 0, 0, capture_infos, RegexParseFlags { fold, unicode }) match {
+  flags := RegexParseFlags {
+    fold: options.case_insensitive,
+    unicode: options.unicode,
+    multiline: options.multiline,
+    dot_all: options.dot_matches_newline,
+    ungreedy: false,
+    changed: false
+  }
+  parse_regex_alternation(chars, 0, 0, capture_infos, flags) match {
     case err: RegexInvalidPattern => err,
     case err: RegexUnsupportedFeature => err,
     case parsed: RegexExpressionParse => {
@@ -482,10 +504,11 @@ fn parse_regex_expression(pattern: String, fold: bool, unicode: bool) -> RegexPa
 }
 
 ## Parses `(?flags)` or `(?flags:re)` from `start`, the first flag character.
-## Only the `u` flag is supported: `(?u)` / `(?-u)` turn Unicode-aware
-## `\d \w \s \b` on / off. `(?flags)` changes `flags` for the rest of the
-## enclosing group and yields a `RegexFlagChange`; `(?flags:re)` parses `re`
-## with changed copies.
+## Flags (RE2's): `i` case-insensitive, `m` multi-line `^`/`$`, `s` `.`
+## matches U+000A, `U` swaps greedy and lazy repetition, `u` Unicode-aware
+## `\d \w \s \b`; `-` turns the flags after it off, as in `(?i-s)`.
+## `(?flags)` changes `flags` for the rest of the enclosing group and yields
+## a `RegexFlagChange`; `(?flags:re)` parses `re` with changed copies.
 fn parse_regex_flag_group(
   chars: Array RegexCodePoint,
   start: i32,
@@ -502,7 +525,7 @@ fn parse_regex_flag_group(
       return unsupported("group extensions")
     }
   }
-  unicode := flags.unicode
+  changed := regex_flags_copy(flags)
   negate := false
   seen := false
   idx := start
@@ -517,12 +540,15 @@ fn parse_regex_flag_group(
         return invalid_pattern("flag group names no flag", source.start, current.end)
       }
       if code == 41 {
-        flags.unicode = unicode
+        flags.fold = changed.fold
+        flags.unicode = changed.unicode
+        flags.multiline = changed.multiline
+        flags.dot_all = changed.dot_all
+        flags.ungreedy = changed.ungreedy
+        flags.changed = changed.changed
         return RegexFlagChange { next: idx + 1 }
       }
-      inner := regex_flags_copy(flags)
-      inner.unicode = unicode
-      return parse_regex_alternation(chars, idx + 1, next_group, capture_infos, inner) match {
+      return parse_regex_alternation(chars, idx + 1, next_group, capture_infos, changed) match {
         case err: RegexInvalidPattern => err,
         case err: RegexUnsupportedFeature => err,
         case parsed: RegexExpressionParse => {
@@ -540,13 +566,23 @@ fn parse_regex_flag_group(
       negate = true
       seen = false
     } elsif code == 117 {
-      unicode = !negate
+      changed.unicode = !negate
       seen = true
-    } elsif code == 105 || code == 109 || code == 115 || code == 85 {
-      return RegexUnsupportedFeature {
-        message: "regex inline flags other than `u` are not supported",
-        hint: "set case_insensitive, multiline or dot_matches_newline in RegexOptions"
-      }
+    } elsif code == 105 {
+      changed.fold = !negate
+      changed.changed = true
+      seen = true
+    } elsif code == 109 {
+      changed.multiline = !negate
+      changed.changed = true
+      seen = true
+    } elsif code == 115 {
+      changed.dot_all = !negate
+      changed.changed = true
+      seen = true
+    } elsif code == 85 {
+      changed.ungreedy = !negate
+      seen = true
     } else {
       return invalid_pattern("invalid flag in group", source.start, current.end)
     }

@@ -86,7 +86,17 @@ struct RegexRepeatExpression {
   greedy: bool
 }
 
+## `parts[0]` under inline flags (`(?i)`, `(?m)`, `(?s)`, `(?i:...)`):
+## these values replace the matching `RegexOptions` fields inside it.
+struct RegexFlagsExpression {
+  parts: Array RegexExpression,
+  case_insensitive: bool,
+  multiline: bool,
+  dot_matches_newline: bool
+}
+
 union RegexExpressionNode =
+  RegexFlagsExpression |
   RegexEmptyExpression |
   RegexAtomExpression |
   RegexConcatExpression |
@@ -193,7 +203,7 @@ fn invalid_pattern(message: String, start: i32, end: i32) -> RegexInvalidPattern
 }
 
 fn parse_expression(pattern: String, options: RegexOptions) -> RegexParsedExpression | Error {
-  parse_regex_expression(pattern, options.case_insensitive, options.unicode)
+  parse_regex_expression(pattern, options)
 }
 
 fn find_token_match(program: NFA, index: RegexNFAIndex, haystack: String, start: i32, capture_count: i32) -> ?RegexNFAMatch {

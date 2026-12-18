@@ -20,13 +20,30 @@ import able.text.unicode_props.{unicode_props_ranges, unicode_word_ranges, unico
 ## - Backreferences (`\1`..`\9`, `\k<name>`) are `RegexUnsupportedFeature`;
 ##   every other escape is `RegexInvalidPattern`.
 
-## Flags in effect while parsing: `fold` is case-insensitive matching (from
-## the options), `unicode` the `u` flag (options, `(?u)`, `(?-u)`). A group
-## parses with its own copy, so a flag set inside it ends at its `)`.
-struct RegexParseFlags { fold: bool, unicode: bool }
+## Flags in effect while parsing, from the options and inline flag groups:
+## `fold` is `i` (case_insensitive), `multiline` is `m`, `dot_all` is `s`
+## (dot_matches_newline), `ungreedy` is `U` (swaps greedy and lazy
+## repetition) and `unicode` is `u`. `changed` is set once an inline group
+## changed `i`, `m` or `s`, so atoms carry their own flags from then on. A
+## group parses with its own copy, so a flag set inside it ends at its `)`.
+struct RegexParseFlags {
+  fold: bool,
+  unicode: bool,
+  multiline: bool,
+  dot_all: bool,
+  ungreedy: bool,
+  changed: bool
+}
 
 fn regex_flags_copy(flags: RegexParseFlags) -> RegexParseFlags {
-  RegexParseFlags { fold: flags.fold, unicode: flags.unicode }
+  RegexParseFlags {
+    fold: flags.fold,
+    unicode: flags.unicode,
+    multiline: flags.multiline,
+    dot_all: flags.dot_all,
+    ungreedy: flags.ungreedy,
+    changed: flags.changed
+  }
 }
 
 struct RegexEscapeChar { value: char, next: i32 }

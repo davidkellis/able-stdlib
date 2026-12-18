@@ -192,7 +192,8 @@ fn regex_pike_find(search: RegexSearch, nfa: NFA, index: RegexNFAIndex, start: i
     if !found {
       regex_pike_add(
         nfa, index, stack, threads, nfa.start_state, boundary, initial_captures, boundary, input_end,
-        regex_pike_line_start(values, idx), regex_pike_line_end(values, idx), regex_word_mask_at(values, idx)
+        regex_pike_line_start(values, idx), regex_pike_line_end(values, idx),
+        if index.uses_word { regex_word_mask_at(values, idx) } else { 0 }
       )
     }
     if threads.used == 0 { break }
@@ -200,13 +201,14 @@ fn regex_pike_find(search: RegexSearch, nfa: NFA, index: RegexNFAIndex, start: i
     regex_pike_clear(spare)
     has_next := idx < count
     value := if has_next { values.read_slot(idx) } else { RegexCodePoint { value: __able_char_from_codepoint(0), start: input_end, end: input_end } }
+    code := regex_char_codepoint(value.value)
     next_line_start := false
     next_line_end := false
     next_word := 0
     if has_next {
       next_line_start = regex_is_newline(value.value)
       next_line_end = regex_pike_line_end(values, idx + 1)
-      next_word = regex_word_mask_at(values, idx + 1)
+      if index.uses_word { next_word = regex_word_mask_at(values, idx + 1) }
     }
     thread_idx := 0
     while thread_idx < threads.used {
@@ -223,10 +225,10 @@ fn regex_pike_find(search: RegexSearch, nfa: NFA, index: RegexNFAIndex, start: i
         slot := index.transition_offsets.read_slot(state)
         slot_end := index.transition_offsets.read_slot(state + 1)
         while slot < slot_end {
-          transition := nfa.transitions.read_slot(index.transition_indices.read_slot(slot))
-          if regex_nfa_symbol_consumes(transition.symbol, value.value) {
+          transition_idx := index.transition_indices.read_slot(slot)
+          if regex_nfa_index_consumes(index, nfa, transition_idx, value.value, code) {
             regex_pike_add(
-              nfa, index, stack, spare, transition.to, threads.starts.read_slot(thread_idx),
+              nfa, index, stack, spare, nfa.transitions.read_slot(transition_idx).to, threads.starts.read_slot(thread_idx),
               threads.captures.read_slot(thread_idx), value.end, input_end,
               next_line_start, next_line_end, next_word
             )

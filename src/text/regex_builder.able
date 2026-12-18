@@ -107,6 +107,11 @@ fn regex_builder_shift_expression(expression: RegexExpression, offset: i32) -> R
   expression.node match {
     case RegexEmptyExpression {} => expression,
     case RegexAtomExpression {} => expression,
+    case RegexFlagsExpression { parts, case_insensitive, multiline, dot_matches_newline } => {
+      shifted: Array RegexExpression := Array.with_capacity(1)
+      shifted.push(regex_builder_shift_expression(parts.read_slot(0), offset))
+      RegexExpression { node: RegexFlagsExpression { parts: shifted, case_insensitive, multiline, dot_matches_newline } }
+    },
     case RegexConcatExpression { parts } => {
       shifted: Array RegexExpression := Array.with_capacity(parts.len())
       idx := 0

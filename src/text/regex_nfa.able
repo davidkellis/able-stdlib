@@ -126,7 +126,15 @@ fn regex_atom_expression(atom: RegexAtom, options: RegexOptions) -> AutomataExpr
       if options.multiline { AutomataDSL.line_start_anchor() } else { AutomataDSL.start_anchor() }
     },
     case RegexEndAnchorAtom {} => {
-      if options.multiline { AutomataDSL.line_end_anchor() } else { AutomataDSL.end_anchor() }
+      ## Multi-line `$` matches before U+000A and, as always, at the end.
+      if options.multiline {
+        ends: Array AutomataExpr := Array.with_capacity(2)
+        ends.push(AutomataDSL.line_end_anchor())
+        ends.push(AutomataDSL.end_anchor())
+        AutomataDSL.union(ends)
+      } else {
+        AutomataDSL.end_anchor()
+      }
     },
     case RegexTextStartAtom {} => AutomataDSL.start_anchor(),
     case RegexTextEndAtom {} => AutomataDSL.end_anchor(),
@@ -183,6 +191,18 @@ fn regex_repeat_automata_expression(
 fn regex_expression_automata(expression: RegexExpression, options: RegexOptions) -> AutomataExpr {
   expression.node match {
     case RegexEmptyExpression {} => AutomataDSL.epsilon(),
+    case RegexFlagsExpression { parts, case_insensitive, multiline, dot_matches_newline } => {
+      inner := RegexOptions {
+        case_insensitive,
+        multiline,
+        dot_matches_newline,
+        unicode: options.unicode,
+        anchored: options.anchored,
+        unicode_case: options.unicode_case,
+        grapheme_mode: options.grapheme_mode
+      }
+      regex_expression_automata(parts.read_slot(0), inner)
+    },
     case RegexAtomExpression { atom } => regex_atom_expression(atom, options),
     case RegexConcatExpression { parts } => {
       expressions: Array AutomataExpr := Array.with_capacity(parts.len())

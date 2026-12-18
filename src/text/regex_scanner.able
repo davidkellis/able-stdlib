@@ -1,6 +1,6 @@
 package regex
 
-import able.kernel.{Array, __able_String_from_builtin, __able_String_to_builtin}
+import able.kernel.{Array, __able_String_from_builtin, __able_String_to_builtin, __able_char_from_codepoint}
 import able.core.interfaces.{Error}
 import able.core.iteration.{IteratorEnd}
 
@@ -13,15 +13,35 @@ impl Error for RegexScannerClosed {
   fn cause(self: Self) -> ?Error { nil }
 }
 
+## A streaming leftmost-first search: the Pike VM of regex_pike.able run one
+## scalar at a time over the input fed so far, so `scan` yields the matches
+## `find_all` yields on the whole text.
+##
+## The threads waiting at position `pos` are kept as `roots`, the states
+## reached by consuming the scalar before `pos`, in priority order and before
+## their zero-width closure: the closure needs the scalar at `pos` (for
+## `$`, `\b` and the like), which may not have arrived yet. Once it has (or
+## `flush` says the text ends there), the closure is taken, a thread is
+## started at `pos` while no match has been found, and the list is stepped
+## as `regex_pike_find` steps it. A match is decided when no thread is left
+## after a step; the search then restarts where `find_all` would, reusing
+## the retained scalars after the match.
+##
+## Bytes and scalars before the earliest live thread, pending match or
+## capture are released after each `feed`.
 struct RegexScanner {
   regex: Regex,
   bytes: Array u8,
   values: Array RegexCodePoint,
   byte_base: i32,
-  previous: ?char,
-  threads: RegexNFAThreads,
-  spare_threads: RegexNFAThreads,
-  closure_stack: RegexNFAThreads,
+  ## The scalar just before `values[0]`; nil at the start of the text.
+  before: ?char,
+  ## Index in `values` of the next position to process.
+  pos: i32,
+  roots: RegexPikeThreads,
+  spare_roots: RegexPikeThreads,
+  threads: RegexPikeThreads,
+  stack: RegexPikeStack,
   found: bool,
   best_start: i32,
   best_end: i32,
@@ -29,20 +49,25 @@ struct RegexScanner {
   best_captures: Array RegexCaptureTag,
   ready: Array Match,
   ready_offset: i32,
+  ## Set once a search at the end of the flushed text is done.
+  exhausted: bool,
   finished: bool
 }
 
 fn regex_scanner_new(regex: Regex, haystack: String) -> RegexScanner {
   initial_captures := regex_nfa_new_captures(regex.program.capture_count)
+  states := regex.program.nfa.state_count
   scanner := RegexScanner {
     regex,
     bytes: Array.new(),
     values: Array.new(),
     byte_base: 0,
-    previous: nil,
-    threads: regex_nfa_threads_new(regex.program.nfa.state_count),
-    spare_threads: regex_nfa_threads_new(regex.program.nfa.state_count),
-    closure_stack: regex_nfa_threads_new(4),
+    before: nil,
+    pos: 0,
+    roots: regex_pike_threads_new(states),
+    spare_roots: regex_pike_threads_new(states),
+    threads: regex_pike_threads_new(states),
+    stack: regex_pike_stack_new(),
     found: false,
     best_start: 0,
     best_end: 0,
@@ -50,6 +75,7 @@ fn regex_scanner_new(regex: Regex, haystack: String) -> RegexScanner {
     best_captures: initial_captures,
     ready: Array.new(),
     ready_offset: 0,
+    exhausted: false,
     finished: false
   }
   scanner.feed(haystack)
@@ -58,79 +84,6 @@ fn regex_scanner_new(regex: Regex, haystack: String) -> RegexScanner {
 
 fn regex_scanner_input_end(scanner: RegexScanner) -> i32 {
   scanner.byte_base + scanner.bytes.len()
-}
-
-fn regex_scanner_at_line_start(previous: ?char) -> bool {
-  previous match {
-    case nil => true,
-    case value: char => regex_is_newline(value)
-  }
-}
-
-## The `REGEX_WORD_*` mask at the position between `previous` and `next`.
-## An unknown next scalar (`next_known` false: the chunk ended) gives 0, so
-## neither `\b` nor `\B` passes; the next feed or flush recloses threads
-## once it is known.
-fn regex_scanner_word_flags(previous: ?char, next: ?char, next_known: bool) -> i32 {
-  if !next_known { return 0 }
-  regex_word_mask(previous, next)
-}
-
-fn regex_scanner_reclose_threads(
-  scanner: RegexScanner,
-  boundary: i32,
-  input_end: i32,
-  at_line_start: bool,
-  at_line_end: bool,
-  word: i32
-) -> void {
-  old_threads := scanner.threads
-  scanner.spare_threads.used = 0
-  idx := 0
-  loop {
-    if idx >= old_threads.used { break }
-    regex_nfa_add_closure(
-      scanner.regex.program.nfa,
-      scanner.regex.program.transition_index,
-      scanner.closure_stack,
-      scanner.spare_threads,
-      old_threads.states.read_slot(idx),
-      old_threads.starts.read_slot(idx),
-      old_threads.captures.read_slot(idx),
-      boundary,
-      input_end,
-      at_line_start,
-      at_line_end,
-      word
-    )
-    idx = idx + 1
-  }
-  scanner.threads = scanner.spare_threads
-  scanner.spare_threads = old_threads
-}
-
-fn regex_scanner_consider_accept(scanner: RegexScanner, boundary: i32) -> void {
-  regex_nfa_accepting_thread(scanner.regex.program.nfa, scanner.threads) match {
-    case nil => {},
-    case accepted_idx: i32 => {
-      accepted_start := scanner.threads.starts.read_slot(accepted_idx)
-      if !scanner.found || accepted_start < scanner.best_start {
-        scanner.found = true
-        scanner.best_start = accepted_start
-        scanner.best_end = boundary
-        scanner.best_captures = regex_nfa_clone_captures(scanner.threads.captures.read_slot(accepted_idx))
-      } elsif accepted_start == scanner.best_start {
-        scanner.best_end = boundary
-        scanner.best_captures = regex_nfa_clone_captures(scanner.threads.captures.read_slot(accepted_idx))
-      }
-    }
-  }
-}
-
-fn regex_scanner_next_boundary(values: Array RegexCodePoint, offset: i32) -> i32 {
-  idx := regex_input_start_index(values, offset)
-  if idx >= values.len() { return regex_codepoints_end(values) }
-  values.read_slot(idx).end
 }
 
 fn regex_scanner_local_offset(scanner: RegexScanner, offset: i32) -> i32 {
@@ -195,18 +148,19 @@ fn regex_scanner_earliest_capture_start(captures: Array RegexCaptureTag, fallbac
   result
 }
 
+## The first byte a later match, capture or restart may still need.
 fn regex_scanner_retained_start(scanner: RegexScanner) -> i32 {
   result := regex_scanner_input_end(scanner)
+  if scanner.pos < scanner.values.len() { result = scanner.values.read_slot(scanner.pos).start }
   if scanner.found {
     if scanner.best_start < result { result = scanner.best_start }
     result = regex_scanner_earliest_capture_start(scanner.best_captures, result)
   }
   idx := 0
-  loop {
-    if idx >= scanner.threads.used { break }
-    start := scanner.threads.starts.read_slot(idx)
+  while idx < scanner.roots.used {
+    start := scanner.roots.starts.read_slot(idx)
     if start < result { result = start }
-    result = regex_scanner_earliest_capture_start(scanner.threads.captures.read_slot(idx), result)
+    result = regex_scanner_earliest_capture_start(scanner.roots.captures.read_slot(idx), result)
     idx = idx + 1
   }
   result
@@ -218,62 +172,133 @@ fn regex_scanner_compact(scanner: RegexScanner) -> void {
   local_start := retained_start - scanner.byte_base
   compacted_bytes: Array u8 := Array.with_capacity(scanner.bytes.len() - local_start)
   idx := local_start
-  loop {
-    if idx >= scanner.bytes.len() { break }
+  while idx < scanner.bytes.len() {
     compacted_bytes.push(scanner.bytes.read_slot(idx))
     idx = idx + 1
   }
-  compacted_values: Array RegexCodePoint := Array.with_capacity(scanner.values.len())
-  idx = 0
-  loop {
-    if idx >= scanner.values.len() { break }
-    value := scanner.values.read_slot(idx)
-    if value.end > retained_start { compacted_values.push(value) }
+  dropped := 0
+  while dropped < scanner.values.len() && scanner.values.read_slot(dropped).end <= retained_start {
+    dropped = dropped + 1
+  }
+  if dropped > 0 { scanner.before = scanner.values.read_slot(dropped - 1).value }
+  compacted_values: Array RegexCodePoint := Array.with_capacity(scanner.values.len() - dropped)
+  idx = dropped
+  while idx < scanner.values.len() {
+    compacted_values.push(scanner.values.read_slot(idx))
     idx = idx + 1
   }
   scanner.bytes = compacted_bytes
   scanner.values = compacted_values
   scanner.byte_base = retained_start
+  scanner.pos = scanner.pos - dropped
 }
 
-fn regex_scanner_enqueue_best(scanner: RegexScanner) -> RegexByteSpan {
+## Queues the found match and restarts the search where `find_all` resumes:
+## at its end, or one scalar later after an empty match.
+fn regex_scanner_emit(scanner: RegexScanner) -> void {
   span := RegexByteSpan { start: scanner.best_start, end: scanner.best_end }
   scanner.ready.push(regex_scanner_build_match(scanner, span, scanner.best_captures))
-  span
-}
-
-fn regex_scanner_clear_best(scanner: RegexScanner) -> void {
   scanner.found = false
-  scanner.best_start = 0
-  scanner.best_end = 0
   scanner.best_captures = scanner.initial_captures
-}
-
-fn regex_scanner_finalize_decidable(scanner: RegexScanner, boundary: i32) -> void {
-  if !scanner.found { return }
-  if regex_nfa_has_thread_start(scanner.threads, scanner.best_start) { return }
-  span := regex_scanner_enqueue_best(scanner)
+  regex_pike_clear(scanner.roots)
   next_start := span.end
-  if span.start == span.end && span.end < regex_scanner_input_end(scanner) {
-    next_start = regex_scanner_next_boundary(scanner.values, span.end)
+  if span.start == span.end {
+    idx := regex_input_start_index(scanner.values, span.end)
+    if idx >= scanner.values.len() {
+      ## Only at EOF: an empty match at the end of the text ends the scan.
+      scanner.exhausted = true
+      scanner.pos = scanner.values.len()
+      return
+    }
+    next_start = scanner.values.read_slot(idx).end
   }
-  regex_nfa_threads_retain_from(scanner.threads, next_start)
-  regex_scanner_clear_best(scanner)
-  regex_scanner_consider_accept(scanner, boundary)
+  scanner.pos = regex_input_start_index(scanner.values, next_start)
+}
+## The scalar at `pos`, or U+0000 past the end (only read when present).
+fn regex_scanner_value_at(values: Array RegexCodePoint, pos: i32) -> char {
+  if pos < values.len() { values.read_slot(pos).value } else { __able_char_from_codepoint(0) }
 }
 
-fn regex_scanner_finalize_eof(scanner: RegexScanner, boundary: i32) -> void {
+## Processes every position whose next scalar is known, or all of them at
+## EOF, queueing each match once it is decided.
+fn regex_scanner_run(scanner: RegexScanner, eof: bool) -> void {
+  nfa := scanner.regex.program.nfa
+  index := scanner.regex.program.transition_index
+  accepting := index.accepting
+  input_end := if eof { regex_scanner_input_end(scanner) } else { -1 }
   loop {
-    if !scanner.found { break }
-    span := regex_scanner_enqueue_best(scanner)
-    next_start := span.end
-    if span.start == span.end {
-      if span.end >= regex_scanner_input_end(scanner) { break }
-      next_start = regex_scanner_next_boundary(scanner.values, span.end)
+    if scanner.exhausted { break }
+    values := scanner.values
+    pos := scanner.pos
+    has_value := pos < values.len()
+    if !has_value && !eof { break }
+    before := if pos > 0 { values.read_slot(pos - 1).value } else { scanner.before }
+    after: ?char := nil
+    boundary := regex_scanner_input_end(scanner)
+    if has_value {
+      value := values.read_slot(pos)
+      after = value.value
+      boundary = value.start
     }
-    regex_nfa_threads_retain_from(scanner.threads, next_start)
-    regex_scanner_clear_best(scanner)
-    regex_scanner_consider_accept(scanner, boundary)
+    at_line_start := before match { case nil => true, case ch: char => regex_is_newline(ch) }
+    at_line_end := after match { case nil => false, case ch: char => regex_is_newline(ch) }
+    word := if index.uses_word { regex_word_mask(before, after) } else { 0 }
+
+    current := regex_scanner_value_at(values, pos)
+    code := regex_char_codepoint(current)
+    threads := scanner.threads
+    roots := scanner.roots
+    regex_pike_clear(threads)
+    idx := 0
+    while idx < roots.used {
+      regex_pike_add(
+        nfa, index, scanner.stack, threads, roots.states.read_slot(idx), roots.starts.read_slot(idx),
+        roots.captures.read_slot(idx), boundary, input_end, at_line_start, at_line_end, word
+      )
+      idx = idx + 1
+    }
+    if !scanner.found {
+      regex_pike_add(
+        nfa, index, scanner.stack, threads, nfa.start_state, boundary, scanner.initial_captures,
+        boundary, input_end, at_line_start, at_line_end, word
+      )
+    }
+
+    next_roots := scanner.spare_roots
+    regex_pike_clear(next_roots)
+    idx = 0
+    while idx < threads.used {
+      state := threads.states.read_slot(idx)
+      if accepting.read_slot(state) {
+        scanner.found = true
+        scanner.best_start = threads.starts.read_slot(idx)
+        scanner.best_end = boundary
+        scanner.best_captures = threads.captures.read_slot(idx)
+        break
+      }
+      if has_value {
+        slot := index.transition_offsets.read_slot(state)
+        slot_end := index.transition_offsets.read_slot(state + 1)
+        while slot < slot_end {
+          transition_idx := index.transition_indices.read_slot(slot)
+          if regex_nfa_index_consumes(index, nfa, transition_idx, current, code) {
+            regex_pike_append(next_roots, nfa.transitions.read_slot(transition_idx).to, threads.starts.read_slot(idx), threads.captures.read_slot(idx))
+          }
+          slot = slot + 1
+        }
+      }
+      idx = idx + 1
+    }
+    scanner.spare_roots = roots
+    scanner.roots = next_roots
+
+    if scanner.found && next_roots.used == 0 {
+      regex_scanner_emit(scanner)
+    } elsif has_value {
+      scanner.pos = pos + 1
+    } else {
+      scanner.exhausted = true
+    }
   }
 }
 
@@ -282,21 +307,16 @@ methods RegexScanner {
     if self.finished {
       raise RegexScannerClosed { message: "cannot feed a flushed regex scanner" }
     }
-
-    start_idx := self.values.len()
     byte_offset := regex_scanner_input_end(self)
     chunk_bytes := __able_String_from_builtin(chunk)
     byte_idx := 0
-    loop {
-      if byte_idx >= chunk_bytes.len() { break }
+    while byte_idx < chunk_bytes.len() {
       self.bytes.push(chunk_bytes.read_slot(byte_idx))
       byte_idx = byte_idx + 1
     }
-
     chunk_values := regex_codepoints(chunk)
     value_idx := 0
-    loop {
-      if value_idx >= chunk_values.len() { break }
+    while value_idx < chunk_values.len() {
       value := chunk_values.read_slot(value_idx)
       self.values.push(RegexCodePoint {
         value: value.value,
@@ -305,86 +325,13 @@ methods RegexScanner {
       })
       value_idx = value_idx + 1
     }
-
-    idx := start_idx
-    loop {
-      if idx >= self.values.len() { break }
-      value := self.values.read_slot(idx)
-      at_line_start := regex_scanner_at_line_start(self.previous)
-      at_line_end := regex_is_newline(value.value)
-      word := regex_scanner_word_flags(self.previous, value.value, true)
-      if idx == start_idx {
-        regex_scanner_reclose_threads(self, value.start, -1, at_line_start, at_line_end, word)
-      }
-      regex_nfa_add_closure(
-        self.regex.program.nfa,
-        self.regex.program.transition_index,
-        self.closure_stack,
-        self.threads,
-        self.regex.program.nfa.start_state,
-        value.start,
-        self.initial_captures,
-        value.start,
-        -1,
-        at_line_start,
-        at_line_end,
-        word
-      )
-      regex_scanner_consider_accept(self, value.start)
-
-      next_line_start := regex_is_newline(value.value)
-      next_line_end := false
-      next_value: ?char := nil
-      if idx + 1 < self.values.len() {
-        next_line_end = regex_is_newline(self.values.read_slot(idx + 1).value)
-        next_value = self.values.read_slot(idx + 1).value
-      }
-      next_word := regex_scanner_word_flags(value.value, next_value, idx + 1 < self.values.len())
-      previous_threads := self.threads
-      self.threads = regex_nfa_move(
-        self.regex.program.nfa,
-        self.regex.program.transition_index,
-        self.closure_stack,
-        self.threads,
-        self.spare_threads,
-        value.value,
-        value.end,
-        -1,
-        next_line_start,
-        next_line_end,
-        next_word
-      )
-      self.spare_threads = previous_threads
-      self.previous = value.value
-      regex_scanner_consider_accept(self, value.end)
-      regex_scanner_finalize_decidable(self, value.end)
-      idx = idx + 1
-    }
+    regex_scanner_run(self, false)
     regex_scanner_compact(self)
   }
 
   fn flush(self: Self) -> void {
     if self.finished { return }
-    boundary := regex_scanner_input_end(self)
-    at_line_start := regex_scanner_at_line_start(self.previous)
-    word := regex_scanner_word_flags(self.previous, nil, true)
-    regex_scanner_reclose_threads(self, boundary, boundary, at_line_start, false, word)
-    regex_nfa_add_closure(
-      self.regex.program.nfa,
-      self.regex.program.transition_index,
-      self.closure_stack,
-      self.threads,
-      self.regex.program.nfa.start_state,
-      boundary,
-      self.initial_captures,
-      boundary,
-      boundary,
-      at_line_start,
-      false,
-      word
-    )
-    regex_scanner_consider_accept(self, boundary)
-    regex_scanner_finalize_eof(self, boundary)
+    regex_scanner_run(self, true)
     self.finished = true
     regex_scanner_compact(self)
   }

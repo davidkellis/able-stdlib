@@ -123,9 +123,7 @@ describe("Regex u flag") { suite =>
     expect(first_with("\\d", "\u{663}", ascii_options())).to(eq("none"))
   }
 
-  suite.it("rejects other inline flags and malformed flag groups") { _ctx =>
-    expect(first("(?i)a", "A")).to(eq("unsupported"))
-    expect(first("(?s:.)", "\n")).to(eq("unsupported"))
+  suite.it("rejects unknown flags, lookaround and malformed flag groups") { _ctx =>
     expect(first("(?)a", "a")).to(eq("invalid"))
     expect(first("(?-)a", "a")).to(eq("invalid"))
     expect(first("(?--u)a", "a")).to(eq("invalid"))

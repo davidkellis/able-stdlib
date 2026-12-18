@@ -26,11 +26,25 @@ Searches are **leftmost-first**, as in Perl, RE2, Go and Rust:
 | `<.+?>` | `<a><b>` | `<a>` |
 | `(a\|ab)(c\|bcd)(d*)` | `abcd` | `abcd`, groups `a`, `bcd`, `""` |
 
-`match`, `is_match`, `find_all`, `replace` and `split` all follow these
-rules. `RegexSet.iter` and `RegexScanner` keep the leftmost-longest
-selection spec §14.2.4 gives them. A repeated group reports its last
-iteration; when that iteration matched the empty string (`(a|)+` on `"a"`),
-the group is that empty span, as in Perl and Python (Go reports `"a"`).
+Every search API follows these rules: `match`, `is_match`, `find_all`,
+`replace`, `split`, `scan` (a `RegexScanner` yields what `find_all` yields
+on the whole text, however the text is cut into chunks) and `RegexSet.iter`.
+A repeated group reports its final successful iteration; when that
+iteration matched the empty string (`(a|)+` on `"a"`), the group is that
+empty span, 1-1, as in Perl and Python (Go reports 0-1).
+
+`RegexSet.iter` selects like the alternation of its patterns in source
+order: the leftmost start, then the match of the first pattern that matches
+there. Every pattern whose own leftmost-first match is exactly that span is
+reported, in source order; the next search resumes after the span (one
+scalar later after an empty span).
+
+| Patterns | Text | `iter` |
+| --- | --- | --- |
+| `a`, `ab` | `ab` | pattern 0 at 0-1 |
+| `ab`, `a` | `ab` | pattern 0 at 0-2 |
+| `ab`, `a.` | `ab` | patterns 0 and 1 at 0-2 |
+| `a`, `aa`, `a+` | `aaX` | pattern 0 at 0-1; patterns 0 and 2 at 1-2 |
 
 ## Syntax
 
@@ -54,12 +68,22 @@ the group is that empty span, as in Perl and Python (Go reports `"a"`).
   Unicode long name (`Latin`, `Greek`, `Han`, `Old_Italic`, ...; every script
   of Unicode 16) or `Any`. Names are case-sensitive; an unknown name is
   `RegexInvalidPattern`.
-- The `u` flag: `(?-u)` makes `\d \w \s \b` ASCII (`[0-9]`, `[0-9A-Za-z_]`,
-  `[\t\n\f\r ]`) for the rest of the enclosing group, `(?-u:...)` inside the
-  group only, and `(?u)` turns Unicode back on. `RegexOptions.unicode =
-  false` starts a pattern with the flag off. `\p{...}` is not affected. Other
-  inline flags (`i`, `m`, `s`, `U`) are `RegexUnsupportedFeature`: use the
-  matching `RegexOptions` fields.
+- Inline flags, as in RE2: `(?flags)` sets them for the rest of the
+  enclosing group (later alternatives included), `(?flags:re)` inside `re`
+  only; `(?i-s)` turns `i` on and `s` off. The options set the starting
+  values.
+  - `i`: case-insensitive (`case_insensitive`);
+  - `m`: `^` and `$` also match after and before U+000A (`multiline`);
+  - `s`: `.` also matches U+000A (`dot_matches_newline`);
+  - `U`: swaps greedy and lazy repetition (`a+` prefers fewer, `a+?` more);
+  - `u`: Unicode-aware `\d \w \s \b` (`unicode`); `(?-u)` makes them ASCII
+    (`[0-9]`, `[0-9A-Za-z_]`, `[\t\n\f\r ]`). `\p{...}` is not affected.
+
+  Unknown flags, an empty flag list and a `-` with nothing after it are
+  `RegexInvalidPattern`; lookaround (`(?=`, `(?!`, `(?<=`, `(?<!`) is
+  `RegexUnsupportedFeature`.
+- Multi-line `$` matches before U+000A and at the end of the text; `^`
+  after U+000A and at the start.
 - With `case_insensitive`, classes match by simple case folding, so
   `\p{Lu}` also matches `a`, and `\P{Lu}` matches neither `a` nor `A`.
 
@@ -71,11 +95,11 @@ For a text of n scalars and a compiled program of m NFA states:
 | --- | --- | --- |
 | `Regex.compile` | O(p log p) for a pattern of p scalars, plus O(r log r) per class of r ranges | `\w` and `\p{L}` hold several hundred ranges; their tables decode once per process |
 | `match`, `is_match` | O(n * m) | O(n) to decode the text first |
-| `find_all`, `replace`, `split` | O(n * m) over the whole text | the text is decoded once; each search resumes where the last match ended |
+| `find_all`, `replace`, `split`, `scan`, `RegexSet.iter` | O(n * m) per search | the text is decoded once; each search resumes where the last match ended, but may have read further to rule out a preferred match, so k matches can cost O(k * n * m) (`a*b\|a` on a text of `a`s), as in RE2 |
 | class test on a non-ASCII scalar | O(log r) | binary search over sorted ranges; ASCII scalars use a 128-entry table in the capture-free engines |
 
-Three engines give the same answers (the stdlib tests check them against
-each other):
+Three engines give the same answers for `Regex` searches (the stdlib tests
+check them against each other):
 
 - capture patterns run a Pike VM whose thread list is kept in priority
   order (`regex_pike.able`);
@@ -85,6 +109,12 @@ each other):
   DFA whose states are those priority-ordered thread lists, cut after their
   first accepting state as in RE2 (`regex_nfa_dfa.able`). Its table is
   bounded and rebuilt when full.
+
+`RegexScanner` runs the Pike VM one scalar at a time (`regex_scanner.able`)
+and releases input no live thread or pending match needs; `RegexSet` runs
+every pattern's Pike VM over the combined NFA at once
+(`regex_set_iter.able`), so `iter` costs O(n * m) per match for m combined
+states, and `matches` O(n * m) in all.
 
 ## Unicode data
 
