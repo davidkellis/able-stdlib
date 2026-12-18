@@ -1,0 +1,189 @@
+package regex
+
+import able.kernel.{Array, __able_char_from_codepoint}
+
+## `RegexSet.iter`: leftmost-first, as `Regex.find_all` is for one pattern.
+##
+## Each search runs every pattern's own leftmost-first search (the Pike VM of
+## regex_pike.able) over the combined NFA at once. The patterns' states are
+## disjoint, so one priority-ordered thread list holds every pattern's
+## threads; an accepting thread records that pattern's match and drops only
+## the lower-priority threads of the same pattern. The selected span starts
+## leftmost among the patterns' matches and is the match of the first
+## pattern (in source order) that matches there, as for the alternation
+## `p0|p1|...`; every pattern whose own match is exactly that span is
+## reported. Once some pattern has matched, no thread starts later and
+## threads that started after the earliest recorded match are dropped: they
+## cannot be selected. The next search resumes at the span's end, or one
+## scalar later after an empty span, as `find_all` does.
+##
+## O(n * m) per search for n scalars and m combined states, plus O(patterns).
+
+## Per-pattern results of one search; `starts[p]` is -1 while pattern `p`
+## has no match. `cut[p] == step` drops `p`'s remaining threads in a step.
+struct RegexSetSearch {
+  starts: Array i32,
+  ends: Array i32,
+  cut: Array i32
+}
+
+fn regex_set_search_new(pattern_count: i32) -> RegexSetSearch {
+  starts: Array i32 := Array.with_capacity(pattern_count)
+  ends: Array i32 := Array.with_capacity(pattern_count)
+  cut: Array i32 := Array.with_capacity(pattern_count)
+  idx := 0
+  while idx < pattern_count {
+    starts.push(-1)
+    ends.push(-1)
+    cut.push(-1)
+    idx = idx + 1
+  }
+  RegexSetSearch { starts, ends, cut }
+}
+
+fn regex_set_search_reset(search: RegexSetSearch) -> void {
+  idx := 0
+  while idx < search.starts.len() {
+    search.starts.write_slot(idx, -1)
+    search.ends.write_slot(idx, -1)
+    search.cut.write_slot(idx, -1)
+    idx = idx + 1
+  }
+}
+
+## Runs one search from scalar index `first`; false when no pattern matches.
+fn regex_set_search_run(
+  program: RegexSetHandle,
+  values: Array RegexCodePoint,
+  input_end: i32,
+  first: i32,
+  search: RegexSetSearch,
+  threads: RegexPikeThreads,
+  spare: RegexPikeThreads,
+  stack: RegexPikeStack,
+  initial_captures: Array RegexCaptureTag
+) -> bool {
+  nfa := program.nfa
+  index := program.transition_index
+  accepting := index.accepting
+  count := values.len()
+  regex_set_search_reset(search)
+  regex_pike_clear(threads)
+  found := false
+  ## The earliest start among the recorded matches.
+  earliest := 0
+  idx := first
+  step := 0
+  loop {
+    boundary := input_end
+    if idx < count { boundary = values.read_slot(idx).start }
+    if !found {
+      regex_pike_add(
+        nfa, index, stack, threads, nfa.start_state, boundary, initial_captures, boundary, input_end,
+        regex_pike_line_start(values, idx), regex_pike_line_end(values, idx),
+        if index.uses_word { regex_word_mask_at(values, idx) } else { 0 }
+      )
+    }
+    if threads.used == 0 { break }
+
+    regex_pike_clear(spare)
+    has_next := idx < count
+    value := if has_next { values.read_slot(idx) } else { RegexCodePoint { value: __able_char_from_codepoint(0), start: input_end, end: input_end } }
+    code := regex_char_codepoint(value.value)
+    next_line_start := false
+    next_line_end := false
+    next_word := 0
+    if has_next {
+      next_line_start = regex_is_newline(value.value)
+      next_line_end = regex_pike_line_end(values, idx + 1)
+      if index.uses_word { next_word = regex_word_mask_at(values, idx + 1) }
+    }
+    thread_idx := 0
+    while thread_idx < threads.used {
+      state := threads.states.read_slot(thread_idx)
+      pattern := program.state_patterns.read_slot(state)
+      start := threads.starts.read_slot(thread_idx)
+      live := pattern >= 0 && search.cut.read_slot(pattern) != step && !(found && start > earliest)
+      if live && accepting.read_slot(state) {
+        ## Every thread of this pattern still listed outranks its earlier
+        ## match, so this one replaces it.
+        search.starts.write_slot(pattern, start)
+        search.ends.write_slot(pattern, boundary)
+        search.cut.write_slot(pattern, step)
+        if !found || start < earliest { earliest = start }
+        found = true
+      } elsif live && has_next {
+        slot := index.transition_offsets.read_slot(state)
+        slot_end := index.transition_offsets.read_slot(state + 1)
+        while slot < slot_end {
+          transition_idx := index.transition_indices.read_slot(slot)
+          if regex_nfa_index_consumes(index, nfa, transition_idx, value.value, code) {
+            regex_pike_add(
+              nfa, index, stack, spare, nfa.transitions.read_slot(transition_idx).to, start, threads.captures.read_slot(thread_idx),
+              value.end, input_end, next_line_start, next_line_end, next_word
+            )
+          }
+          slot = slot + 1
+        }
+      }
+      thread_idx = thread_idx + 1
+    }
+    if !has_next { break }
+    previous := threads
+    threads = spare
+    spare = previous
+    idx = idx + 1
+    step = step + 1
+  }
+  found
+}
+
+fn regex_set_span_matches(
+  program: RegexSetHandle,
+  haystack: String,
+  pattern_count: i32
+) -> Array RegexSetMatch {
+  result: Array RegexSetMatch := Array.new()
+  if pattern_count == 0 { return result }
+  values := regex_codepoints(haystack)
+  input_end := regex_codepoints_end(values)
+  states := program.nfa.state_count
+  threads := regex_pike_threads_new(states)
+  spare := regex_pike_threads_new(states)
+  stack := regex_pike_stack_new()
+  initial_captures := regex_nfa_new_captures(program.capture_count)
+  search := regex_set_search_new(pattern_count)
+  first := 0
+  loop {
+    if !regex_set_search_run(program, values, input_end, first, search, threads, spare, stack, initial_captures) {
+      break
+    }
+    ## The leftmost start, then the first pattern matching there.
+    start := -1
+    end := -1
+    pattern := 0
+    while pattern < pattern_count {
+      candidate := search.starts.read_slot(pattern)
+      if candidate >= 0 && (start < 0 || candidate < start) {
+        start = candidate
+        end = search.ends.read_slot(pattern)
+      }
+      pattern = pattern + 1
+    }
+    span := Span { start: to_u64(start), end: to_u64(end) }
+    pattern = 0
+    while pattern < pattern_count {
+      if search.starts.read_slot(pattern) == start && search.ends.read_slot(pattern) == end {
+        result.push(RegexSetMatch { pattern_index: pattern as u64, span })
+      }
+      pattern = pattern + 1
+    }
+    if start == end {
+      if end >= input_end { break }
+      first = regex_input_start_index(values, end) + 1
+    } else {
+      first = regex_input_start_index(values, end)
+    }
+  }
+  result
+}

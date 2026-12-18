@@ -1,0 +1,116 @@
+package regex
+
+import able.kernel.{Array, __able_char_from_codepoint, __able_char_simple_fold_next}
+import able.collections.array
+import able.text.automata.{NFACharRange}
+import able.text.automata_dsl.{AutomataCharRange}
+
+## Character-class membership for the regex engines.
+##
+## Every class a compiled regex executes holds its ranges sorted by start,
+## disjoint and non-adjacent (`regex_class_normalized_ranges` makes them so
+## at compile time), so membership is a binary search: O(log r) for r ranges,
+## plus a scan of the listed scalars, which compiled classes keep only when
+## they have no ranges. Unicode classes such as `\w` or `\p{L}` hold several
+## hundred ranges.
+
+## `chars` and `ranges` as sorted, disjoint, non-adjacent ranges.
+## O((c + r) log (c + r)).
+fn regex_class_normalized_ranges(chars: Array char, ranges: Array RegexCharRange) -> Array AutomataCharRange {
+  ## Each range is the key `first * 2^21 + last`, so sorting the keys sorts
+  ## the ranges by start.
+  keys: Array i64 := Array.with_capacity(chars.len() + ranges.len())
+  idx := 0
+  while idx < chars.len() {
+    code := regex_char_codepoint(chars.read_slot(idx)) as i64
+    keys.push(code * 2097152 + code)
+    idx = idx + 1
+  }
+  idx = 0
+  while idx < ranges.len() {
+    range := ranges.read_slot(idx)
+    keys.push((regex_char_codepoint(range.start) as i64) * 2097152 + (regex_char_codepoint(range.end) as i64))
+    idx = idx + 1
+  }
+  keys.sort()
+  result: Array AutomataCharRange := Array.with_capacity(keys.len())
+  first := -1
+  last := -1
+  idx = 0
+  while idx < keys.len() {
+    key := keys.read_slot(idx)
+    start := (key // 2097152) as i32
+    end := (key % 2097152) as i32
+    if first >= 0 && start <= last + 1 {
+      if end > last { last = end }
+    } else {
+      if first >= 0 { result.push(regex_class_range(first, last)) }
+      first = start
+      last = end
+    }
+    idx = idx + 1
+  }
+  if first >= 0 { result.push(regex_class_range(first, last)) }
+  result
+}
+
+fn regex_class_range(first: i32, last: i32) -> AutomataCharRange {
+  AutomataCharRange { start: __able_char_from_codepoint(first), end: __able_char_from_codepoint(last) }
+}
+
+## Whether `code` lies in sorted, disjoint `ranges`. O(log r).
+fn regex_ranges_contain(ranges: Array NFACharRange, code: i32) -> bool {
+  lo := 0
+  hi := ranges.len() - 1
+  while lo <= hi {
+    mid := (lo + hi) // 2
+    range := ranges.read_slot(mid)
+    if code < regex_char_codepoint(range.start) {
+      hi = mid - 1
+    } elsif code > regex_char_codepoint(range.end) {
+      lo = mid + 1
+    } else {
+      return true
+    }
+  }
+  false
+}
+
+fn regex_nfa_char_set_matches(chars: Array char, ranges: Array NFACharRange, negated: bool, value: char) -> bool {
+  matched := false
+  idx := 0
+  while idx < chars.len() {
+    if chars.read_slot(idx) == value {
+      matched = true
+      break
+    }
+    idx = idx + 1
+  }
+  if !matched && ranges.len() > 0 {
+    matched = regex_ranges_contain(ranges, regex_char_codepoint(value))
+  }
+  if negated { !matched } else { matched }
+}
+
+fn regex_simple_fold_equal(left: char, right: char) -> bool {
+  candidate := left
+  loop {
+    if candidate == right { return true }
+    candidate = __able_char_simple_fold_next(candidate)
+    if candidate == left { break }
+  }
+  false
+}
+
+fn regex_simple_fold_char_set_matches(chars: Array char, ranges: Array NFACharRange, negated: bool, value: char) -> bool {
+  candidate := value
+  loop {
+    if regex_nfa_char_set_matches(chars, ranges, false, candidate) {
+      if negated { return false }
+      return true
+    }
+    candidate = __able_char_simple_fold_next(candidate)
+    if candidate == value { break }
+  }
+  negated
+}

@@ -1,0 +1,20 @@
+{
+  "version": "16.0.0",
+  "generator_sha256": "7026c04408e7a307bf5318eb9356cf6c52e9a61d98761e8310257856d070d5f6",
+  "tables": 210,
+  "ranges": 8199,
+  "sources": {
+    "UnicodeData.txt": {
+      "url": "https://www.unicode.org/Public/16.0.0/ucd/UnicodeData.txt",
+      "sha256": "ff58e5823bd095166564a006e47d111130813dcf8bf234ef79fa51a870edb48f"
+    },
+    "Scripts.txt": {
+      "url": "https://www.unicode.org/Public/16.0.0/ucd/Scripts.txt",
+      "sha256": "9e88f0a677df47311106340be8ede2ecdacd9c1c931831218d2be6d5508e0039"
+    },
+    "PropList.txt": {
+      "url": "https://www.unicode.org/Public/16.0.0/ucd/PropList.txt",
+      "sha256": "53d614508e2a0b2305a8aa21cd60d993de9326cdf65993660dfcce4503548583"
+    }
+  }
+}
