@@ -51,6 +51,20 @@ fn check_iteration() -> void {
 
   assert(count == 3, "iterator should visit each member once")
   assert(sum == 14, "iterator yields all inserted values")
+
+  ## A for loop that removes members it has not reached yet skips them and
+  ## does not visit members added meanwhile.
+  big: HashSet i32 := HashSet.new()
+  i := 0
+  while i < 500 { big.add(i); i = i + 1 }
+  seen := 0
+  for value in big {
+    seen = seen + 1
+    if value % 2 == 0 { big.remove(value + 1) }
+    big.add(value + 1000)
+  }
+  assert(seen == 250, "removed members are skipped, added ones not visited")
+  assert(big.len() == 500, "the loop removed 250 members and added 250")
 }
 
 fn check_set_ops() -> void {

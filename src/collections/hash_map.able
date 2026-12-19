@@ -1,15 +1,18 @@
 package hash_map
-import able.kernel.{HashMap::KernelHashMap, raw_get, raw_set, raw_remove, raw_contains, raw_size, raw_clear, raw_for_each, raw_clone}
+import able.kernel.{HashMap::KernelHashMap, raw_get, raw_set, raw_remove, raw_contains, raw_size, raw_clear, raw_for_each, raw_clone, raw_stamp, raw_next_slot, raw_slot_seq, raw_slot_key, raw_slot_value}
 import able.collections.map.{Map, MapEntry}
 import able.core.interfaces.{Clone, Default, Extend, Index, IndexMut, Hash, Eq}
-import able.core.iteration.{Iterable, Iterator}
+import able.core.iteration.{Iterable, Iterator, IteratorEnd}
 import able.core.errors.{IndexError}
 
 ## A mutable hash map (the kernel HashMap). Keys need Hash + Eq. Iteration
-## order is unspecified. `get`, `set`, `remove` and `contains` are O(1)
-## expected (`set` amortized: the table grows); iteration is O(n). The
+## currently follows insertion order. Lookups and removals take O(1)
+## expected time. Inserts take O(1) amortized and iteration takes O(n). The
 ## `Map` interface adds `get_or`, `get_or_insert_with`, `update`, `retain`
 ## and `merge`.
+##
+## Iterators and `each` visit each initial entry once unless removed before
+## its turn. They see updated values and skip subsequent insertions.
 type HashMap K V = KernelHashMap K V;
 HashMap := KernelHashMap
 
@@ -37,16 +40,14 @@ methods HashMap K V {
   ## O(capacity).
   fn clear(self: Self) -> void { self.raw_clear() }
 
-  ## The keys, lazily. O(n) to drain.
+  ## The keys, lazily. O(1) to create, O(n) to drain.
   fn keys(self: Self) -> (Iterator K) {
-    source := self
-    Iterator K { gen => source.raw_for_each(fn(key: K, _value: V) -> void { gen.yield(key) }) }
+    HashMapKeys { map: self, slot: 0, after: -1, limit: self.raw_stamp() }
   }
 
-  ## The values, lazily. O(n) to drain.
+  ## The values, lazily. O(1) to create, O(n) to drain.
   fn values(self: Self) -> (Iterator V) {
-    source := self
-    Iterator V { gen => source.raw_for_each(fn(_key: K, value: V) -> void { gen.yield(value) }) }
+    HashMapValues { map: self, slot: 0, after: -1, limit: self.raw_stamp() }
   }
 
   ## A new map with the same keys and `f` applied to each value. O(n)
@@ -104,4 +105,74 @@ impl Extend (MapEntry K V) for HashMap K V {
 
 impl Clone for HashMap K V {
   fn clone(self: Self) -> HashMap K V { self.raw_clone() }
+}
+
+## Cursors over a HashMap's keys or values. `slot` is the position
+## to resume from, `after` the sequence number of the entry visited last
+## and `limit` the map's stamp when the cursor started (see the kernel's
+## `raw_next_slot`). `next` is O(1) amortized; closing ends the cursor.
+struct HashMapKeys K V where K: Hash + Eq {
+  map: HashMap K V,
+  slot: i32,
+  after: i64,
+  limit: i64
+}
+
+struct HashMapValues K V where K: Hash + Eq {
+  map: HashMap K V,
+  slot: i32,
+  after: i64,
+  limit: i64
+}
+
+impl Iterator K for HashMapKeys K V {
+  fn next(self: Self) -> K | IteratorEnd {
+    slot := self.map.raw_next_slot(self.slot, self.after, self.limit)
+    if slot < 0 { return IteratorEnd {} }
+    self.slot = slot + 1
+    self.after = self.map.raw_slot_seq(slot)
+    self.map.raw_slot_key(slot)
+  }
+
+  fn close(self: Self) -> void { self.limit = 0 }
+
+  fn each_remaining(self: Self, visit: K -> void) -> void {
+    do {
+      loop {
+        slot := self.map.raw_next_slot(self.slot, self.after, self.limit)
+        if slot < 0 { break }
+        self.slot = slot + 1
+        self.after = self.map.raw_slot_seq(slot)
+        visit(self.map.raw_slot_key(slot))
+      }
+    } ensure {
+      self.limit = 0
+    }
+  }
+}
+
+impl Iterator V for HashMapValues K V {
+  fn next(self: Self) -> V | IteratorEnd {
+    slot := self.map.raw_next_slot(self.slot, self.after, self.limit)
+    if slot < 0 { return IteratorEnd {} }
+    self.slot = slot + 1
+    self.after = self.map.raw_slot_seq(slot)
+    self.map.raw_slot_value(slot)
+  }
+
+  fn close(self: Self) -> void { self.limit = 0 }
+
+  fn each_remaining(self: Self, visit: V -> void) -> void {
+    do {
+      loop {
+        slot := self.map.raw_next_slot(self.slot, self.after, self.limit)
+        if slot < 0 { break }
+        self.slot = slot + 1
+        self.after = self.map.raw_slot_seq(slot)
+        visit(self.map.raw_slot_value(slot))
+      }
+    } ensure {
+      self.limit = 0
+    }
+  }
 }

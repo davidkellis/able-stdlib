@@ -113,6 +113,77 @@ fn check_map_values() -> void {
   expect_i32(big.get(2), 20, "filter should keep the matching entry")
 }
 
+fn check_iterators() -> void {
+  empty: HashMap i32 i32 := HashMap.new()
+  for _entry in empty { raise "an empty map has no entries" }
+  assert(empty.keys().fold(0) { acc, key => acc + key } == 0, "an empty map has no keys")
+
+  one: HashMap String i32 := HashMap.new()
+  one.set("a", 1)
+  names := ""
+  for entry in one { names = `${names}${entry.key}${entry.value}` }
+  assert(names == "a1", "one entry")
+
+  map: HashMap i32 i32 := HashMap.new()
+  n := 1000
+  i := 0
+  while i < n { map.set(i, i * 2); i = i + 1 }
+  previous := -1
+  count := 0
+  for entry in map {
+    assert(entry.key == previous + 1, "entries come in insertion order")
+    assert(entry.value == entry.key * 2, "entries carry their values")
+    previous = entry.key
+    count = count + 1
+  }
+  assert(count == n, "every entry is visited")
+
+  ## Removing most entries while iterating compacts the storage; the cursor
+  ## still visits each remaining entry once and skips the removed ones.
+  visited := 0
+  key_total := 0
+  for key in map.keys() {
+    visited = visited + 1
+    key_total = key_total + key
+    if key == 10 {
+      j := 11
+      while j < n - 10 { map.remove(j); j = j + 1 }
+      map.set(n, 0)
+    }
+  }
+  assert(visited == 21, "keys after a compacting removal")
+  assert(key_total == 55 + 9945, "visited keys are 0..10 and 990..999")
+  assert(map.len() == 22, "the added key is in the map")
+
+  ## A partly used iterator hands the rest to each_remaining; close ends it.
+  values := map.values()
+  values.next()
+  rest := 0
+  values.each_remaining(fn(value: i32) -> void { rest = rest + 1 })
+  assert(rest == 21, "each_remaining continues after next")
+  stopped := map.keys()
+  stopped.close()
+  stopped.next() match {
+    case _: i32 => { raise "a closed iterator is exhausted" },
+    case _ => {}
+  }
+
+  ## Clearing the map ends a running iterator.
+  cleared := 0
+  for _entry in map {
+    cleared = cleared + 1
+    map.clear()
+  }
+  assert(cleared == 1, "clear ends iteration")
+  assert(map.len() == 0, "clear empties the map")
+
+  lazy: HashMap i32 i32 := HashMap.new()
+  i = 0
+  while i < 10 { lazy.set(i, i); i = i + 1 }
+  evens := lazy.keys().filter { key => key % 2 == 0 }.map { key => key * 10 }.fold(0) { acc, key => acc + key }
+  assert(evens == 200, "keys compose with adapters")
+}
+
 fn main() -> void {
   check_basic_set_and_get()
   check_overwrite_and_remove()
@@ -120,4 +191,7 @@ fn main() -> void {
   check_index_operator_and_clear()
   check_for_each()
   check_map_values()
+  check_iterators()
 }
+
+main()

@@ -4,24 +4,13 @@ import able.collections.array
 import able.collections.hash_map.*
 import able.collections.set.{Set}
 import able.core.interfaces.{Clone, Default, Extend, Hash, Eq}
-import able.core.iteration.{Iterable, Iterator, IteratorEnd, Enumerable}
+import able.core.iteration.{Iterable, Iterator, Enumerable}
 
-## A mutable hash set of Hash + Eq values. Iteration order is unspecified.
+## A mutable hash set of Hash + Eq values. Iteration currently follows insertion order.
 ## `add`, `remove` and `contains` are O(1) expected (amortized for `add`,
 ## which may grow the table).
 struct HashSet T where T: Hash + Eq {
   map: HashMap T bool
-}
-
-struct HashSetIterator T {
-  keys: Array T,
-  index: i32
-}
-
-fn collect_keys<T>(source: HashMap T bool) -> HashSetIterator T where T: Hash + Eq {
-  keys: Array T := Array.with_capacity(source.len())
-  source.raw_for_each({ key, _value => keys.push(key) })
-  HashSetIterator { keys: keys, index: 0 }
 }
 
 fn visit_keys<T>(source: HashMap T bool, visit: T -> void) -> void where T: Hash + Eq {
@@ -183,8 +172,10 @@ impl Set T for HashSet T where T: Hash + Eq {
 }
 
 impl Iterable T for HashSet T where T: Hash + Eq {
+  ## A cursor over the values (see HashMap's iterators). O(1) to create,
+  ## O(n) to drain.
   fn iterator(self: Self) -> (Iterator T) {
-    collect_keys(self.map)
+    self.map.keys()
   }
 
   fn each(self: Self, visit: T -> void) -> void {
@@ -218,14 +209,5 @@ impl Hash for HashSet T where T: Hash + Eq {
     })
     hasher.write_i32(self.len())
     hasher.write_u64(combined)
-  }
-}
-
-impl Iterator T for HashSetIterator T {
-  fn next(self: Self) -> T | IteratorEnd {
-    if self.index >= self.keys.len() { return IteratorEnd {} }
-    value := self.keys.read_slot(self.index)
-    self.index = self.index + 1
-    value
   }
 }

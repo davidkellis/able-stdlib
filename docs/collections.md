@@ -20,8 +20,8 @@ with the old one, which stays valid.
 | `Queue T` | mutable | FIFO | - | work queues |
 | `LinkedList T` | mutable | insertion | - | O(1) insert/remove next to a node you hold |
 | `Heap T` | mutable | smallest first (`pop`) | `T: Ord` | priority queues, top-k |
-| `HashMap K V` | mutable | unspecified | `K: Hash + Eq` | lookups by key |
-| `HashSet T` | mutable | unspecified | `T: Hash + Eq` | membership, de-duplication |
+| `HashMap K V` | mutable | insertion (current JVM) | `K: Hash + Eq` | lookups by key |
+| `HashSet T` | mutable | insertion (current JVM) | `T: Hash + Eq` | membership, de-duplication |
 | `BitSet` | mutable | ascending | small non-negative `i32` | dense integer sets |
 | `LazySeq T` | mutable cache | source order | - | memoizing an expensive or endless iterator |
 | `Vector T` | persistent | insertion (indexed) | - | an immutable Array; build with `VectorBuilder` |
@@ -169,14 +169,20 @@ survive reuse of old versions.
 | `intersection(other)`, `difference(other)` (by key) | - | O(n + m) worst case, shared subtrees O(1) |
 | `retain(pred)` (in place) / `filter(pred)` (new map) | O(n) expected / O(n) expected | - / O(n), unchanged subtrees shared |
 | `map_values(f)` | O(n) expected | O(n), same shape, no hashing |
-| `keys()`, `values()` (lazy), iteration | O(n) | O(1) amortized per entry |
+| `keys()`, `values()` (lazy), iteration | O(1) to start, O(1) amortized per entry | O(1) amortized per entry |
 | `from(entries)` | O(n) expected | O(n log32 n), built in place |
 | `==` | O(n) expected | O(n); O(1) per shared subtree |
 | `len`, `is_empty` | O(1) | O(1) |
 | `clear` | O(capacity) | - |
 
-Maps iterate `MapEntry K V` values (`entry.key`, `entry.value`). The `Map`
-interface (`able.collections.map`) defines `get_or`, `get_or_insert_with`,
+Maps iterate `MapEntry K V` values (`entry.key`, `entry.value`). On the JVM,
+HashMap entries, keys, values and HashSet members currently follow insertion
+order. An iterator starts when you create it. It skips entries removed
+before their turn, sees updates when it reaches an entry, and ignores
+later insertions, including a removed key added back. The same rules
+apply to `each` from the start of the call.
+
+The `Map` interface (`able.collections.map`) defines `get_or`, `get_or_insert_with`,
 `update`, `retain` and `merge` once, in terms of `get`, `set`, `remove` and
 iteration, so every mutable map has them; generic code can take
 `M: Map K V` (and iterate its entries for keys or values). The usual
@@ -260,7 +266,7 @@ whole phase, with a library-free Go port of the same trie for scale.
 |---|---|---|---|
 | insert (one new version each) | 670 | 250 | 1040 |
 | get | 280 | 70 | 320 |
-| iterate | 34 | ~1300 (JVM HashMap iteration is slow today) | 55 |
+| iterate | 34 | ~1300 (before cursor iteration) | 55 |
 | remove (one new version each) | 650 | - | 1120 |
 | build with PersistentMapBuilder | 380 | - | 330 |
 | union of two 10^5-key maps sharing half their keys | 17 | - | 16 |
