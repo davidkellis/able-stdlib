@@ -23,6 +23,24 @@ describe("String trimming") { suite =>
     expect(text.trim_end()).to(eq_string(" \u{00A0}\t héllo wörld"))
   }
 
+  suite.it("matches prefixes and suffixes within the trimmed bounds") { _ctx =>
+    samples := ["", " ", "\u{3000}\t", "a", " a ", " a b ", "😀", "\u{00A0}😀\u{3000}", "\u{200B}a "]
+    affixes := ["", " ", " a", "a ", " b", "a", "b", "😀", "\u{00A0}😀", "😀\u{3000}", "\u{200B}"]
+    for text in samples {
+      both := text.trim()
+      left := text.trim_start()
+      right := text.trim_end()
+      for affix in affixes {
+        expect(text.trim().starts_with(affix)).to(eq(both.starts_with(affix)))
+        expect(text.trim().ends_with(affix)).to(eq(both.ends_with(affix)))
+        expect(text.trim_start().starts_with(affix)).to(eq(left.starts_with(affix)))
+        expect(text.trim_start().ends_with(affix)).to(eq(left.ends_with(affix)))
+        expect(text.trim_end().starts_with(affix)).to(eq(right.starts_with(affix)))
+        expect(text.trim_end().ends_with(affix)).to(eq(right.ends_with(affix)))
+      }
+    }
+  }
+
   suite.it("handles empty, blank and untouched strings") { _ctx =>
     expect("".trim()).to(eq_string(""))
     expect(" \n\t ".trim()).to(eq_string(""))

@@ -148,3 +148,19 @@ extern java fn string_lines(value: String) -> Array String {
   if (start < n) parts.add(value.substring(start));
   return parts.toArray(new String[0]);
 }
+
+## JVM lowering helper for immediate prefix and suffix tests. Keep the
+## bounds on the original string so the intermediate slice need not exist.
+extern java fn __able_string_trim_matches(value: String, affix: String, leading: bool, trailing: bool, prefix: bool) -> bool {
+  int width = affix.length();
+  if (width == 0) return true;
+  int n = value.length();
+  if (width > n) return false;
+  // A non-space at the far edge of a match proves that trimming the
+  // opposite side cannot cut into it.
+  if (prefix && trailing && !AbleTextOps.isWhiteSpace(affix.codePointBefore(width))) trailing = false;
+  if (!prefix && leading && !AbleTextOps.isWhiteSpace(affix.codePointAt(0))) leading = false;
+  int start = leading ? AbleTextOps.skipSpaceForward(value, 0, n) : 0;
+  int end = trailing ? AbleTextOps.skipSpaceBackward(value, start, n) : n;
+  return width <= end - start && value.startsWith(affix, prefix ? start : end - width);
+}
