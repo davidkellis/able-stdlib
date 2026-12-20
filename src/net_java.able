@@ -215,6 +215,20 @@ extern java fn net_java_tcp_connect(ip: String, port: i32, timeout_nanos: i64) -
 extern java fn net_java_tcp_read(stream: IoHandle, max_bytes: i32) -> !Array u8 {
   try { return AbleNet.read(stream, max_bytes); } catch (Exception error) { throw host_error(AbleNet.encode(error)); }
 }
+extern java fn net_java_tcp_read_into(stream: IoHandle, buffer: Array u8) -> !i32 {
+  try {
+    AbleNet.Conn conn = (AbleNet.Conn) stream;
+    if (conn.socket.isClosed()) throw new java.net.SocketException("Socket closed");
+    return Math.max(0, conn.in.read(buffer));
+  } catch (Exception error) { throw host_error(AbleNet.encode(error)); }
+}
+extern java fn net_java_tcp_write_range(stream: IoHandle, bytes: Array u8, start: i32, end: i32) -> !void {
+  try {
+    AbleNet.Conn conn = (AbleNet.Conn) stream;
+    if (conn.socket.isClosed()) throw new java.net.SocketException("Socket closed");
+    conn.out.write(bytes, start, end - start);
+  } catch (Exception error) { throw host_error(AbleNet.encode(error)); }
+}
 extern java fn net_java_tcp_write(stream: IoHandle, bytes: Array u8) -> !void {
   try { AbleNet.write(stream, bytes); } catch (Exception error) { throw host_error(AbleNet.encode(error)); }
 }
@@ -292,6 +306,15 @@ private fn net_tcp_connect(ip: String, port: i32, timeout_nanos: i64) -> NetErro
   net_java_handle(net_java_tcp_connect(ip, port, timeout_nanos))
 }
 private fn net_tcp_read(stream: IoHandle, max_bytes: i32) -> NetError | Array u8 { net_java_bytes(net_java_tcp_read(stream, max_bytes)) }
+private fn net_tcp_read_into(stream: IoHandle, buffer: Array u8) -> NetError | i32 {
+  net_java_tcp_read_into(stream, buffer) match {
+    case error: Error => net_java_error(error),
+    case count: i32 => count
+  }
+}
+private fn net_tcp_write_range(stream: IoHandle, bytes: Array u8, start: i32, end: i32) -> NetError | void {
+  net_java_void(net_java_tcp_write_range(stream, bytes, start, end))
+}
 private fn net_tcp_write(stream: IoHandle, bytes: Array u8) -> NetError | void { net_java_void(net_java_tcp_write(stream, bytes)) }
 private fn net_close(handle: IoHandle) -> NetError | void { net_java_void(net_java_close(handle)) }
 private fn net_tcp_shutdown(stream: IoHandle, how: i32) -> NetError | void { net_java_void(net_java_tcp_shutdown(stream, how)) }

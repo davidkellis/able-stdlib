@@ -69,6 +69,15 @@ methods TcpStream {
   ## `TimedOut` when a read timeout is set and expires. O(max_bytes) space.
   fn read(self: Self, max_bytes: i32) -> NetError | Array u8 { net_tcp_read(self.handle, max_bytes) }
 
+  ## Reads into the first slots of a nonempty buffer. Returns the number
+  ## written, or zero at end of stream. The length and remaining slots are
+  ## unchanged. Use a full array for direct JVM borrowing and keep exclusive
+  ## access to it until the call returns. Uses the same timeout as read.
+  fn read_into(self: Self, buffer: Array u8) -> NetError | i32 {
+    if buffer.is_empty() { return invalid_input("read buffer must not be empty") }
+    net_tcp_read_into(self.handle, buffer)
+  }
+
   ## Everything until the peer closes its side. O(n).
   fn read_to_end(self: Self) -> NetError | Array u8 {
     out: Array u8 := Array.new()
@@ -92,6 +101,13 @@ methods TcpStream {
 
   ## Writes all of `bytes`, waiting while the send buffer is full.
   fn write(self: Self, bytes: Array u8) -> NetError | void { net_tcp_write(self.handle, bytes) }
+
+  ## Writes the bytes in [start, end) without constructing a slice.
+  ## Keep the array unchanged until the call returns.
+  fn write_range(self: Self, bytes: Array u8, start: i32, end: i32) -> NetError | void {
+    if start < 0 || end < start || end > bytes.len() { return invalid_input("invalid write range") }
+    net_tcp_write_range(self.handle, bytes, start, end)
+  }
 
   ## Writes `text` as UTF-8.
   fn write_string(self: Self, text: String) -> NetError | void {

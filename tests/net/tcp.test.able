@@ -81,6 +81,93 @@ describe("able.net TCP") { suite =>
     listener.close()!!
   }
 
+  suite.it("reads and writes partial buffers without changing the unused slots") { _ctx =>
+    listener := TcpListener.bind(SocketAddr.localhost(0))!!
+    client := TcpStream.connect(listener.local_addr())!!
+    peer := listener.accept()!!
+    source := [1_u8, 255_u8, 3_u8]
+    client.write_range(source, 0, 0)!!
+    client.write_range(source, 1, 2)!!
+    client.shutdown(ShutdownWrite {})!!
+    buffer: Array u8 := Array.with_capacity(32)
+    buffer.push(9_u8)
+    buffer.push(8_u8)
+    expect(peer.read_into(buffer)!!).to(eq(1))
+    expect(buffer == [255_u8, 8_u8]).to(eq(true))
+    expect(peer.read_into(buffer)!!).to(eq(0))
+    expect(buffer == [255_u8, 8_u8]).to(eq(true))
+    peer.close()!!
+    client.close()!!
+    listener.close()!!
+  }
+
+  suite.it("rejects invalid ranges before writing and honors read timeouts") { _ctx =>
+    listener := TcpListener.bind(SocketAddr.localhost(0))!!
+    client := TcpStream.connect(listener.local_addr())!!
+    peer := listener.accept()!!
+    buffer := [7_u8, 8_u8]
+    for bounds in [[-1, 0], [2, 1], [0, 3]] {
+      invalid := client.write_range(buffer, bounds.read_slot(0), bounds.read_slot(1)) match {
+        case error: NetError => error.kind match { case _: InvalidInput => true, case _ => false },
+        case _ => false
+      }
+      expect(invalid).to(eq(true))
+    }
+    empty: Array u8 := Array.new()
+    rejected := peer.read_into(empty) match {
+      case error: NetError => error.kind match { case _: InvalidInput => true, case _ => false },
+      case _ => false
+    }
+    expect(rejected).to(eq(true))
+    peer.set_read_timeout(Duration.from_millis(50))!!
+    timed_out := peer.read_into(buffer) match {
+      case error: NetError => error.kind match { case _: TimedOut => true, case _ => false },
+      case _ => false
+    }
+    expect(timed_out).to(eq(true))
+    peer.close()!!
+    closed := peer.read_into(buffer) match {
+      case error: NetError => error.kind match { case _: Closed => true, case _ => false },
+      case _ => false
+    }
+    expect(closed).to(eq(true))
+    client.close()!!
+    listener.close()!!
+  }
+
+  suite.it("reuses a buffer across partial reads and stops on close") { _ctx =>
+    listener := TcpListener.bind(SocketAddr.localhost(0))!!
+    client := TcpStream.connect(listener.local_addr())!!
+    peer := listener.accept()!!
+    buffer := [0_u8, 0_u8, 0_u8]
+    source := [0_u8, 1_u8, 2_u8, 3_u8, 4_u8, 5_u8, 6_u8, 7_u8]
+    client.write_range(source, 1, source.len())!!
+    seen := 1
+    while seen < source.len() {
+      count := peer.read_into(buffer)!!
+      expect(count > 0 && count <= buffer.len()).to(eq(true))
+      for i in 0...count {
+        expect(buffer.read_slot(i)).to(eq(source.read_slot(seen + i)))
+      }
+      seen += count
+    }
+    waiting := spawn {
+      peer.read_into(buffer) match {
+        case error: NetError => error.kind match { case _: Closed => true, case _ => false },
+        case _ => false
+      }
+    }
+    closer := spawn {
+      future_yield()
+      peer.close()!!
+      true
+    }
+    expect(closer.value()!!).to(eq(true))
+    expect(waiting.value()!!).to(eq(true))
+    client.close()!!
+    listener.close()!!
+  }
+
   suite.it("serves several clients concurrently") { _ctx =>
     listener := TcpListener.bind(SocketAddr.localhost(0))!!
     server := spawn {
