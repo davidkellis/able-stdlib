@@ -56,6 +56,23 @@ methods Channel T {
   fn iterator(self: Self) -> (Iterator T) {
     channel_iterator(self)
   }
+
+  ## An await arm that is ready when a value can be received (spec 12.6). It is
+  ## also ready once the channel is closed and drained, and then raises
+  ## ChannelClosed; use `await_receive` to receive nil instead.
+  fn try_recv<R>(self: Self, cb: T -> R) -> (Awaitable R) {
+    self.await_receive { received =>
+      received match {
+        case nil => { raise ChannelClosed {} },
+        case value: T => cb(value)
+      }
+    }
+  }
+
+  ## An await arm that is ready when the value can be sent (spec 12.6).
+  fn try_send<R>(self: Self, value: T, cb: () -> R) -> (Awaitable R) {
+    self.await_send(value, cb)
+  }
 }
 
 impl Iterable T for Channel T {
