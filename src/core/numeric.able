@@ -228,6 +228,35 @@ methods u64 {
 
 }
 
+## Every value of a small integer type fits; i128 and u128 raise OverflowError
+## outside the i64 range.
+methods i8 {
+  fn to_r(self: Self) -> Ratio { ratio_normalize(self as i128, 1_i128) }
+}
+
+methods i16 {
+  fn to_r(self: Self) -> Ratio { ratio_normalize(self as i128, 1_i128) }
+}
+
+methods u8 {
+  fn to_r(self: Self) -> Ratio { ratio_normalize(self as i128, 1_i128) }
+}
+
+methods u16 {
+  fn to_r(self: Self) -> Ratio { ratio_normalize(self as i128, 1_i128) }
+}
+
+methods i128 {
+  fn to_r(self: Self) -> Ratio { ratio_normalize(self as i128, 1_i128) }
+}
+
+methods u128 {
+  fn to_r(self: Self) -> Ratio {
+    if self > 9223372036854775807_u128 { raise OverflowError { operation: "ratio numerator overflow" } }
+    ratio_normalize(self as i128, 1_i128)
+  }
+}
+
 fn f64_is_nan(value: f64) -> bool { value != value }
 
 methods f64 {
@@ -276,7 +305,16 @@ methods f64 {
   }
 
   fn to_f64(self: Self) -> Result f64 { self }
-  fn to_r(self: Self) -> Ratio { ratio_from_float(self) }
+  ## The exact binary expansion; NaN, infinities and values outside Ratio's
+  ## range are returned errors.
+  fn to_r(self: Self) -> !Ratio {
+    if f64_is_nan(self) || self - self != 0.0 {
+      return NumericConversionError { message: "cannot convert a non-finite float to Ratio" }
+    }
+    do { ratio_from_float(self) } rescue {
+      case _: OverflowError => NumericConversionError { message: "value out of range for Ratio" }
+    }
+  }
 }
 
 methods f32 {
@@ -285,7 +323,7 @@ methods f32 {
   fn to_i64(self: Self) -> Result i64 { (self as f64).to_i64() }
   fn to_u64(self: Self) -> Result u64 { (self as f64).to_u64() }
   fn to_f64(self: Self) -> Result f64 { self as f64 }
-  fn to_r(self: Self) -> Ratio { ratio_from_float(self as f64) }
+  fn to_r(self: Self) -> !Ratio { (self as f64).to_r() }
 }
 
 methods Ratio {
@@ -348,6 +386,39 @@ fn div_mod_floor_i64(lhs: i64, rhs: i64) -> DivModResult i64 {
   DivModResult i64 { quotient: q, remainder: r }
 }
 
+fn div_mod_floor_i8(lhs: i8, rhs: i8) -> DivModResult i8 {
+  pair := lhs /% rhs
+  q := pair.quotient
+  r := pair.remainder
+  if rhs < 0 && r != 0 {
+    q = q - 1
+    r = r + rhs
+  }
+  DivModResult i8 { quotient: q, remainder: r }
+}
+
+fn div_mod_floor_i16(lhs: i16, rhs: i16) -> DivModResult i16 {
+  pair := lhs /% rhs
+  q := pair.quotient
+  r := pair.remainder
+  if rhs < 0 && r != 0 {
+    q = q - 1
+    r = r + rhs
+  }
+  DivModResult i16 { quotient: q, remainder: r }
+}
+
+fn div_mod_floor_i128(lhs: i128, rhs: i128) -> DivModResult i128 {
+  pair := lhs /% rhs
+  q := pair.quotient
+  r := pair.remainder
+  if rhs < 0 && r != 0 {
+    q = q - 1
+    r = r + rhs
+  }
+  DivModResult i128 { quotient: q, remainder: r }
+}
+
 impl FloorOps for i32 {
   fn div_floor(self: Self, rhs: i32) -> i32 { div_mod_floor_i32(self, rhs).quotient }
   fn mod_floor(self: Self, rhs: i32) -> i32 { div_mod_floor_i32(self, rhs).remainder }
@@ -375,6 +446,51 @@ impl FloorOps for u64 {
   fn div_mod_floor(self: Self, rhs: u64) -> DivModResult u64 {
     pair := self /% rhs
     DivModResult u64 { quotient: pair.quotient, remainder: pair.remainder }
+  }
+}
+
+impl FloorOps for i8 {
+  fn div_floor(self: Self, rhs: i8) -> i8 { div_mod_floor_i8(self, rhs).quotient }
+  fn mod_floor(self: Self, rhs: i8) -> i8 { div_mod_floor_i8(self, rhs).remainder }
+  fn div_mod_floor(self: Self, rhs: i8) -> DivModResult i8 { div_mod_floor_i8(self, rhs) }
+}
+
+impl FloorOps for i16 {
+  fn div_floor(self: Self, rhs: i16) -> i16 { div_mod_floor_i16(self, rhs).quotient }
+  fn mod_floor(self: Self, rhs: i16) -> i16 { div_mod_floor_i16(self, rhs).remainder }
+  fn div_mod_floor(self: Self, rhs: i16) -> DivModResult i16 { div_mod_floor_i16(self, rhs) }
+}
+
+impl FloorOps for i128 {
+  fn div_floor(self: Self, rhs: i128) -> i128 { div_mod_floor_i128(self, rhs).quotient }
+  fn mod_floor(self: Self, rhs: i128) -> i128 { div_mod_floor_i128(self, rhs).remainder }
+  fn div_mod_floor(self: Self, rhs: i128) -> DivModResult i128 { div_mod_floor_i128(self, rhs) }
+}
+
+impl FloorOps for u8 {
+  fn div_floor(self: Self, rhs: u8) -> u8 { self // rhs }
+  fn mod_floor(self: Self, rhs: u8) -> u8 { self % rhs }
+  fn div_mod_floor(self: Self, rhs: u8) -> DivModResult u8 {
+    pair := self /% rhs
+    DivModResult u8 { quotient: pair.quotient, remainder: pair.remainder }
+  }
+}
+
+impl FloorOps for u16 {
+  fn div_floor(self: Self, rhs: u16) -> u16 { self // rhs }
+  fn mod_floor(self: Self, rhs: u16) -> u16 { self % rhs }
+  fn div_mod_floor(self: Self, rhs: u16) -> DivModResult u16 {
+    pair := self /% rhs
+    DivModResult u16 { quotient: pair.quotient, remainder: pair.remainder }
+  }
+}
+
+impl FloorOps for u128 {
+  fn div_floor(self: Self, rhs: u128) -> u128 { self // rhs }
+  fn mod_floor(self: Self, rhs: u128) -> u128 { self % rhs }
+  fn div_mod_floor(self: Self, rhs: u128) -> DivModResult u128 {
+    pair := self /% rhs
+    DivModResult u128 { quotient: pair.quotient, remainder: pair.remainder }
   }
 }
 
