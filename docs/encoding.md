@@ -1,0 +1,60 @@
+# Data formats (`able.encoding`)
+
+Each example is a whole program.
+
+## CSV (`able.encoding.csv`)
+
+`csv.parse` reads a whole text. With `header: true` the first row names the
+columns:
+
+```able
+import able.encoding.csv
+import able.encoding.csv.{CsvOptions}
+
+fn main() -> !void {
+  text := "name,born\r\n\"Lovelace, Ada\",1815\r\nAlan Turing,1912\r\n"
+  table := csv.parse(text, CsvOptions { ...CsvOptions.default(), header: true })!
+  for row in table.rows {
+    print(`${row.field("name")!} was born in ${row.field("born")!}`)
+  }
+}
+```
+
+A row is an array of strings (`row.fields`, `row.get(0) -> ?String`); convert
+with `numbers.parse`, as the next example does. Without options there is
+no header, the separator is a comma and spaces are kept.
+
+Files that do not fit in memory are read a row at a time, from any
+`io.Reader`, and written to any `io.Writer`:
+
+```able
+import able.encoding.csv.{CsvOptions, CsvReader, CsvWriter}
+import able.io.{BytesReader, BytesWriter}
+import able.numbers.parse.{parse_i32}
+
+fn main() -> !void {
+  source := BytesReader.from_string("item;price\npen;3\ninkwell;12\n")
+  sink := BytesWriter.new()
+
+  semicolons := CsvOptions { ...CsvOptions.default(), header: true, separator: ';' }
+  reader := CsvReader.new(source, semicolons)
+  writer := CsvWriter.new(sink)
+  writer.write_row(["item", "cents"])!
+  for row in reader.rows() {
+    cents := parse_i32(row.field("price")!)! * 100
+    writer.write_row([row.field("item")!, `${cents}`])!
+  }
+  writer.flush()!
+  print(sink.text()!)
+}
+```
+
+`reader.rows()` raises on malformed input; `reader.read_row() -> !(?CsvRow)`
+returns the error instead. A `CsvError` has `reason`, `line` and `column`:
+`CSV line 2, column 4: a quote in an unquoted field`.
+
+Reading is strict. Every row must have as many fields as the first unless
+`flexible` is on, quotes may only surround a whole field, and empty lines are
+skipped. `trim` drops spaces and tabs around fields. Writing quotes only the
+fields that need it and ends rows with CRLF, as RFC 4180 asks; set `newline:
+"\n"` for LF.

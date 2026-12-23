@@ -1,0 +1,384 @@
+package csv
+
+## Comma-separated values (RFC 4180): `parse` and `stringify` for text,
+## `CsvReader` and `CsvWriter` for streams. This file reads; csv_write.able
+## writes.
+##
+## Reading accepts LF, CRLF and a bare CR as line ends, skips empty lines and
+## a leading byte order mark, and is otherwise strict: a quote inside an
+## unquoted field, text after a closing quote, an unclosed quote and a row
+## with a different number of fields than the first are all errors.
+
+import able.collections.array
+import able.collections.hash_map.{HashMap}
+import able.core.errors.{RangeError}
+import able.core.interfaces.{Default, Error}
+import able.core.iteration.{Iterator, IteratorEnd}
+import able.io.{BytesReader, Reader, decode_utf8}
+import able.kernel.{Array, __able_char_to_codepoint}
+
+## How CSV text is read and written. Start from `CsvOptions.default()`:
+## `CsvOptions { ...CsvOptions.default(), header: true }`. Reading and writing
+## raise RangeError unless `separator` and `quote` are two different ASCII
+## characters other than CR and LF.
+struct CsvOptions {
+  ## Between fields; a comma by default.
+  separator: char,
+  ## Around fields that need it, and doubled inside them; `"` by default.
+  quote: char,
+  ## Reading: the first row names the columns. False by default.
+  header: bool,
+  ## Reading: drop spaces and tabs around each field (never inside quotes).
+  ## False by default.
+  trim: bool,
+  ## Reading: allow rows of different lengths. False by default.
+  flexible: bool,
+  ## Writing: the text that ends each row; CRLF by default, as RFC 4180 asks.
+  newline: String
+}
+
+impl Default for CsvOptions {
+  fn default() -> CsvOptions {
+    CsvOptions { separator: ',', quote: '"', header: false, trim: false, flexible: false, newline: "\r\n" }
+  }
+}
+
+## Malformed CSV, or a column name that does not exist. `line` and `column`
+## count from 1, columns in chars; `column` is 0 when the error is about a
+## whole row.
+struct CsvError {
+  reason: String,
+  line: i32,
+  column: i32
+}
+
+impl Error for CsvError {
+  fn message(self: Self) -> String {
+    if self.column == 0 { return `CSV line ${self.line}: ${self.reason}` }
+    `CSV line ${self.line}, column ${self.column}: ${self.reason}`
+  }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+## The column names of a CSV text, shared by its rows.
+struct CsvHeader {
+  names: Array String,
+  positions: HashMap String i32
+}
+
+methods CsvHeader {
+  ## A header over `names`. Of equal names the first one counts. O(n).
+  fn new(names: Array String) -> CsvHeader {
+    positions: HashMap String i32 := HashMap.new()
+    index := 0
+    for name in names {
+      if !positions.contains(name) { positions.set(name, index) }
+      index = index + 1
+    }
+    CsvHeader { names, positions }
+  }
+}
+
+## One row: its fields in order, and the line it starts on.
+struct CsvRow {
+  fields: Array String,
+  line: i32,
+  header: ?CsvHeader
+}
+
+methods CsvRow {
+  ## The number of fields. O(1).
+  fn len(self: Self) -> i32 { self.fields.len() }
+
+  ## The field at `index`, or nil. O(1).
+  fn get(self: Self, index: i32) -> ?String { self.fields.get(index) }
+
+  ## The field in the column called `name` (exact match). Returns CsvError
+  ## when there is no such column, the text was read without `header`, or
+  ## this row is too short. O(1).
+  fn field(self: Self, name: String) -> !String {
+    header := self.header match {
+      case nil => { return self.fail(`no column "${name}": the CSV was read without a header`) },
+      case known: CsvHeader => known
+    }
+    index := header.positions.get(name) or { return self.fail(`no column "${name}"`) }
+    self.fields.get(index) or { self.fail(`the row has no field for column "${name}"`) }
+  }
+
+  private fn fail(self: Self, reason: String) -> CsvError {
+    CsvError { reason, line: self.line, column: 0 }
+  }
+}
+
+## A whole CSV text: the column names (empty when read without `header`) and
+## the rows below them.
+struct CsvTable {
+  names: Array String,
+  rows: Array CsvRow
+}
+
+## Parses CSV text. Returns CsvError for malformed text. O(n).
+fn parse(text: String, options: ?CsvOptions) -> !CsvTable {
+  reader := CsvReader.new(BytesReader.from_string(text), options)
+  names := reader.names()!
+  rows: Array CsvRow := Array.new()
+  loop {
+    reader.read_row() match {
+      case row: CsvRow => rows.push(row),
+      case nil => { return CsvTable { names, rows } },
+      case error: Error => { return error }
+    }
+  }
+}
+
+## Reads rows from any Reader, one at a time and in constant memory. It
+## buffers for itself. Mutable; not safe to share between tasks.
+struct CsvReader {
+  source: Reader,
+  options: CsvOptions,
+  separator: i32,
+  quote: i32,
+  buffer: Array u8,
+  offset: i32,
+  started: bool,
+  finished: bool,
+  failure: ?Error,
+  line: i32,
+  column: i32,
+  width: i32,
+  header: ?CsvHeader
+}
+
+private CSV_CHUNK := 16384
+private CSV_END := -1
+private CSV_LF := 10
+private CSV_CR := 13
+
+methods CsvReader {
+  ## Reads CSV from `source`; nothing is read before the first row is asked
+  ## for.
+  fn new(source: Reader, options: ?CsvOptions) -> CsvReader {
+    settings := options or { CsvOptions.default() }
+    check_options(settings)
+    CsvReader {
+      source,
+      options: settings,
+      separator: __able_char_to_codepoint(settings.separator),
+      quote: __able_char_to_codepoint(settings.quote),
+      buffer: Array.new(),
+      offset: 0,
+      started: false,
+      finished: false,
+      failure: nil,
+      line: 1,
+      column: 1,
+      width: -1,
+      header: nil
+    }
+  }
+
+  ## The column names from the header row, reading it if necessary; empty
+  ## when `header` is off or the text is empty.
+  fn names(self: Self) -> !Array String {
+    self.start()!
+    self.header match {
+      case header: CsvHeader => header.names,
+      case nil => Array.new()
+    }
+  }
+
+  ## The next row, or nil at the end. Returns CsvError for malformed text and
+  ## the source's error for a failed read; the reader is then at its end.
+  ## O(row length).
+  fn read_row(self: Self) -> !(?CsvRow) {
+    self.start()!
+    self.next_record()
+  }
+
+  ## The remaining rows as an iterator, which raises instead of returning
+  ## errors.
+  fn rows(self: Self) -> CsvRows { CsvRows { reader: self } }
+
+  private fn start(self: Self) -> !void {
+    if self.started { return void }
+    self.started = true
+    self.skip_byte_order_mark()
+    if !self.options.header { return void }
+    self.next_record() match {
+      case first: CsvRow => { self.header = CsvHeader.new(first.fields) },
+      case nil => {},
+      case error: Error => { return error }
+    }
+    void
+  }
+
+  private fn next_record(self: Self) -> !(?CsvRow) {
+    if self.finished { return nil }
+    result := self.scan_record()
+    result match {
+      case _: CsvRow => {},
+      case _ => { self.finished = true }
+    }
+    ## A failed read ends the text early; report it instead of what was seen.
+    self.failure match {
+      case error: Error => {
+        self.finished = true
+        error
+      },
+      case nil => result
+    }
+  }
+
+  private fn scan_record(self: Self) -> !(?CsvRow) {
+    while is_line_end(self.peek()) { self.skip_line_end() }
+    if self.peek() == CSV_END { return nil }
+    line := self.line
+    fields: Array String := if self.width > 0 { Array.with_capacity(self.width) } else { Array.new() }
+    loop {
+      fields.push(self.scan_field()!)
+      if self.peek() != self.separator { break }
+      self.advance()
+    }
+    if self.peek() != CSV_END { self.skip_line_end() }
+    if self.width < 0 { self.width = fields.len() }
+    if fields.len() != self.width && !self.options.flexible {
+      return CsvError { reason: `expected ${self.width} fields, found ${fields.len()}`, line, column: 0 }
+    }
+    CsvRow { fields, line, header: self.header }
+  }
+
+  ## Leaves the cursor on a separator, a line end or the end of the text.
+  private fn scan_field(self: Self) -> !String {
+    if self.options.trim { self.skip_blanks() }
+    if self.peek() == self.quote { return self.scan_quoted() }
+    line := self.line
+    column := self.column
+    bytes: Array u8 := Array.new()
+    loop {
+      byte := self.peek()
+      if byte == self.separator || byte == CSV_END || is_line_end(byte) { break }
+      if byte == self.quote { return self.fail("a quote in an unquoted field") }
+      bytes.push(byte as u8)
+      self.advance()
+    }
+    if self.options.trim {
+      while bytes.len() > 0 && is_blank(bytes.read_slot(bytes.len() - 1) as i32) { bytes.pop() }
+    }
+    field_text(bytes, line, column)
+  }
+
+  private fn scan_quoted(self: Self) -> !String {
+    line := self.line
+    column := self.column
+    bytes: Array u8 := Array.new()
+    self.advance()
+    loop {
+      byte := self.peek()
+      if byte == CSV_END { return CsvError { reason: "the quoted field is not closed", line, column } }
+      self.advance()
+      if byte == self.quote {
+        if self.peek() != self.quote { break }
+        self.advance()
+      }
+      bytes.push(byte as u8)
+      if byte == CSV_LF || (byte == CSV_CR && self.peek() != CSV_LF) {
+        self.line = self.line + 1
+        self.column = 1
+      }
+    }
+    if self.options.trim { self.skip_blanks() }
+    next := self.peek()
+    if next != self.separator && next != CSV_END && !is_line_end(next) {
+      return self.fail("unexpected text after a closing quote")
+    }
+    field_text(bytes, line, column)
+  }
+
+  private fn fail(self: Self, reason: String) -> CsvError {
+    CsvError { reason, line: self.line, column: self.column }
+  }
+
+  ## The current byte, or CSV_END; a failed read is kept in `failure`.
+  private fn peek(self: Self) -> i32 {
+    if self.offset < self.buffer.len() { return self.buffer.read_slot(self.offset) as i32 }
+    if self.refill() { self.buffer.read_slot(self.offset) as i32 } else { CSV_END }
+  }
+
+  private fn refill(self: Self) -> bool {
+    if self.failure != nil { return false }
+    self.buffer.clear()
+    self.offset = 0
+    self.source.read(self.buffer, CSV_CHUNK) match {
+      case error: Error => {
+        self.failure = error
+        false
+      },
+      case count: i32 => count > 0
+    }
+  }
+
+  ## Moves past the current byte; continuation bytes do not add a column.
+  private fn advance(self: Self) -> void {
+    if (self.buffer.read_slot(self.offset) .& 0xc0_u8) != 0x80_u8 { self.column = self.column + 1 }
+    self.offset = self.offset + 1
+  }
+
+  private fn skip_blanks(self: Self) -> void {
+    while is_blank(self.peek()) && self.peek() != self.separator { self.advance() }
+  }
+
+  private fn skip_line_end(self: Self) -> void {
+    first := self.peek()
+    self.offset = self.offset + 1
+    if first == CSV_CR && self.peek() == CSV_LF { self.offset = self.offset + 1 }
+    self.line = self.line + 1
+    self.column = 1
+  }
+
+  private fn skip_byte_order_mark(self: Self) -> void {
+    ## Short reads may split the mark, so gather three bytes first.
+    while self.buffer.len() < 3 && self.failure == nil {
+      self.source.read(self.buffer, CSV_CHUNK) match {
+        case error: Error => { self.failure = error },
+        case count: i32 => { if count == 0 { break } }
+      }
+    }
+    if self.buffer.len() < 3 { return }
+    if self.buffer.read_slot(0) == 0xef_u8 && self.buffer.read_slot(1) == 0xbb_u8 && self.buffer.read_slot(2) == 0xbf_u8 {
+      self.offset = 3
+    }
+  }
+}
+
+## The rows of a CsvReader, as an Iterator CsvRow. Errors raise from `next()`
+## and end the iteration.
+struct CsvRows {
+  reader: CsvReader
+}
+
+impl Iterator CsvRow for CsvRows {
+  fn next(self: Self) -> CsvRow | IteratorEnd {
+    self.reader.read_row() match {
+      case row: CsvRow => row,
+      case nil => IteratorEnd {},
+      case error: Error => { raise error }
+    }
+  }
+}
+
+private fn is_line_end(byte: i32) -> bool { byte == CSV_LF || byte == CSV_CR }
+
+private fn is_blank(byte: i32) -> bool { byte == 32 || byte == 9 }
+
+private fn field_text(bytes: Array u8, line: i32, column: i32) -> !String {
+  decode_utf8(bytes) or { CsvError { reason: "the field is not valid UTF-8", line, column } }
+}
+
+private fn check_options(options: CsvOptions) -> void {
+  separator := __able_char_to_codepoint(options.separator)
+  quote := __able_char_to_codepoint(options.quote)
+  if separator == quote { raise RangeError { message: "CsvOptions: separator and quote must differ" } }
+  if separator > 127 || quote > 127 || is_line_end(separator) || is_line_end(quote) {
+    raise RangeError { message: "CsvOptions: separator and quote must be ASCII and not a line end" }
+  }
+}

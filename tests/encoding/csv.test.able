@@ -1,0 +1,194 @@
+package csv_specs
+
+import able.spec.*
+import able.collections.array
+import able.core.interfaces.{Error}
+import able.encoding.csv
+import able.encoding.csv.{CsvError, CsvOptions, CsvReader, CsvRow, CsvTable, CsvWriter}
+import able.io.{BrokenPipe, BytesReader, BytesWriter, IOError, Reader}
+import able.kernel.{Array}
+
+## The fields of every row, "|" between fields and " / " between rows, or the
+## error message.
+fn shown(result: !CsvTable) -> String {
+  result match {
+    case table: CsvTable => table.rows.map { row => row.fields.join("|") }.join(" / "),
+    case error: Error => error.message()
+  }
+}
+
+fn parsed(text: String) -> String { shown(csv.parse(text)) }
+
+fn with_header() -> CsvOptions { CsvOptions { ...CsvOptions.default(), header: true } }
+
+fn trimmed() -> CsvOptions { CsvOptions { ...CsvOptions.default(), trim: true } }
+
+## A Reader that hands out one byte per call and fails at the end when asked.
+struct Trickle {
+  inner: BytesReader,
+  fails: bool
+}
+
+impl Reader for Trickle {
+  fn read(self: Self, into: Array u8, max: i32) -> !i32 {
+    if self.fails && self.inner.remaining() == 0 {
+      return IOError { kind: BrokenPipe {}, message: "source failed", path: nil }
+    }
+    self.inner.read(into, if max < 1 { max } else { 1 })
+  }
+}
+
+describe("able.encoding.csv reading") { suite =>
+  ## The numbered examples of RFC 4180 section 2.
+  suite.it("reads the examples of RFC 4180") { _ctx =>
+    expected := "aaa|bbb|ccc / zzz|yyy|xxx"
+    expect(parsed("aaa,bbb,ccc\r\nzzz,yyy,xxx\r\n")).to(eq(expected))
+    expect(parsed("aaa,bbb,ccc\r\nzzz,yyy,xxx")).to(eq(expected))
+    expect(parsed("\"aaa\",\"bbb\",\"ccc\"\r\nzzz,yyy,xxx")).to(eq(expected))
+    expect(parsed("\"aaa\",\"b\r\nbb\",\"ccc\"\r\nzzz,yyy,xxx")).to(eq("aaa|b\r\nbb|ccc / zzz|yyy|xxx"))
+    expect(parsed("\"aaa\",\"b\"\"bb\",\"ccc\"")).to(eq("aaa|b\"bb|ccc"))
+    table := csv.parse("field_name,field_name2\r\naaa,bbb\r\n", with_header())!
+    expect(table.names.join("|")).to(eq("field_name|field_name2"))
+    expect(table.rows.len()).to(eq(1))
+    expect(table.rows.get(0)!!.field("field_name2")!).to(eq("bbb"))
+  }
+
+  suite.it("accepts LF, CRLF and CR, and keeps line ends inside quotes") { _ctx =>
+    expect(parsed("a,b\nc,d\r\ne,f\rg,h")).to(eq("a|b / c|d / e|f / g|h"))
+    expect(parsed("\"1\n2\r3\r\n4\"\nx")).to(eq("1\n2\r3\r\n4 / x"))
+  }
+
+  suite.it("reads empty text, empty lines and empty fields") { _ctx =>
+    expect(csv.parse("")!.rows.len()).to(eq(0))
+    expect(csv.parse("\n\r\n\n")!.rows.len()).to(eq(0))
+    expect(parsed("a\n\n\nb\n")).to(eq("a / b"))
+    expect(parsed(",,\n\"\",\"\",\"\"")).to(eq("|| / ||"))
+    expect(csv.parse("\"\"\n")!.rows.len()).to(eq(1))
+    expect(csv.parse("", with_header())!.names.len()).to(eq(0))
+  }
+
+  suite.it("keeps spaces unless asked to trim them") { _ctx =>
+    expect(parsed(" a , b\t")).to(eq(" a | b\t"))
+    expect(shown(csv.parse(" a b , \" c \" ,\t\n", trimmed()))).to(eq("a b| c |"))
+    tabs := CsvOptions { ...trimmed(), separator: '\t' }
+    expect(shown(csv.parse(" a\t\t b ", tabs))).to(eq("a||b"))
+  }
+
+  suite.it("honours the separator and quote") { _ctx =>
+    options := CsvOptions { ...CsvOptions.default(), separator: ';', quote: '\'' }
+    expect(shown(csv.parse("a,1;'b;''c';\"d\"", options))).to(eq("a,1|b;'c|\"d\""))
+  }
+
+  suite.it("skips a byte order mark and keeps text beyond ASCII") { _ctx =>
+    expect(parsed("\u{feff}é,\"日本\",😀\n")).to(eq("é|日本|😀"))
+  }
+
+  suite.it("reports errors with line and column") { _ctx =>
+    expect(parsed("a,b\nc,d\"e\n")).to(eq("CSV line 2, column 4: a quote in an unquoted field"))
+    expect(parsed("é,\"x\"y\n")).to(eq("CSV line 1, column 6: unexpected text after a closing quote"))
+    expect(parsed("\"a\nb\",\"c\"d")).to(eq("CSV line 2, column 7: unexpected text after a closing quote"))
+    expect(parsed("a,b\n1,\"open\nnever\n")).to(eq("CSV line 2, column 3: the quoted field is not closed"))
+    expect(parsed("a,b\n\n1\n")).to(eq("CSV line 3: expected 2 fields, found 1"))
+    csv.parse("a\n\"") match {
+      case CsvError { reason, line, column } => {
+        expect(reason).to(eq("the quoted field is not closed"))
+        expect(line).to(eq(2))
+        expect(column).to(eq(1))
+      },
+      case _ => expect("no error").to(eq("a CsvError"))
+    }
+  }
+
+  suite.it("reads rows of different lengths when flexible") { _ctx =>
+    options := CsvOptions { ...with_header(), flexible: true }
+    table := csv.parse("a,b\n1\n1,2,3\n", options)!
+    expect(table.rows.get(0)!!.len()).to(eq(1))
+    expect(table.rows.get(1)!!.get(2)).to(eq("3"))
+    table.rows.get(0)!!.field("b") match {
+      case error: Error => expect(error.message()).to(eq("CSV line 2: the row has no field for column \"b\"")),
+      case _: String => expect("no error").to(eq("an error"))
+    }
+  }
+
+  suite.it("finds fields by index and by name") { _ctx =>
+    table := csv.parse("id,name,id\n7,Ada,8\n", with_header())!
+    row := table.rows.get(0)!!
+    expect(row.get(1)).to(eq("Ada"))
+    expect(row.get(3)).to(be_nil())
+    expect(row.get(-1)).to(be_nil())
+    expect(row.line).to(eq(2))
+    ## The first of two equal names counts.
+    expect(row.field("id")!).to(eq("7"))
+    message := row.field("Name") match { case error: Error => error.message(), case text: String => text }
+    expect(message).to(eq("CSV line 2: no column \"Name\""))
+    bare := csv.parse("a\n")!.rows.get(0)!!
+    expect(bare.field("a") match { case _: CsvError => true, case _ => false }).to(be_truthy())
+  }
+
+  suite.it("streams rows from a Reader that returns short counts") { _ctx =>
+    text := "\u{feff}h1,h2\r\n\"a\r\n\"\"b\"\"\",é\r\n\r\nlast,1"
+    reader := CsvReader.new(Trickle { inner: BytesReader.from_string(text), fails: false }, with_header())
+    expect(reader.names()!.join("|")).to(eq("h1|h2"))
+    seen: Array String := Array.new()
+    for row in reader.rows() { seen.push(`${row.line}:${row.field("h1")!}|${row.field("h2")!}`) }
+    expect(seen.join(" / ")).to(eq("2:a\r\n\"b\"|é / 5:last|1"))
+    expect(reader.read_row() match { case nil => true, case _ => false }).to(be_truthy())
+  }
+
+  suite.it("reads text longer than its buffer") { _ctx =>
+    rows: Array (Array String) := Array.new()
+    for n in 0...5000 { rows.push([`${n}`, `value "${n}"`]) }
+    table := csv.parse(csv.stringify(rows))!
+    expect(table.rows.len()).to(eq(5000))
+    expect(table.rows.get(4999)!!.fields.join("|")).to(eq("4999|value \"4999\""))
+  }
+
+  suite.it("returns the source's error, and invalid UTF-8 as a CsvError") { _ctx =>
+    reader := CsvReader.new(Trickle { inner: BytesReader.from_string("a,b\nc,"), fails: true })
+    expect(reader.read_row() match { case row: CsvRow => row.len(), case _ => -1 }).to(eq(2))
+    expect(reader.read_row() match { case _: IOError => true, case _ => false }).to(be_truthy())
+    expect(reader.read_row() match { case nil => true, case _ => false }).to(be_truthy())
+    bad := CsvReader.new(BytesReader.new([97_u8, 44_u8, 0xff_u8]))
+    message := bad.read_row() match { case error: Error => error.message(), case _ => "no error" }
+    expect(message).to(eq("CSV line 1, column 3: the field is not valid UTF-8"))
+  }
+
+  suite.it("raises for unusable options") { _ctx =>
+    same := CsvOptions { ...CsvOptions.default(), quote: ',' }
+    expect(fn() { csv.parse("a", same) }).to(raise_error())
+    wide := CsvOptions { ...CsvOptions.default(), separator: '→' }
+    expect(fn() { csv.stringify([["a"]], wide) }).to(raise_error())
+    ended := CsvOptions { ...CsvOptions.default(), separator: '\n' }
+    expect(fn() { CsvWriter.new(BytesWriter.new(), ended) }).to(raise_error())
+  }
+}
+
+describe("able.encoding.csv writing") { suite =>
+  ## Python's csv.writer (QUOTE_MINIMAL) gives the same text, except that it
+  ## leaves " d " unquoted.
+  suite.it("quotes only the fields that need it") { _ctx =>
+    rows := [["a", "b,c", "say \"hi\""], ["1\n2", "3\r", ""], [" d ", "é", "x y"]]
+    expected := "a,\"b,c\",\"say \"\"hi\"\"\"\r\n\"1\n2\",\"3\r\",\r\n\" d \",é,x y\r\n"
+    expect(csv.stringify(rows)).to(eq(expected))
+    expect(shown(csv.parse(expected))).to(eq("a|b,c|say \"hi\" / 1\n2|3\r| /  d |é|x y"))
+  }
+
+  suite.it("writes a lone empty field so that it reads back") { _ctx =>
+    expect(csv.stringify([["a"], [""], ["b"]])).to(eq("a\r\n\"\"\r\nb\r\n"))
+    expect(csv.parse("a\r\n\"\"\r\nb\r\n")!.rows.len()).to(eq(3))
+  }
+
+  suite.it("honours the options") { _ctx =>
+    options := CsvOptions { ...CsvOptions.default(), separator: '\t', quote: '\'', newline: "\n" }
+    expect(csv.stringify([["a,b", "c\td", "it's"]], options)).to(eq("a,b\t'c\td'\t'it''s'\n"))
+  }
+
+  suite.it("streams rows to a Writer") { _ctx =>
+    sink := BytesWriter.new()
+    writer := CsvWriter.new(sink, CsvOptions { ...CsvOptions.default(), newline: "\n" })
+    writer.write_row(["name", "note"])!
+    writer.write_row(["Ada", "first, \"best\""])!
+    writer.flush()!
+    expect(sink.text()!).to(eq("name,note\nAda,\"first, \"\"best\"\"\"\n"))
+  }
+}

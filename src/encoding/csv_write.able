@@ -1,0 +1,78 @@
+package csv
+
+import able.collections.array
+import able.core.iteration.{Iterable}
+import able.io.{Writer}
+import able.kernel.{Array, __able_String_from_builtin, __able_char_to_codepoint}
+import able.text.string.{String, StringBuilder}
+
+## Writes `rows` as CSV text, each ended by `options.newline`. Fields are
+## quoted only when they need it: when they hold the separator, a quote or a
+## line end, or begin or end with a space or tab. O(n) in the output size.
+fn stringify(rows: Iterable (Array String), options: ?CsvOptions) -> String {
+  settings := options or { CsvOptions.default() }
+  check_options(settings)
+  out := StringBuilder.new()
+  for row in rows { append_row(out, row, settings) }
+  out.finish()!!
+}
+
+## Writes rows to any Writer, one write per row; wrap a file in
+## `io.BufferedWriter` for many small rows. A header is an ordinary first row.
+struct CsvWriter {
+  sink: Writer,
+  options: CsvOptions
+}
+
+methods CsvWriter {
+  ## Writes CSV to `sink`.
+  fn new(sink: Writer, options: ?CsvOptions) -> CsvWriter {
+    settings := options or { CsvOptions.default() }
+    check_options(settings)
+    CsvWriter { sink, options: settings }
+  }
+
+  ## Writes one row, quoting as `stringify` does. Returns the sink's error for
+  ## a failed write. O(row length).
+  fn write_row(self: Self, fields: Array String) -> !void {
+    out := StringBuilder.new()
+    append_row(out, fields, self.options)
+    self.sink.write_string(out.finish()!)
+  }
+
+  ## Flushes the sink.
+  fn flush(self: Self) -> !void { self.sink.flush() }
+}
+
+private fn append_row(out: StringBuilder, fields: Array String, options: CsvOptions) -> void {
+  index := 0
+  count := fields.len()
+  while index < count {
+    if index > 0 { out.push_char(options.separator) }
+    field := fields.read_slot(index)
+    ## A lone empty field would otherwise read back as an empty line.
+    if (count == 1 && field == "") || needs_quotes(field, options) {
+      quote := `${options.quote}`
+      out.push_char(options.quote)
+      out.push_string(field.replace(quote, `${quote}${quote}`))
+      out.push_char(options.quote)
+    } else {
+      out.push_string(field)
+    }
+    index = index + 1
+  }
+  out.push_string(options.newline)
+}
+
+private fn needs_quotes(field: String, options: CsvOptions) -> bool {
+  bytes := __able_String_from_builtin(field)
+  count := bytes.len()
+  if count == 0 { return false }
+  if is_blank(bytes.read_slot(0) as i32) || is_blank(bytes.read_slot(count - 1) as i32) { return true }
+  separator := __able_char_to_codepoint(options.separator)
+  quote := __able_char_to_codepoint(options.quote)
+  bytes.any { b =>
+    byte := b as i32
+    byte == separator || byte == quote || is_line_end(byte)
+  }
+}
