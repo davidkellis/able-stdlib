@@ -3,6 +3,7 @@ import able.collections.array.{Array}
 import able.core.interfaces.{Error}
 import able.text.string.{String}
 import able.random.{Random}
+import able.spec.filters.{matches_request}
 import able.spec.assertions.{
   AssertionError,
   BeFalseMatcher,
@@ -65,7 +66,7 @@ import able.test.protocol.{
   case_skipped,
   framework_error
 }
-import able.test.registry.{register_framework}
+import able.test.registry.{current_test_file, register_framework}
 FRAMEWORK_ID := "able.spec"
 to := assertions_to
 not_to := assertions_not_to
@@ -73,9 +74,12 @@ struct SpecFramework {}
 struct SuiteConfig {
   allow_parallel: bool
 }
+## One `describe` block. Suites are told apart by identity: two may have the
+## same path, in one file or in several.
 struct SuiteState {
-  key: String,
   path: Array String,
+  parent: ?SuiteState,
+  file: String,
   module_path: String,
   tags: Array String,
   before_each: Array (ExampleContext -> !void),
@@ -84,33 +88,28 @@ struct SuiteState {
   after_all: Array (ExampleContext -> !void),
   config: SuiteConfig
 }
-struct SuiteDefinition {
-  key: String,
-  path: Array String,
-  before_all: Array (ExampleContext -> !void),
-  after_all: Array (ExampleContext -> !void)
-}
 struct SuiteBuilder {
-  state_index: i32
+  state: SuiteState
 }
 struct ExampleContext {}
 struct ExampleDefinition {
+  ## Unique among all registered examples.
   id: String,
   display_name: String,
-  suite_key: String,
-  suite_path: Array String,
+  suite: SuiteState,
   tags: Array String,
   before_each: Array (ExampleContext -> !void),
   after_each: Array (ExampleContext -> !void),
   body: ExampleContext -> !void,
+  file: String,
   module_path: String,
   skip: bool,
   focus: bool
 }
 SUITE_STACK: Array SuiteState := Array.new()
-SUITES: Array SuiteDefinition := Array.new()
-SUITES_ARCHIVE: Array SuiteDefinition := Array.new()
 EXAMPLES: Array ExampleDefinition := Array.new()
+## Every example ever registered, so a running plan still finds its examples
+## after a test has cleared the registry.
 EXAMPLES_ARCHIVE: Array ExampleDefinition := Array.new()
 struct ExampleOptions {
   tags: Array String,
@@ -228,19 +227,19 @@ fn context(name: String, body: SuiteBuilder -> void) -> void {
 }
 methods SuiteBuilder {
   fn it(self: Self, name: String, body: ExampleContext -> !void) -> void {
-    self.register_example(name, empty_string_array(), body, false, false)
+    self.register_example(name, [], body, false, false)
   }
   fn it_tags(self: Self, name: String, tags: Array String, body: ExampleContext -> !void) -> void {
     self.register_example(name, tags, body, false, false)
   }
   fn it_skip(self: Self, name: String, body: ExampleContext -> !void) -> void {
-    self.register_example(name, empty_string_array(), body, true, false)
+    self.register_example(name, [], body, true, false)
   }
   fn it_only(self: Self, name: String, body: ExampleContext -> !void) -> void {
-    self.register_example(name, empty_string_array(), body, false, true)
+    self.register_example(name, [], body, false, true)
   }
   fn it_opts(self: Self, name: String, options: ExampleOptions, body: ExampleContext -> !void) -> void {
-    self.register_example(name, clone_string_array(options.tags), body, options.skip, options.focus)
+    self.register_example(name, options.tags, body, options.skip, options.focus)
   }
   fn describe(self: Self, name: String, body: SuiteBuilder -> void) -> void {
     describe(name, body)
@@ -249,59 +248,19 @@ methods SuiteBuilder {
     describe(name, body)
   }
   fn before_each(self: Self, hook: ExampleContext -> !void) -> void {
-    if self.state_index < 0 { return }
-    SUITE_STACK.get(self.state_index) match {
-      case nil => {},
-      case state: SuiteState => {
-        updated := state
-        updated.before_each.push(hook)
-        SUITE_STACK.set(self.state_index, updated)!!
-      }
-    }
+    self.state.before_each.push(hook)
   }
   fn after_each(self: Self, hook: ExampleContext -> !void) -> void {
-    if self.state_index < 0 { return }
-    SUITE_STACK.get(self.state_index) match {
-      case nil => {},
-      case state: SuiteState => {
-        updated := state
-        updated.after_each.push(hook)
-        SUITE_STACK.set(self.state_index, updated)!!
-      }
-    }
+    self.state.after_each.push(hook)
   }
   fn before_all(self: Self, hook: ExampleContext -> !void) -> void {
-    if self.state_index < 0 { return }
-    SUITE_STACK.get(self.state_index) match {
-      case nil => {},
-      case state: SuiteState => {
-        updated := state
-        updated.before_all.push(hook)
-        SUITE_STACK.set(self.state_index, updated)!!
-      }
-    }
+    self.state.before_all.push(hook)
   }
   fn after_all(self: Self, hook: ExampleContext -> !void) -> void {
-    if self.state_index < 0 { return }
-    SUITE_STACK.get(self.state_index) match {
-      case nil => {},
-      case state: SuiteState => {
-        updated := state
-        updated.after_all.push(hook)
-        SUITE_STACK.set(self.state_index, updated)!!
-      }
-    }
+    self.state.after_all.push(hook)
   }
   fn tag(self: Self, tag: String) -> void {
-    if self.state_index < 0 { return }
-    SUITE_STACK.get(self.state_index) match {
-      case nil => {},
-      case state: SuiteState => {
-        updated := state
-        updated.tags.push(tag)
-        SUITE_STACK.set(self.state_index, updated)!!
-      }
-    }
+    self.state.tags.push(tag)
   }
   fn tags(self: Self, tags: Array String) -> void {
     idx := 0
@@ -314,17 +273,9 @@ methods SuiteBuilder {
       idx = idx + 1
     }
   }
-  fn module_path(self: Self, path: String) -> void {
-    if self.state_index < 0 { return }
-    SUITE_STACK.get(self.state_index) match {
-      case nil => {},
-      case state: SuiteState => {
-        updated := state
-        updated.module_path = path
-        SUITE_STACK.set(self.state_index, updated)!!
-      }
-    }
-  }
+  ## Labels the suite's examples in listings and reports; it defaults to the
+  ## test file. Path filters match the label as well as the file.
+  fn module_path(self: Self, path: String) -> void { self.state.module_path = path }
   fn register_example(
     self: Self,
     name: String,
@@ -333,214 +284,83 @@ methods SuiteBuilder {
     skip: bool,
     focus: bool
   ) -> void {
-    if self.state_index < 0 { return }
-    SUITE_STACK.get(self.state_index) match {
-      case nil => {},
-      case state: SuiteState => {
-        stored_path := clone_string_array(state.path)
-        suite_key := build_suite_key(stored_path)
-        example_id := build_example_id(stored_path, name)
-        display_name := build_example_display(stored_path, name)
-        full_tags := if tags.len() == 0 {
-          clone_string_array(state.tags)
-        } else {
-          clone_string_array(tags)
-        }
-        if skip { full_tags.push("skip") }
-        if focus { full_tags.push("focus") }
-        example := ExampleDefinition {
-          id: example_id,
-          display_name,
-          suite_key,
-          suite_path: stored_path,
-          tags: full_tags,
-          before_each: clone_hook_array(state.before_each),
-          after_each: clone_hook_array(state.after_each),
-          body,
-          module_path: state.module_path,
-          skip,
-          focus
-        }
-        EXAMPLES.push(example)
-        archive_idx := 0
-        loop {
-          if archive_idx >= EXAMPLES_ARCHIVE.len() { break }
-          EXAMPLES_ARCHIVE.get(archive_idx) match {
-            case nil => {},
-            case existing: ExampleDefinition => {
-              if existing.id == example_id {
-                EXAMPLES_ARCHIVE.set(archive_idx, example)!!
-                return
-              }
-            }
-          }
-          archive_idx = archive_idx + 1
-        }
-        EXAMPLES_ARCHIVE.push(example)
-      }
+    state := self.state
+    full_tags := if tags.len() == 0 { state.tags.clone() } else { tags.clone() }
+    if skip { full_tags.push("skip") }
+    if focus { full_tags.push("focus") }
+    example := ExampleDefinition {
+      id: unique_example_id(build_example_id(state.path, name)),
+      display_name: build_example_display(state.path, name),
+      suite: state,
+      tags: full_tags,
+      before_each: clone_hook_array(state.before_each),
+      after_each: clone_hook_array(state.after_each),
+      body,
+      file: state.file,
+      module_path: state.module_path,
+      skip,
+      focus
     }
+    EXAMPLES.push(example)
+    EXAMPLES_ARCHIVE.push(example)
   }
+}
+## Two examples may have the same full name; the second is `<id>#2`.
+private fn unique_example_id(id: String) -> String {
+  candidate := id
+  count := 1
+  loop {
+    if find_example(candidate) == nil { break }
+    count = count + 1
+    candidate = `${id}#${count}`
+  }
+  candidate
 }
 fn push_suite(name: String) -> SuiteBuilder {
-  parent_index := SUITE_STACK.len() - 1
-  path: Array String := Array.new()
-  module_path := ""
-  tags: Array String := Array.new()
-  before_each: Array (ExampleContext -> !void) := Array.new()
-  after_each: Array (ExampleContext -> !void) := Array.new()
-  before_all: Array (ExampleContext -> !void) := Array.new()
-  after_all: Array (ExampleContext -> !void) := Array.new()
-  config := SuiteConfig { allow_parallel: false }
-  if parent_index >= 0 {
-    SUITE_STACK.get(parent_index) match {
-      case nil => {},
-      case parent: SuiteState => {
-        path = clone_string_array(parent.path)
-        module_path = parent.module_path
-        tags = clone_string_array(parent.tags)
-        before_each = clone_hook_array(parent.before_each)
-        after_each = clone_hook_array(parent.after_each)
-        config = parent.config
-      }
-    }
-  }
-  path.push(name)
-  if module_path == "" {
-    module_path = build_suite_key(path)
-  }
+  file := current_test_file()
   state := SuiteState {
-    key: build_suite_key(path),
-    path,
-    module_path,
-    tags,
-    before_each,
-    after_each,
-    before_all,
-    after_all,
-    config
+    path: [name],
+    parent: nil,
+    file,
+    module_path: if file == "" { name } else { file },
+    tags: [],
+    before_each: [],
+    after_each: [],
+    before_all: [],
+    after_all: [],
+    config: SuiteConfig { allow_parallel: false }
   }
-  SUITE_STACK.push(state);
-  return SuiteBuilder { state_index: (SUITE_STACK.len() - 1) as i32 }
-}
-fn pop_suite() -> void {
-  SUITE_STACK.pop() match {
+  SUITE_STACK.last() match {
     case nil => {},
-    case state: SuiteState => register_suite(state)
+    case parent: SuiteState => {
+      state.path = parent.path.clone()
+      state.path.push(name)
+      state.parent = parent
+      state.file = parent.file
+      state.module_path = parent.module_path
+      state.tags = parent.tags.clone()
+      state.before_each = clone_hook_array(parent.before_each)
+      state.after_each = clone_hook_array(parent.after_each)
+      state.config = parent.config
+    }
   }
+  SUITE_STACK.push(state)
+  SuiteBuilder { state }
 }
-fn register_suite(state: SuiteState) -> void {
-  definition := SuiteDefinition {
-    key: state.key,
-    path: clone_string_array(state.path),
-    before_all: clone_hook_array(state.before_all),
-    after_all: clone_hook_array(state.after_all)
-  }
-  idx := 0
-  loop {
-    if idx >= SUITES.len() { break }
-    SUITES.get(idx) match {
-      case nil => {},
-      case existing: SuiteDefinition => {
-        if existing.key == state.key {
-          SUITES.set(idx, definition)!!
-          archive_idx := 0
-          loop {
-            if archive_idx >= SUITES_ARCHIVE.len() { break }
-            SUITES_ARCHIVE.get(archive_idx) match {
-              case nil => {},
-              case archived: SuiteDefinition => {
-                if archived.key == state.key {
-                  SUITES_ARCHIVE.set(archive_idx, definition)!!
-                  return
-                }
-              }
-            }
-            archive_idx = archive_idx + 1
-          }
-          SUITES_ARCHIVE.push(definition)
-          return
-        }
-      }
-    }
-    idx = idx + 1
-  }
-  SUITES.push(definition)
-  archive_idx := 0
-  loop {
-    if archive_idx >= SUITES_ARCHIVE.len() { break }
-    SUITES_ARCHIVE.get(archive_idx) match {
-      case nil => {},
-      case archived: SuiteDefinition => {
-        if archived.key == state.key {
-          SUITES_ARCHIVE.set(archive_idx, definition)!!
-          return
-        }
-      }
-    }
-    archive_idx = archive_idx + 1
-  }
-  SUITES_ARCHIVE.push(definition)
-}
-fn find_suite(key: String) -> ?SuiteDefinition {
-  idx := 0
-  loop {
-    if idx >= SUITES.len() { break }
-    SUITES.get(idx) match {
-      case nil => {},
-      case suite: SuiteDefinition => {
-        if suite.key == key { return suite }
-      }
-    }
-    idx = idx + 1
-  }
-  idx = 0
-  loop {
-    if idx >= SUITES_ARCHIVE.len() { break }
-    SUITES_ARCHIVE.get(idx) match {
-      case nil => {},
-      case suite: SuiteDefinition => {
-        if suite.key == key { return suite }
-      }
-    }
-    idx = idx + 1
-  }
-  nil
-}
+fn pop_suite() -> void { SUITE_STACK.pop() }
 fn find_example(id: String) -> ?ExampleDefinition {
-  idx := 0
-  loop {
-    if idx >= EXAMPLES.len() { break }
-    EXAMPLES.get(idx) match {
-      case nil => {},
-      case example: ExampleDefinition => {
-        if example.id == id { return example }
-      }
-    }
-    idx = idx + 1
-  }
-  idx = 0
-  loop {
-    if idx >= EXAMPLES_ARCHIVE.len() { break }
-    EXAMPLES_ARCHIVE.get(idx) match {
-      case nil => {},
-      case example: ExampleDefinition => {
-        if example.id == id { return example }
-      }
-    }
-    idx = idx + 1
-  }
-  nil
+  EXAMPLES_ARCHIVE.find({ example => example.id == id })
 }
 fn build_suite_key(path: Array String) -> String {
   join_segments(path, "::")
 }
 fn build_example_id(path: Array String, name: String) -> String {
-  segments := clone_string_array(path)
+  segments := path.clone()
   segments.push(name)
   join_segments(segments, "::")
 }
 fn build_example_display(path: Array String, name: String) -> String {
-  segments := clone_string_array(path)
+  segments := path.clone()
   segments.push(name)
   join_segments(segments, " ")
 }
@@ -563,19 +383,6 @@ fn join_segments(segments: Array String, separator: String) -> String {
   }
   result
 }
-fn clone_string_array(source: Array String) -> Array String {
-  result: Array String := Array.new()
-  idx := 0
-  loop {
-    if idx >= source.len() { break }
-    source.get(idx) match {
-      case nil => {},
-      case value: String => result.push(value)
-    }
-    idx = idx + 1
-  }
-  result
-}
 fn clone_hook_array(source: Array (ExampleContext -> !void)) -> Array (ExampleContext -> !void) {
   result: Array (ExampleContext -> !void) := Array.new()
   idx := 0
@@ -588,142 +395,6 @@ fn clone_hook_array(source: Array (ExampleContext -> !void)) -> Array (ExampleCo
     idx = idx + 1
   }
   result
-}
-fn merge_tags(base: Array String, extra: Array String) -> Array String {
-  result := clone_string_array(base)
-  idx := 0
-  loop {
-    if idx >= extra.len() { break }
-    extra.get(idx) match {
-      case nil => {},
-      case value: String => result.push(value)
-    }
-    idx = idx + 1
-  }
-  result
-}
-fn empty_string_array() -> Array String { Array.new() }
-fn contains_substring(target: String, needles: Array String) -> bool {
-  if needles.len() == 0 { return false }
-  idx := 0
-  loop {
-    if idx >= needles.len() { break }
-    needles.get(idx) match {
-      case nil => {},
-      case needle: String => {
-        if needle == "" { return true }
-        if target == needle { return true }
-      }
-    }
-    idx = idx + 1
-  }
-  false
-}
-fn array_contains(array: Array String, value: String) -> bool {
-  idx := 0
-  loop {
-    if idx >= array.len() { break }
-    array.get(idx) match {
-      case nil => {},
-      case element: String => {
-        if element == value { return true }
-      }
-    }
-    idx = idx + 1
-  }
-  false
-}
-fn matches_tags(tags: Array String, include: Array String, exclude: Array String) -> bool {
-  idx := 0
-  loop {
-    if idx >= include.len() { break }
-    include.get(idx) match {
-      case nil => {},
-      case tag: String => {
-        if !array_contains(tags, tag) { return false }
-      }
-    }
-    idx = idx + 1
-  }
-  idx = 0
-  loop {
-    if idx >= exclude.len() { break }
-    exclude.get(idx) match {
-      case nil => {},
-      case tag: String => {
-        if array_contains(tags, tag) { return false }
-      }
-    }
-    idx = idx + 1
-  }
-  true
-}
-fn matches_names(example: ExampleDefinition, include: Array String, exclude: Array String) -> bool {
-  id := example.id
-  name := example.display_name
-  if include.len() > 0 {
-    if !contains_substring(id, include) && !contains_substring(name, include) {
-      return false
-    }
-  }
-  if contains_substring(id, exclude) || contains_substring(name, exclude) {
-    return false
-  }
-  true
-}
-fn matches_paths(module_path: String, include: Array String, exclude: Array String) -> bool {
-  if include.len() > 0 {
-    if module_path == "" { return false }
-    if !contains_substring(module_path, include) { return false }
-  }
-  if module_path != "" && contains_substring(module_path, exclude) { return false }
-  true
-}
-fn matches_filters(example: ExampleDefinition, request: DiscoveryRequest) -> bool {
-  if !matches_tags(example.tags, request.include_tags, request.exclude_tags) {
-    return false
-  }
-  if !matches_names(example, request.include_names, request.exclude_names) {
-    return false
-  }
-  if !matches_paths(example.module_path, request.include_paths, request.exclude_paths) {
-    return false
-  }
-  true
-}
-fn suite_prefix_keys(path: Array String) -> Array String {
-  keys: Array String := Array.new()
-  idx := 0
-  loop {
-    if idx >= path.len() { break }
-    prefix: Array String := Array.new()
-    inner := 0
-    loop {
-      if inner > idx { break }
-      path.get(inner) match {
-        case nil => {},
-        case segment: String => prefix.push(segment)
-      }
-      inner = inner + 1
-    }
-    keys.push(build_suite_key(prefix))
-    idx = idx + 1
-  }
-  keys
-}
-fn contains_string(array: Array String, needle: String) -> bool {
-  idx := 0
-  loop {
-    if idx >= array.len() { break }
-    array.get(idx) match {
-      case nil => {},
-      case value: String => {
-        if value == needle { return true }
-      }
-    }
-    idx = idx + 1
-  }
-  false
 }
 ## Runs a hook or example body. A returned Error fails it exactly as a raised
 ## one does (spec §17.3); an AssertionError keeps its details.
@@ -774,39 +445,14 @@ fn run_hook_sequence_reverse(hooks: Array (ExampleContext -> !void), ctx: Exampl
   }
   nil
 }
-fn run_before_all_for_suite(key: String, executed: Array String) -> ?Failure {
-  find_suite(key) match {
-    case nil => nil,
-    case suite: SuiteDefinition => {
-      if contains_string(executed, key) { return nil }
-      ctx := ExampleContext {}
-      failure := run_hook_sequence(suite.before_all, ctx)
-      failure match {
-        case nil => {},
-        case _ => { return failure }
-      }
-      nil
-    }
-  }
-}
-fn run_after_all_for_suites(keys: Array String, reporter: Reporter) -> void {
-  idx := keys.len() - 1
+fn run_after_all_for_suites(suites: Array SuiteState, reporter: Reporter) -> void {
+  idx := suites.len() - 1
   loop {
     if idx < 0 { break }
-    keys.get(idx) match {
+    suite := suites.read_slot(idx)
+    run_hook_sequence_reverse(suite.after_all, ExampleContext {}) match {
       case nil => {},
-      case key: String => {
-        find_suite(key) match {
-          case nil => {},
-          case suite: SuiteDefinition => {
-            ctx := ExampleContext {}
-            run_hook_sequence_reverse(suite.after_all, ctx) match {
-              case nil => {},
-              case failure: Failure => reporter.emit(framework_error { message: failure.message })
-            }
-          }
-        }
-      }
+      case failure: Failure => reporter.emit(framework_error { message: failure.message })
     }
     idx = idx - 1
   }
@@ -824,26 +470,20 @@ fn run_example_body(example: ExampleDefinition) -> ?Failure {
   }
   failure
 }
-## Runs the before_all hooks of every suite enclosing `example` that has not
-## yet run in this pass, recording each executed suite key.
-fn prepare_suites(example: ExampleDefinition, executed: Array String) -> ?Failure {
-  prefix_keys := suite_prefix_keys(example.suite_path)
-  idx := 0
-  loop {
-    if idx >= prefix_keys.len() { break }
-    prefix_keys.get(idx) match {
-      case nil => {},
-      case key: String => {
-        run_before_all_for_suite(key, executed) match {
-          case nil => {
-            if !contains_string(executed, key) { executed.push(key) }
-          },
-          case failure: Failure => { return failure }
-        }
-      }
+## Runs the before_all hooks of `suite` and the suites around it, outermost
+## first, unless they have run in this pass; `executed` records the suites run.
+fn prepare_suites(suite: SuiteState, executed: Array SuiteState) -> ?Failure {
+  if executed.any({ done => same(done, suite) }) { return nil }
+  suite.parent match {
+    case nil => {},
+    case parent: SuiteState => {
+      failure := prepare_suites(parent, executed)
+      if failure != nil { return failure }
     }
-    idx = idx + 1
   }
+  failure := run_hook_sequence(suite.before_all, ExampleContext {})
+  if failure != nil { return failure }
+  executed.push(suite)
   nil
 }
 fn emit_example_result(reporter: Reporter, descriptor: TestDescriptor, failure: ?Failure) -> void {
@@ -902,36 +542,36 @@ fn run_pass(
   fail_fast: bool,
   reporter: Reporter
 ) -> PassOutcome {
-  executed_suite_keys: Array String := Array.new()
+  executed_suites: Array SuiteState := Array.new()
   pending: Array PendingExample := Array.new()
   idx := 0
   loop {
     if idx >= order.len() { break }
     descriptor := order.read_slot(idx)
     idx = idx + 1
-    if tag_list_contains(descriptor.tags, "skip") {
+    if descriptor.tags.contains("skip") {
       reporter.emit(case_skipped { descriptor, reason: "skipped" })
       continue
     }
     find_example(descriptor.test_id) match {
       case nil => {
         if run_window(pending, reporter) && fail_fast {
-          run_after_all_for_suites(executed_suite_keys, reporter)
+          run_after_all_for_suites(executed_suites, reporter)
           return pass_stop()
         }
-        run_after_all_for_suites(executed_suite_keys, reporter)
+        run_after_all_for_suites(executed_suites, reporter)
         return PassOutcome {
           stop: true,
           failure: Failure { message: `unknown test id ${descriptor.test_id}`, details: nil, location: nil }
         }
       },
       case example: ExampleDefinition => {
-        prepare_suites(example, executed_suite_keys) match {
+        prepare_suites(example.suite, executed_suites) match {
           case failure: Failure => {
             run_window(pending, reporter)
             reporter.emit(case_started { descriptor })
             reporter.emit(case_failed { descriptor, duration_ms: 0, failure })
-            run_after_all_for_suites(executed_suite_keys, reporter)
+            run_after_all_for_suites(executed_suites, reporter)
             return pass_stop()
           },
           case nil => {}
@@ -941,7 +581,7 @@ fn run_pass(
           failure := run_example_body(example)
           emit_example_result(reporter, descriptor, failure)
           if fail_fast && failure != nil {
-            run_after_all_for_suites(executed_suite_keys, reporter)
+            run_after_all_for_suites(executed_suites, reporter)
             return pass_stop()
           }
         } else {
@@ -950,7 +590,7 @@ fn run_pass(
             failed := run_window(pending, reporter)
             pending = Array.new()
             if fail_fast && failed {
-              run_after_all_for_suites(executed_suite_keys, reporter)
+              run_after_all_for_suites(executed_suites, reporter)
               return pass_stop()
             }
           }
@@ -959,10 +599,10 @@ fn run_pass(
     }
   }
   if run_window(pending, reporter) && fail_fast {
-    run_after_all_for_suites(executed_suite_keys, reporter)
+    run_after_all_for_suites(executed_suites, reporter)
     return pass_stop()
   }
-  run_after_all_for_suites(executed_suite_keys, reporter)
+  run_after_all_for_suites(executed_suites, reporter)
   pass_continue()
 }
 fn copy_descriptors(descriptors: Array TestDescriptor) -> Array TestDescriptor {
@@ -988,12 +628,15 @@ impl Framework for SpecFramework {
       EXAMPLES.get(idx) match {
         case nil => {},
         case example: ExampleDefinition => {
-          if !matches_filters(example, request) {
+          if !matches_request(request, [example.id, example.display_name], example.tags, [example.file, example.module_path]) {
             idx = idx + 1
             continue
           }
           metadata: Array MetadataEntry := Array.new()
-          metadata.push(MetadataEntry { key: "suite_path", value: build_suite_key(example.suite_path) })
+          metadata.push(MetadataEntry { key: "suite_path", value: build_suite_key(example.suite.path) })
+          if example.file != "" {
+            metadata.push(MetadataEntry { key: "file", value: example.file })
+          }
           if example.module_path != "" {
             metadata.push(MetadataEntry { key: "module_path", value: example.module_path })
           }
@@ -1006,7 +649,7 @@ impl Framework for SpecFramework {
             test_id: example.id,
             display_name: example.display_name,
             location: nil,
-            tags: clone_string_array(example.tags),
+            tags: example.tags.clone(),
             metadata
           })
         }
@@ -1045,23 +688,8 @@ impl Framework for SpecFramework {
     nil
   }
 }
-fn tag_list_contains(tags: Array String, needle: String) -> bool {
-  idx := 0
-  loop {
-    if idx >= tags.len() { break }
-    tags.get(idx) match {
-      case nil => {},
-      case value: String => {
-        if value == needle { return true }
-      }
-    }
-    idx = idx + 1
-  }
-  false
-}
 fn __clear_examples_for_tests() -> void {
   EXAMPLES = Array.new()
-  SUITES = Array.new()
   SUITE_STACK = Array.new()
 }
 register_framework(SpecFramework {})

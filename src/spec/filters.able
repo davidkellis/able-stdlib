@@ -1,0 +1,37 @@
+package filters
+
+import able.collections.array
+import able.test.protocol.{DiscoveryRequest}
+import able.text.string
+
+## True when an example of these names, tags and locations is selected by
+## `request`. `names` are its id and display name; `paths` are its test file
+## and module path.
+fn matches_request(
+  request: DiscoveryRequest,
+  names: Array String,
+  tags: Array String,
+  paths: Array String
+) -> bool {
+  if !request.include_tags.all({ tag => tags.contains(tag) }) { return false }
+  if request.exclude_tags.any({ tag => tags.contains(tag) }) { return false }
+  if request.include_names.len() > 0 && !contains_any(names, request.include_names) { return false }
+  if contains_any(names, request.exclude_names) { return false }
+  if request.include_paths.len() > 0 && !within_any(paths, request.include_paths) { return false }
+  !within_any(paths, request.exclude_paths)
+}
+
+## True when some name contains some fragment.
+private fn contains_any(names: Array String, fragments: Array String) -> bool {
+  fragments.any({ fragment => names.any({ name => name.contains(fragment) }) })
+}
+
+## True when some path is one of `filters` or lies below one of them.
+private fn within_any(paths: Array String, filters: Array String) -> bool {
+  filters.any({ filter => paths.any({ path => is_within(path, filter) }) })
+}
+
+private fn is_within(path: String, filter: String) -> bool {
+  if path == "" { return false }
+  filter == "." || path == filter || path.starts_with(`${filter}/`)
+}

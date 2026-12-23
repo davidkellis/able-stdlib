@@ -11,6 +11,15 @@ struct FrameworkEntry {
 
 REGISTERED: Array FrameworkEntry := Array.new()
 
+TEST_FILE := ""
+
+## The test file being loaded, relative to the working directory of
+## `able test`; "" outside a test file.
+fn current_test_file() -> String { TEST_FILE }
+
+## Called by the test runner before it runs a test file's top-level code.
+fn enter_test_file(path: String) -> void { TEST_FILE = path }
+
 fn register_framework(framework: Framework) -> void {
   id := framework.id()
   idx := 0

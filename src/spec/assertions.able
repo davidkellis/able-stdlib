@@ -84,7 +84,7 @@ impl Matcher T for EqMatcher T where T: PartialEq T {
         passed: false,
         message: "expected values to be equal",
         negated_message: "expected values not to be equal",
-        details: "values differed"
+        details: `expected ${self.expected}, got ${actual}`
       }
     }
   }

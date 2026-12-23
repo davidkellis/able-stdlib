@@ -29,6 +29,11 @@ describe("able.spec assertions") { suite =>
     expect(2 + 2).to(eq(4))
   }
 
+  suite.it("says what an equality matcher expected and got") { _ctx =>
+    details := eq([1, 2]).matches([1, 3]).details or { "" }
+    expect(details).to(eq("expected [1, 2], got [1, 3]"))
+  }
+
   suite.it("supports negative equality") { _ctx =>
     expect(10).not_to(eq(2))
   }
