@@ -1,6 +1,7 @@
 package regex
 import able.kernel.{Array, __able_String_from_builtin, __able_String_to_builtin}
 import able.collections.hash_map.{HashMap}
+import able.collections.map.{Map}
 import able.core.interfaces.{Error}
 import able.core.iteration.{Iterator, IteratorEnd}
 import able.core.options.{Result}
@@ -272,7 +273,7 @@ fn build_capture_groups(
   groups
 }
 
-fn build_named_capture_groups(groups: Array Group) -> HashMap String Group {
+fn build_named_capture_groups(groups: Array Group) -> Map String Group {
   named: HashMap String Group := HashMap.new()
   idx := 0
   loop {
@@ -291,7 +292,7 @@ struct Match {
   matched: String,
   span: Span,
   groups: Array Group,
-  named_groups: HashMap String Group
+  named_groups: Map String Group
 }
 
 struct ReplacementLiteral { value: String }

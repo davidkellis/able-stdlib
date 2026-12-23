@@ -1,7 +1,6 @@
 package regex
 
 import able.kernel.{Array, __able_String_to_builtin}
-import able.collections.hash_map.{HashMap}
 import able.core.options.{Result}
 import able.text.string.{StringBuilder}
 
@@ -148,8 +147,7 @@ fn regex_replacement_named_value(
   found: Match,
   name: String
 ) -> String | RegexCompileFailure {
-  named_groups: HashMap String Group := found.named_groups
-  named_groups.get(name) match {
+  found.named_groups.get(name) match {
     case nil => replacement_failure("replacement named capture does not exist"),
     case group: Group => group.value match {
       case nil => "",
