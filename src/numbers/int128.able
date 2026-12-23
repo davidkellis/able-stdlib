@@ -16,7 +16,7 @@ INT128_TWO_POW_64: i128 := 18446744073709551616_i128 ## 2^64
 INT128_SIGN_MASK: u64 := 0x8000000000000000_u64
 
 fn int128_conversion_error(message: String) -> NumericConversionError {
-  raise NumericConversionError { message }
+  NumericConversionError { message }
 }
 
 fn int128_from_i128(value: i128) -> Int128 {
@@ -66,7 +66,7 @@ methods Int128 {
 
   fn to_i128(self: Self) -> i128 { int128_to_i128(self) }
 
-  fn to_i64(self: Self) -> Result i64 {
+  fn to_i64(self: Self) -> !i64 {
     min := -9223372036854775808_i128
     max := 9223372036854775807_i128
     value := self.to_i128()
@@ -77,7 +77,7 @@ methods Int128 {
     }
   }
 
-  fn to_u64(self: Self) -> Result u64 {
+  fn to_u64(self: Self) -> !u64 {
     value := self.to_i128()
     if value < 0_i128 || value > 18446744073709551615_i128 {
       int128_conversion_error("value is out of range for u64")
@@ -213,7 +213,7 @@ impl Signed for Int128 {
 }
 
 impl NumericConversions for Int128 {
-  fn to_i32(self: Self) -> Result i32 {
+  fn to_i32(self: Self) -> !i32 {
     min := -2147483648_i128
     max := 2147483647_i128
     value := self.to_i128()
@@ -224,7 +224,7 @@ impl NumericConversions for Int128 {
     }
   }
 
-  fn to_u32(self: Self) -> Result u32 {
+  fn to_u32(self: Self) -> !u32 {
     value := self.to_i128()
     if value < 0_i128 || value > 4294967295_i128 {
       int128_conversion_error("value is out of range for u32")
@@ -233,11 +233,11 @@ impl NumericConversions for Int128 {
     }
   }
 
-  fn to_i64(self: Self) -> Result i64 { self.to_i64() }
+  fn to_i64(self: Self) -> !i64 { self.to_i64() }
 
-  fn to_u64(self: Self) -> Result u64 { self.to_u64() }
+  fn to_u64(self: Self) -> !u64 { self.to_u64() }
 
-  fn to_f64(self: Self) -> Result f64 {
+  fn to_f64(self: Self) -> !f64 {
     self.to_i128() as f64
   }
 }

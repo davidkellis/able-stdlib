@@ -37,12 +37,12 @@ fn check_to_r_helpers() -> void {
 }
 
 fn check_ratio_result_conversions() -> void {
-  int_ok := Ratio.new(9, 3).to_i32()
+  int_ok := Ratio.new(9, 3).to_i32()!!
   assert(int_ok == 3, "Ratio.to_i32 should return integer component when denominator == 1")
 
   assert_raises(
-    fn() { Ratio.new(1, 2).to_i32() },
-    "Ratio.to_i32 should raise when denominator != 1"
+    fn() { Ratio.new(1, 2).to_i32()!! },
+    "Ratio.to_i32 should fail when denominator != 1"
   )
 }
 

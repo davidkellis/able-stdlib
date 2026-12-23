@@ -14,7 +14,7 @@ import able.core.numeric.{
 import able.core.options.{Result}
 
 fn numeric_error(message: String) -> NumericConversionError {
-  raise NumericConversionError { message }
+  NumericConversionError { message }
 }
 
 I32_MIN: i32 := (-2147483647_i32) - 1
@@ -160,21 +160,21 @@ impl Integral for i32 {
 }
 
 impl NumericConversions for i32 {
-  fn to_i32(self: Self) -> Result i32 { self }
+  fn to_i32(self: Self) -> !i32 { self }
 
-  fn to_u32(self: Self) -> Result u32 {
+  fn to_u32(self: Self) -> !u32 {
     if self < 0 { numeric_error(`cannot convert negative value ${self} to u32`) }
     else { self as u32 }
   }
 
-  fn to_i64(self: Self) -> Result i64 { self as i64 }
+  fn to_i64(self: Self) -> !i64 { self as i64 }
 
-  fn to_u64(self: Self) -> Result u64 {
+  fn to_u64(self: Self) -> !u64 {
     if self < 0 { numeric_error(`cannot convert negative value ${self} to u64`) }
     else { self as u64 }
   }
 
-  fn to_f64(self: Self) -> Result f64 { self as f64 }
+  fn to_f64(self: Self) -> !f64 { self as f64 }
 }
 
 ## i64 implementations -------------------------------------------------------
@@ -255,7 +255,7 @@ impl Integral for i64 {
 }
 
 impl NumericConversions for i64 {
-  fn to_i32(self: Self) -> Result i32 {
+  fn to_i32(self: Self) -> !i32 {
     min := -2147483648_i64
     max := 2147483647_i64
     if self < min || self > max {
@@ -265,7 +265,7 @@ impl NumericConversions for i64 {
     }
   }
 
-  fn to_u32(self: Self) -> Result u32 {
+  fn to_u32(self: Self) -> !u32 {
     if self < 0 || self > 4294967295_i64 {
       numeric_error(`value ${self} is out of range for u32`)
     } else {
@@ -273,14 +273,14 @@ impl NumericConversions for i64 {
     }
   }
 
-  fn to_i64(self: Self) -> Result i64 { self }
+  fn to_i64(self: Self) -> !i64 { self }
 
-  fn to_u64(self: Self) -> Result u64 {
+  fn to_u64(self: Self) -> !u64 {
     if self < 0 { numeric_error(`cannot convert negative value ${self} to u64`) }
     else { self as u64 }
   }
 
-  fn to_f64(self: Self) -> Result f64 { self as f64 }
+  fn to_f64(self: Self) -> !f64 { self as f64 }
 }
 
 ## u32 implementations -------------------------------------------------------
@@ -372,7 +372,7 @@ impl Integral for u32 {
 }
 
 impl NumericConversions for u32 {
-  fn to_i32(self: Self) -> Result i32 {
+  fn to_i32(self: Self) -> !i32 {
     if self > 2147483647_u32 {
       numeric_error(`value ${self} is out of range for i32`)
     } else {
@@ -380,13 +380,13 @@ impl NumericConversions for u32 {
     }
   }
 
-  fn to_u32(self: Self) -> Result u32 { self }
+  fn to_u32(self: Self) -> !u32 { self }
 
-  fn to_i64(self: Self) -> Result i64 { self as i64 }
+  fn to_i64(self: Self) -> !i64 { self as i64 }
 
-  fn to_u64(self: Self) -> Result u64 { self as u64 }
+  fn to_u64(self: Self) -> !u64 { self as u64 }
 
-  fn to_f64(self: Self) -> Result f64 { self as f64 }
+  fn to_f64(self: Self) -> !f64 { self as f64 }
 }
 
 ## f64 implementations -------------------------------------------------------
@@ -443,7 +443,7 @@ impl Fractional for f64 {
 }
 
 impl NumericConversions for f64 {
-  fn to_i32(self: Self) -> Result i32 {
+  fn to_i32(self: Self) -> !i32 {
     min := -2147483648.0
     max := 2147483647.0
     if self < min || self > max {
@@ -458,7 +458,7 @@ impl NumericConversions for f64 {
     }
   }
 
-  fn to_u32(self: Self) -> Result u32 {
+  fn to_u32(self: Self) -> !u32 {
     min := 0.0
     max := 4294967295.0
     if self < min || self > max {
@@ -473,7 +473,7 @@ impl NumericConversions for f64 {
     }
   }
 
-  fn to_i64(self: Self) -> Result i64 {
+  fn to_i64(self: Self) -> !i64 {
     min := -9223372036854775808.0
     max := 9223372036854775807.0
     if self < min || self > max {
@@ -488,7 +488,7 @@ impl NumericConversions for f64 {
     }
   }
 
-  fn to_u64(self: Self) -> Result u64 {
+  fn to_u64(self: Self) -> !u64 {
     min := 0.0
     max := 18446744073709551615.0
     if self < min || self > max {
@@ -503,7 +503,7 @@ impl NumericConversions for f64 {
     }
   }
 
-  fn to_f64(self: Self) -> Result f64 { self }
+  fn to_f64(self: Self) -> !f64 { self }
 }
 
 ## The remaining widths use Number's defaults.

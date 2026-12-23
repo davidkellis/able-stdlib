@@ -15,7 +15,7 @@ I64_MAX: i64 := 9223372036854775807_i64
 U64_MAX: u64 := 18446744073709551615_u64
 
 fn bigint_conversion_error(message: String) -> NumericConversionError {
-  raise NumericConversionError { message }
+  NumericConversionError { message }
 }
 
 struct BigInt {
@@ -245,7 +245,7 @@ fn bigint_pad_group(value: i64) -> String {
   }
 }
 
-fn bigint_to_i64_with_limit(digits: Array i64, limit: i64, label: String) -> i64 {
+fn bigint_to_i64_with_limit(digits: Array i64, limit: i64, label: String) -> !i64 {
   if digits.len() == 0 { return 0 }
   acc: i64 := 0
   idx := digits.len() - 1
@@ -253,18 +253,18 @@ fn bigint_to_i64_with_limit(digits: Array i64, limit: i64, label: String) -> i64
     if idx < 0 { break }
     digit := digits.read_slot(idx)
     if acc > limit // BIGINT_BASE {
-      bigint_conversion_error(`value out of range for ${label}`)
+      return bigint_conversion_error(`value out of range for ${label}`)
     }
     acc = acc * BIGINT_BASE + digit
     if acc > limit {
-      bigint_conversion_error(`value out of range for ${label}`)
+      return bigint_conversion_error(`value out of range for ${label}`)
     }
     idx = idx - 1
   }
   acc
 }
 
-fn bigint_to_u64_with_limit(digits: Array i64, limit: u64, label: String) -> u64 {
+fn bigint_to_u64_with_limit(digits: Array i64, limit: u64, label: String) -> !u64 {
   if digits.len() == 0 { return 0_u64 }
   acc: u64 := 0_u64
   idx := digits.len() - 1
@@ -274,11 +274,11 @@ fn bigint_to_u64_with_limit(digits: Array i64, limit: u64, label: String) -> u64
     digit.to_u64() match {
       case value: u64 => {
         if acc > limit // BIGINT_BASE_U64 {
-          bigint_conversion_error(`value out of range for ${label}`)
+          return bigint_conversion_error(`value out of range for ${label}`)
         }
         acc = acc * BIGINT_BASE_U64 + value
         if acc > limit {
-          bigint_conversion_error(`value out of range for ${label}`)
+          return bigint_conversion_error(`value out of range for ${label}`)
         }
       },
       case err: Error => { raise err }
@@ -378,7 +378,7 @@ methods BigInt {
 
   fn clamp(self: Self, min_value: BigInt, max_value: BigInt) -> BigInt {
     if min_value.compare(max_value) == Greater {
-      bigint_conversion_error("BigInt.clamp requires min <= max")
+      raise bigint_conversion_error("BigInt.clamp requires min <= max")
     }
     if self.compare(min_value) == Less { return min_value }
     if self.compare(max_value) == Greater { return max_value }
@@ -400,66 +400,34 @@ methods BigInt {
     text
   }
 
-  fn to_i64(self: Self) -> Result i64 {
+  fn to_i64(self: Self) -> !i64 {
     if self.sign == 0 { return 0 }
     if self.sign > 0 {
       return bigint_to_i64_with_limit(self.digits, I64_MAX, "i64")
     }
     if bigint_is_i64_min_magnitude(self.digits) { return I64_MIN }
-    magnitude := bigint_to_i64_with_limit(self.digits, I64_MAX, "i64")
+    magnitude := bigint_to_i64_with_limit(self.digits, I64_MAX, "i64")!
     0 - magnitude
   }
 
-  fn to_u64(self: Self) -> Result u64 {
-    if self.sign < 0 { bigint_conversion_error("cannot convert negative BigInt to u64") }
+  fn to_u64(self: Self) -> !u64 {
+    if self.sign < 0 { return bigint_conversion_error("cannot convert negative BigInt to u64") }
     bigint_to_u64_with_limit(self.digits, U64_MAX, "u64")
   }
 
-  fn to_i32(self: Self) -> Result i32 {
-    self.to_i64() match {
-      case value: i64 => {
-        value.to_i32() match {
-          case output: i32 => output,
-          case err: Error => { raise err }
-        }
-      },
-      case err: Error => { raise err }
-    }
+  fn to_i32(self: Self) -> !i32 {
+    self.to_i64()!.to_i32()
   }
 
-  fn to_u32(self: Self) -> Result u32 {
-    self.to_u64() match {
-      case value: u64 => {
-        value.to_u32() match {
-          case output: u32 => output,
-          case err: Error => { raise err }
-        }
-      },
-      case err: Error => { raise err }
-    }
+  fn to_u32(self: Self) -> !u32 {
+    self.to_u64()!.to_u32()
   }
 
-  fn to_f64(self: Self) -> Result f64 {
+  fn to_f64(self: Self) -> !f64 {
     if self.sign < 0 {
-      self.to_i64() match {
-        case value: i64 => {
-          value.to_f64() match {
-            case output: f64 => output,
-            case err: Error => { raise err }
-          }
-        },
-        case err: Error => { raise err }
-      }
+      self.to_i64()!.to_f64()
     } else {
-      self.to_u64() match {
-        case value: u64 => {
-          value.to_f64() match {
-            case output: f64 => output,
-            case err: Error => { raise err }
-          }
-        },
-        case err: Error => { raise err }
-      }
+      self.to_u64()!.to_f64()
     }
   }
 }
@@ -520,11 +488,11 @@ impl Signed for BigInt {
 }
 
 impl NumericConversions for BigInt {
-  fn to_i32(self: Self) -> Result i32 { self.to_i32() }
-  fn to_u32(self: Self) -> Result u32 { self.to_u32() }
-  fn to_i64(self: Self) -> Result i64 { self.to_i64() }
-  fn to_u64(self: Self) -> Result u64 { self.to_u64() }
-  fn to_f64(self: Self) -> Result f64 { self.to_f64() }
+  fn to_i32(self: Self) -> !i32 { self.to_i32() }
+  fn to_u32(self: Self) -> !u32 { self.to_u32() }
+  fn to_i64(self: Self) -> !i64 { self.to_i64() }
+  fn to_u64(self: Self) -> !u64 { self.to_u64() }
+  fn to_f64(self: Self) -> !f64 { self.to_f64() }
 }
 
 impl Add BigInt BigInt for BigInt {

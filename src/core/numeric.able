@@ -4,7 +4,7 @@ import able.core.interfaces.{Error, Add, Sub, Mul, Div, Neg, Eq, Ord, PartialOrd
 import able.core.options.{Result}
 import able.kernel.{Ratio, ratio_from_float}
 
-## Error raised when a numeric conversion cannot be performed without loss.
+## Error returned when a numeric conversion cannot be performed without loss.
 struct NumericConversionError {
   message: String
 }
@@ -20,7 +20,7 @@ methods NumericConversionError {
 }
 
 fn numeric_conversion_error(message: String) -> NumericConversionError {
-  raise NumericConversionError { message }
+  NumericConversionError { message }
 }
 
 ## Shared result returned by Integral#div_mod implementations.
@@ -93,11 +93,11 @@ interface Fractional for T {
 }
 
 interface NumericConversions for T {
-  fn to_i32(self: Self) -> Result i32;
-  fn to_u32(self: Self) -> Result u32;
-  fn to_i64(self: Self) -> Result i64;
-  fn to_u64(self: Self) -> Result u64;
-  fn to_f64(self: Self) -> Result f64;
+  fn to_i32(self: Self) -> !i32;
+  fn to_u32(self: Self) -> !u32;
+  fn to_i64(self: Self) -> !i64;
+  fn to_u64(self: Self) -> !u64;
+  fn to_f64(self: Self) -> !f64;
 }
 
 ## Ratio helpers -------------------------------------------------------------
@@ -156,74 +156,74 @@ methods Ratio {
 ## Integer conversions and Ratio entry points --------------------------------
 
 methods i32 {
-  fn to_i32(self: Self) -> Result i32 { self }
-  fn to_u32(self: Self) -> Result u32 {
+  fn to_i32(self: Self) -> !i32 { self }
+  fn to_u32(self: Self) -> !u32 {
     if self < 0 { numeric_conversion_error("cannot convert negative i32 to u32") }
     else { self as u32 }
   }
-  fn to_i64(self: Self) -> Result i64 { self as i64 }
-  fn to_u64(self: Self) -> Result u64 {
+  fn to_i64(self: Self) -> !i64 { self as i64 }
+  fn to_u64(self: Self) -> !u64 {
     if self < 0 { numeric_conversion_error("cannot convert negative i32 to u64") }
     else { self as u64 }
   }
-  fn to_f64(self: Self) -> Result f64 { self as f64 }
+  fn to_f64(self: Self) -> !f64 { self as f64 }
   fn to_r(self: Self) -> Ratio { ratio_normalize(self as i128, 1_i128) }
 
 }
 
 methods i64 {
-  fn to_i32(self: Self) -> Result i32 {
+  fn to_i32(self: Self) -> !i32 {
     if self < -2147483648_i64 || self > 2147483647_i64 {
       numeric_conversion_error("value out of range for i32")
     } else { self as i32 }
   }
-  fn to_u32(self: Self) -> Result u32 {
+  fn to_u32(self: Self) -> !u32 {
     if self < 0 || self > 4294967295_i64 {
       numeric_conversion_error("value out of range for u32")
     } else { self as u32 }
   }
-  fn to_i64(self: Self) -> Result i64 { self }
-  fn to_u64(self: Self) -> Result u64 {
+  fn to_i64(self: Self) -> !i64 { self }
+  fn to_u64(self: Self) -> !u64 {
     if self < 0 { numeric_conversion_error("cannot convert negative i64 to u64") }
     else { self as u64 }
   }
-  fn to_f64(self: Self) -> Result f64 { self as f64 }
+  fn to_f64(self: Self) -> !f64 { self as f64 }
   fn to_r(self: Self) -> Ratio { ratio_normalize(self as i128, 1_i128) }
 
 }
 
 methods u32 {
-  fn to_i32(self: Self) -> Result i32 {
+  fn to_i32(self: Self) -> !i32 {
     if self > 2147483647_u32 {
       numeric_conversion_error("value out of range for i32")
     } else { self as i32 }
   }
-  fn to_u32(self: Self) -> Result u32 { self }
-  fn to_i64(self: Self) -> Result i64 { self as i64 }
-  fn to_u64(self: Self) -> Result u64 { self as u64 }
-  fn to_f64(self: Self) -> Result f64 { self as f64 }
+  fn to_u32(self: Self) -> !u32 { self }
+  fn to_i64(self: Self) -> !i64 { self as i64 }
+  fn to_u64(self: Self) -> !u64 { self as u64 }
+  fn to_f64(self: Self) -> !f64 { self as f64 }
   fn to_r(self: Self) -> Ratio { ratio_normalize(self as i128, 1_i128) }
 
 }
 
 methods u64 {
-  fn to_i32(self: Self) -> Result i32 {
+  fn to_i32(self: Self) -> !i32 {
     if self > 2147483647_u64 {
       numeric_conversion_error("value out of range for i32")
     } else { self as i32 }
   }
-  fn to_u32(self: Self) -> Result u32 {
+  fn to_u32(self: Self) -> !u32 {
     if self > 4294967295_u64 {
       numeric_conversion_error("value out of range for u32")
     } else { self as u32 }
   }
-  fn to_i64(self: Self) -> Result i64 {
+  fn to_i64(self: Self) -> !i64 {
     if self > 9223372036854775807_u64 {
       numeric_conversion_error("value out of range for i64")
     } else { self as i64 }
   }
-  fn to_u64(self: Self) -> Result u64 { self }
-  fn to_f64(self: Self) -> Result f64 { self as f64 }
+  fn to_u64(self: Self) -> !u64 { self }
+  fn to_f64(self: Self) -> !f64 { self as f64 }
   fn to_r(self: Self) -> Ratio { ratio_normalize(self as i128, 1_i128) }
 
 }
@@ -260,7 +260,7 @@ methods u128 {
 fn f64_is_nan(value: f64) -> bool { value != value }
 
 methods f64 {
-  fn to_i32(self: Self) -> Result i32 {
+  fn to_i32(self: Self) -> !i32 {
     if f64_is_nan(self) { numeric_conversion_error("cannot convert NaN to i32") }
     elsif self < -2147483648.0 || self > 2147483647.0 {
       numeric_conversion_error("value out of range for i32")
@@ -271,7 +271,7 @@ methods f64 {
     }
   }
 
-  fn to_u32(self: Self) -> Result u32 {
+  fn to_u32(self: Self) -> !u32 {
     if f64_is_nan(self) { numeric_conversion_error("cannot convert NaN to u32") }
     elsif self < 0.0 || self > 4294967295.0 {
       numeric_conversion_error("value out of range for u32")
@@ -282,7 +282,7 @@ methods f64 {
     }
   }
 
-  fn to_i64(self: Self) -> Result i64 {
+  fn to_i64(self: Self) -> !i64 {
     if f64_is_nan(self) { numeric_conversion_error("cannot convert NaN to i64") }
     elsif self < -9223372036854775808.0 || self > 9223372036854775807.0 {
       numeric_conversion_error("value out of range for i64")
@@ -293,7 +293,7 @@ methods f64 {
     }
   }
 
-  fn to_u64(self: Self) -> Result u64 {
+  fn to_u64(self: Self) -> !u64 {
     if f64_is_nan(self) { numeric_conversion_error("cannot convert NaN to u64") }
     elsif self < 0.0 || self > 18446744073709551615.0 {
       numeric_conversion_error("value out of range for u64")
@@ -304,7 +304,7 @@ methods f64 {
     }
   }
 
-  fn to_f64(self: Self) -> Result f64 { self }
+  fn to_f64(self: Self) -> !f64 { self }
   ## The exact binary expansion; NaN, infinities and values outside Ratio's
   ## range are returned errors.
   fn to_r(self: Self) -> !Ratio {
@@ -318,41 +318,41 @@ methods f64 {
 }
 
 methods f32 {
-  fn to_i32(self: Self) -> Result i32 { (self as f64).to_i32() }
-  fn to_u32(self: Self) -> Result u32 { (self as f64).to_u32() }
-  fn to_i64(self: Self) -> Result i64 { (self as f64).to_i64() }
-  fn to_u64(self: Self) -> Result u64 { (self as f64).to_u64() }
-  fn to_f64(self: Self) -> Result f64 { self as f64 }
+  fn to_i32(self: Self) -> !i32 { (self as f64).to_i32() }
+  fn to_u32(self: Self) -> !u32 { (self as f64).to_u32() }
+  fn to_i64(self: Self) -> !i64 { (self as f64).to_i64() }
+  fn to_u64(self: Self) -> !u64 { (self as f64).to_u64() }
+  fn to_f64(self: Self) -> !f64 { self as f64 }
   fn to_r(self: Self) -> !Ratio { (self as f64).to_r() }
 }
 
 methods Ratio {
-  fn to_i32(self: Self) -> Result i32 {
+  fn to_i32(self: Self) -> !i32 {
     if self.den != 1 { numeric_conversion_error("cannot convert non-integer Ratio to i32") }
     elsif self.num < -2147483648_i64 || self.num > 2147483647_i64 {
       numeric_conversion_error("value out of range for i32")
     } else { self.num as i32 }
   }
 
-  fn to_u32(self: Self) -> Result u32 {
+  fn to_u32(self: Self) -> !u32 {
     if self.den != 1 { numeric_conversion_error("cannot convert non-integer Ratio to u32") }
     elsif self.num < 0 || self.num > 4294967295_i64 {
       numeric_conversion_error("value out of range for u32")
     } else { self.num as u32 }
   }
 
-  fn to_i64(self: Self) -> Result i64 {
+  fn to_i64(self: Self) -> !i64 {
     if self.den != 1 { numeric_conversion_error("cannot convert non-integer Ratio to i64") }
     else { self.num }
   }
 
-  fn to_u64(self: Self) -> Result u64 {
+  fn to_u64(self: Self) -> !u64 {
     if self.den != 1 { numeric_conversion_error("cannot convert non-integer Ratio to u64") }
     elsif self.num < 0 { numeric_conversion_error("cannot convert negative Ratio to u64") }
     else { self.num as u64 }
   }
 
-  fn to_f64(self: Self) -> Result f64 { (self.num as f64) / (self.den as f64) }
+  fn to_f64(self: Self) -> !f64 { (self.num as f64) / (self.den as f64) }
   fn to_r(self: Self) -> Ratio { self }
 }
 

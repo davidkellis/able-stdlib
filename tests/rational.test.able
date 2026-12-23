@@ -75,8 +75,8 @@ describe("Rational") { suite =>
     expect(integer.to_u64()!!).to(eq(3_u64))
     expect(integer.to_f64()).to(be_within(1e-12, 3.0))
 
-    expect(fn() { Rational.new(1, 2).to_i32() }).to(raise_error())
-    expect(fn() { Rational.new(-1, 2).to_u32() }).to(raise_error())
+    expect(fn() { Rational.new(1, 2).to_i32()!! }).to(raise_error())
+    expect(fn() { Rational.new(-1, 2).to_u32()!! }).to(raise_error())
   }
 
   suite.it("round-trips through display helpers") { _ctx =>

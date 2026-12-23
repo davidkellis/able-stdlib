@@ -18,7 +18,7 @@ I64_MIN_I128: i128 := -9223372036854775808_i128
 I64_MAX_I128: i128 := 9223372036854775807_i128
 
 fn rational_conversion_error(message: String) -> NumericConversionError {
-  raise NumericConversionError { message }
+  NumericConversionError { message }
 }
 
 fn rational_abs_i128(value: i128) -> i128 {
@@ -283,7 +283,7 @@ impl Fractional for Rational {
 }
 
 impl NumericConversions for Rational {
-  fn to_i32(self: Self) -> Result i32 {
+  fn to_i32(self: Self) -> !i32 {
     if self.denominator != 1 {
       rational_conversion_error("cannot convert non-integer Rational to i32")
     } elsif self.numerator < -2147483648_i64 || self.numerator > 2147483647_i64 {
@@ -293,7 +293,7 @@ impl NumericConversions for Rational {
     }
   }
 
-  fn to_u32(self: Self) -> Result u32 {
+  fn to_u32(self: Self) -> !u32 {
     if self.denominator != 1 {
       rational_conversion_error("cannot convert non-integer Rational to u32")
     } elsif self.numerator < 0 || self.numerator > 4294967295_i64 {
@@ -303,7 +303,7 @@ impl NumericConversions for Rational {
     }
   }
 
-  fn to_i64(self: Self) -> Result i64 {
+  fn to_i64(self: Self) -> !i64 {
     if self.denominator != 1 {
       rational_conversion_error("cannot convert non-integer Rational to i64")
     } else {
@@ -311,7 +311,7 @@ impl NumericConversions for Rational {
     }
   }
 
-  fn to_u64(self: Self) -> Result u64 {
+  fn to_u64(self: Self) -> !u64 {
     if self.denominator != 1 {
       rational_conversion_error("cannot convert non-integer Rational to u64")
     } elsif self.numerator < 0 {
@@ -321,5 +321,5 @@ impl NumericConversions for Rational {
     }
   }
 
-  fn to_f64(self: Self) -> Result f64 { self.to_f64() }
+  fn to_f64(self: Self) -> !f64 { self.to_f64() }
 }

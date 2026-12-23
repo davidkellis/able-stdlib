@@ -31,12 +31,24 @@ describe("Numeric primitives") { suite =>
 
   suite.it("converts i32 values safely") { _ctx =>
     expect(12.to_u32()!!).to(eq(12_u32))
-    expect(fn() { (-1).to_u32() }).to(raise_error())
+    expect(fn() { (-1).to_u32()!! }).to(raise_error())
   }
 
   suite.it("supports i64 conversions") { _ctx =>
     expect(200_i64.to_i32()!!).to(eq(200))
-    expect(fn() { 5000000000_i64.to_i32() }).to(raise_error())
+    expect(fn() { 5000000000_i64.to_i32()!! }).to(raise_error())
+  }
+
+  suite.it("returns failed conversions as errors") { _ctx =>
+    expect((-1).to_u32() or { 7_u32 }).to(eq(7_u32))
+    expect(5000000000_i64.to_i32() or { 7 }).to(eq(7))
+    expect(1.5.to_i32() or { 7 }).to(eq(7))
+    reason := (-1).to_u64() match {
+      case value: u64 => `${value}`,
+      case _: NumericConversionError => "conversion",
+      case error: Error => error.message()
+    }
+    expect(reason).to(eq("conversion"))
   }
 
   suite.it("handles unsigned helpers") { _ctx =>
@@ -51,8 +63,8 @@ describe("Numeric primitives") { suite =>
     expect(5.5.clamp(0.0, 5.0)).to(eq(5.0))
     expect(fn() { 1.0.clamp(2.0, 0.0) }).to(raise_error())
     expect(12.0.to_i32()!!).to(eq(12))
-    expect(fn() { 1.5.to_i32() }).to(raise_error())
-    expect(fn() { 1e20.to_i32() }).to(raise_error())
+    expect(fn() { 1.5.to_i32()!! }).to(raise_error())
+    expect(fn() { 1e20.to_i32()!! }).to(raise_error())
   }
 
   suite.it("covers f64 fractional helpers") { _ctx =>

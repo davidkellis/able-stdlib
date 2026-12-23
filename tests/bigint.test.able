@@ -49,6 +49,8 @@ describe("BigInt") { suite =>
     expect(high.clamp(low, mid)).to(eq(mid))
 
     expect(BigInt.from_u64(42_u64).to_i32()!!).to(eq(42))
-    expect(fn() { BigInt.from_i64(-1).to_u64() }).to(raise_error())
+    expect(fn() { BigInt.from_i64(-1).to_u64()!! }).to(raise_error())
+    expect(BigInt.from_i64(-1).to_u64() or { 7_u64 }).to(eq(7_u64))
+    expect(BigInt.from_i64(5000000000_i64).to_i32() or { 7 }).to(eq(7))
   }
 }
