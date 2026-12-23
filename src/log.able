@@ -1,0 +1,273 @@
+package log
+
+## Leveled logging with structured fields.
+##
+##     log.info("listening") { f => f.set("port", 8080) }
+##     log.debug { => `state: ${dump()}` }
+##     requests := log.child { f => f.set("component", "http") }
+##     requests.warn("slow request") { f => f.set("path", path); f.set("ms", 1200) }
+##
+## The functions of this package use one default logger, which writes text
+## lines to standard error from level info up; `configure` and `set_level`
+## change it, usually once at the start of `main`. `Logger.new` makes
+## independent loggers.
+##
+## A message is a String or a function that makes one, and fields are added
+## by a function. Those functions run only when the level is enabled, so a
+## disabled call costs one atomic read. Pass a function when the text is
+## expensive to build: an interpolated String is built before the call.
+##
+## Loggers are safe to share between tasks: each record is formatted by the
+## caller and written with one write under a lock, so lines never interleave.
+## A failed write is ignored; logging does not fail the program.
+
+import able.kernel.{Array}
+import able.collections.array
+import able.concurrency.{AtomicI64, AtomicRef, Mutex, with_lock}
+import able.core.interfaces.{Error}
+import able.io.{Stream, Writer}
+import able.json.{JsonBool, JsonInteger, JsonNumber, JsonObjectEntry, JsonString, JsonValue}
+import able.text.string.{String}
+import able.time.{SystemTime}
+
+## Detail for developers.
+struct LogDebug {}
+## Normal operation.
+struct LogInfo {}
+## Something unexpected that the program handled.
+struct LogWarn {}
+## A failed operation.
+struct LogError {}
+## As a logger's level: nothing is written.
+struct LogOff {}
+
+## The severity of a record, or the least severity a logger writes.
+union LogLevel = LogDebug | LogInfo | LogWarn | LogError | LogOff
+
+## Returned by `LogLevel.parse` for text that names no level.
+struct LogLevelError { input: String }
+
+impl Error for LogLevelError {
+  fn message(self: Self) -> String { `unknown log level "${self.input}" (expected debug, info, warn, error or off)` }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+methods LogLevel {
+  ## The level named `text`, in any letter case: debug, info, warn (or
+  ## warning), error, off.
+  fn parse(text: String) -> !LogLevel {
+    text.to_lower() match {
+      case "debug" => LogDebug {},
+      case "info" => LogInfo {},
+      case "warn" => LogWarn {},
+      case "warning" => LogWarn {},
+      case "error" => LogError {},
+      case "off" => LogOff {},
+      case _ => LogLevelError { input: text }
+    }
+  }
+
+  ## The level's name, as `parse` accepts it.
+  fn name(self: Self) -> String {
+    self match {
+      case LogDebug => "debug",
+      case LogInfo => "info",
+      case LogWarn => "warn",
+      case LogError => "error",
+      case LogOff => "off"
+    }
+  }
+}
+
+private fn level_rank(level: LogLevel) -> i64 {
+  level match {
+    case LogDebug => 0_i64,
+    case LogInfo => 1_i64,
+    case LogWarn => 2_i64,
+    case LogError => 3_i64,
+    case LogOff => 4_i64
+  }
+}
+
+## One readable line per record:
+## `2026-12-10T08:30:00.250Z INFO  listening port=8080 host="a b"`.
+struct LogText {}
+## One JSON object per line, with the entries "time", "level" and "message"
+## before the fields.
+struct LogJson {}
+
+## How records are written.
+union LogFormat = LogText | LogJson
+
+## Settings for a logger. `LogOptions.default()`: level info, text, with
+## timestamps, to standard error. `output` is used only by the logger's
+## tasks, under its lock; a BufferedWriter keeps lines until it is flushed.
+struct LogOptions {
+  level: LogLevel,
+  format: LogFormat,
+  output: Writer,
+  timestamps: bool
+}
+
+impl Default for LogOptions {
+  fn default() -> LogOptions {
+    LogOptions { level: LogInfo {}, format: LogText {}, output: Stream.stderr(), timestamps: true }
+  }
+}
+
+## A type whose values can be log fields. Implement it for your own types, or
+## log their text with `${value}`.
+interface LogValue for T {
+  ## The value to log.
+  fn log_value(self: Self) -> JsonValue;
+}
+
+impl LogValue for String { fn log_value(self: Self) -> JsonValue { JsonString { string_value: self } } }
+impl LogValue for bool { fn log_value(self: Self) -> JsonValue { JsonBool { bool_value: self } } }
+impl LogValue for i8 { fn log_value(self: Self) -> JsonValue { JsonInteger { integer_value: self as i64 } } }
+impl LogValue for i16 { fn log_value(self: Self) -> JsonValue { JsonInteger { integer_value: self as i64 } } }
+impl LogValue for i32 { fn log_value(self: Self) -> JsonValue { JsonInteger { integer_value: self as i64 } } }
+impl LogValue for i64 { fn log_value(self: Self) -> JsonValue { JsonInteger { integer_value: self } } }
+impl LogValue for u8 { fn log_value(self: Self) -> JsonValue { JsonInteger { integer_value: self as i64 } } }
+impl LogValue for u16 { fn log_value(self: Self) -> JsonValue { JsonInteger { integer_value: self as i64 } } }
+impl LogValue for u32 { fn log_value(self: Self) -> JsonValue { JsonInteger { integer_value: self as i64 } } }
+impl LogValue for f32 { fn log_value(self: Self) -> JsonValue { (self as f64).log_value() } }
+impl LogValue for JsonValue { fn log_value(self: Self) -> JsonValue { self } }
+
+## Values beyond the i64 range are logged as text, which keeps every digit.
+impl LogValue for u64 {
+  fn log_value(self: Self) -> JsonValue {
+    if self <= 9223372036854775807_u64 { JsonInteger { integer_value: self as i64 } } else { JsonString { string_value: `${self}` } }
+  }
+}
+
+## NaN and the infinities, which JSON lacks, are logged as text.
+impl LogValue for f64 {
+  fn log_value(self: Self) -> JsonValue {
+    if self - self == 0.0 { JsonNumber { number_value: self } } else { JsonString { string_value: `${self}` } }
+  }
+}
+
+## The fields of a record, in the order they are added.
+struct LogFields { entries: Array JsonObjectEntry }
+
+methods LogFields {
+  ## Adds the field `key`.
+  fn set<T: LogValue>(self: Self, key: String, value: T) -> void {
+    self.entries.push(JsonObjectEntry { key, entry_value: value.log_value() })
+  }
+
+  ## Adds the message of `problem` as the field "error" and, when it has a
+  ## cause, the cause's message as "cause".
+  fn error(self: Self, problem: Error) -> void {
+    self.set("error", problem.message())
+    problem.cause() match {
+      case nil => {},
+      case cause: Error => self.set("cause", cause.message())
+    }
+  }
+}
+
+private struct LogSink { format: LogFormat, output: Writer, timestamps: bool, lock: Mutex }
+
+## A logger, possibly with fields bound by `child`. It shares its level and
+## output with the logger it came from and all other children.
+struct Logger {
+  level: AtomicI64,
+  sink: AtomicRef LogSink,
+  bound: Array JsonObjectEntry
+}
+
+methods Logger {
+  ## An independent logger.
+  fn new(options: LogOptions) -> Logger {
+    Logger { level: AtomicI64.new(level_rank(options.level)), sink: AtomicRef.new(sink_for(options)), bound: Array.new() }
+  }
+
+  ## Replaces the settings of this logger and of every logger sharing them.
+  fn configure(self: Self, options: LogOptions) -> void {
+    self.sink.store(sink_for(options))
+    self.set_level(options.level)
+  }
+
+  ## Changes only the level, for this logger and every logger sharing it.
+  fn set_level(self: Self, level: LogLevel) -> void { self.level.store(level_rank(level)) }
+
+  ## True when records of `level` are written.
+  fn is_enabled(self: Self, level: LogLevel) -> bool {
+    rank := level_rank(level)
+    rank < 4_i64 && rank >= self.level.load()
+  }
+
+  ## A logger that adds the given fields, after this logger's own, to each of
+  ## its records. `fields` runs once, now.
+  fn child(self: Self, fields: LogFields -> void) -> Logger {
+    Logger { level: self.level, sink: self.sink, bound: with_fields(self.bound, fields) }
+  }
+
+  ## Logs at level debug.
+  fn debug(self: Self, message: String | (() -> String), fields: ?(LogFields -> void)) -> void {
+    self.log(LogDebug {}, message, fields)
+  }
+
+  ## Logs at level info.
+  fn info(self: Self, message: String | (() -> String), fields: ?(LogFields -> void)) -> void {
+    self.log(LogInfo {}, message, fields)
+  }
+
+  ## Logs at level warn.
+  fn warn(self: Self, message: String | (() -> String), fields: ?(LogFields -> void)) -> void {
+    self.log(LogWarn {}, message, fields)
+  }
+
+  ## Logs at level error.
+  fn error(self: Self, message: String | (() -> String), fields: ?(LogFields -> void)) -> void {
+    self.log(LogError {}, message, fields)
+  }
+
+  ## Logs at a level chosen at run time; `LogOff` writes nothing.
+  fn log(self: Self, level: LogLevel, message: String | (() -> String), fields: ?(LogFields -> void)) -> void {
+    if !self.is_enabled(level) { return }
+    text := message match { case text: String => text, case make: (() -> String) => make() }
+    entries := fields match { case nil => self.bound, case add: (LogFields -> void) => with_fields(self.bound, add) }
+    sink := self.sink.load()
+    line := format_record(sink.format, if sink.timestamps { SystemTime.now() } else { nil }, level, text, entries)
+    with_lock(sink.lock) { => sink.output.write_string(`${line}\n`); void }
+  }
+}
+
+private fn sink_for(options: LogOptions) -> LogSink {
+  LogSink { format: options.format, output: options.output, timestamps: options.timestamps, lock: Mutex.new() }
+}
+
+private fn with_fields(bound: Array JsonObjectEntry, add: LogFields -> void) -> Array JsonObjectEntry {
+  fields := LogFields { entries: bound.clone() }
+  add(fields)
+  fields.entries
+}
+
+private root: Logger := Logger.new(LogOptions.default())
+
+## Replaces the settings of the default logger and all its children.
+fn configure(options: LogOptions) -> void { root.configure(options) }
+
+## Changes the level of the default logger and all its children.
+fn set_level(level: LogLevel) -> void { root.set_level(level) }
+
+## True when the default logger writes records of `level`.
+fn is_enabled(level: LogLevel) -> bool { root.is_enabled(level) }
+
+## A child of the default logger; see `Logger.child`.
+fn child(fields: LogFields -> void) -> Logger { root.child(fields) }
+
+## Logs at level debug with the default logger.
+fn debug(message: String | (() -> String), fields: ?(LogFields -> void)) -> void { root.debug(message, fields) }
+
+## Logs at level info with the default logger.
+fn info(message: String | (() -> String), fields: ?(LogFields -> void)) -> void { root.info(message, fields) }
+
+## Logs at level warn with the default logger.
+fn warn(message: String | (() -> String), fields: ?(LogFields -> void)) -> void { root.warn(message, fields) }
+
+## Logs at level error with the default logger.
+fn error(message: String | (() -> String), fields: ?(LogFields -> void)) -> void { root.error(message, fields) }

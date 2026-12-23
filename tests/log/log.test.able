@@ -1,0 +1,247 @@
+package log_specs
+
+import able.spec.*
+import able.collections.array
+import able.core.interfaces.{Error}
+import able.io
+import able.io.{BytesWriter, IOError, Other, Writer}
+import able.json
+import able.json.{JsonArray, JsonInteger, JsonNumber, JsonObject, JsonObjectEntry, JsonString, JsonValue}
+import able.kernel.{Array}
+import able.log
+import able.log.{LogDebug, LogError, LogFields, LogFormat, LogInfo, LogJson, LogLevel, LogOff, LogOptions, LogText, LogValue, LogWarn, Logger}
+import able.text.string.{String}
+import able.time
+
+struct Problem { text: String, inner: ?Error }
+
+impl Error for Problem {
+  fn message(self: Self) -> String { self.text }
+  fn cause(self: Self) -> ?Error { self.inner }
+}
+
+struct UserId { n: i32 }
+
+impl LogValue for UserId {
+  fn log_value(self: Self) -> JsonValue { JsonString { string_value: `user-${self.n}` } }
+}
+
+fn logger_to(buffer: BytesWriter, format: LogFormat) -> Logger {
+  Logger.new(LogOptions { ...LogOptions.default(), format, output: buffer, timestamps: false })
+}
+
+## What `write` logs with a text or JSON logger, without timestamps.
+fn logged(format: LogFormat, write: Logger -> void) -> String {
+  buffer := BytesWriter.new()
+  write(logger_to(buffer, format))
+  buffer.text()!!
+}
+
+fn infinity() -> f64 { 1.0 / 0.0 }
+
+describe("able.log") { suite =>
+  suite.it("writes text records") { _ctx =>
+    expect(logged(LogText {}, { l => l.info("started") })).to(eq("INFO  started\n"))
+    expect(logged(LogText {}, { l =>
+      l.warn("slow") { f =>
+        f.set("path", "/a/b")
+        f.set("ms", 1200)
+        f.set("ratio", 0.5)
+        f.set("ok", true)
+        f.set("big", 18446744073709551615_u64)
+        f.set("byte", 255_u8)
+        f.set("user", UserId { n: 7 })
+      }
+    })).to(eq("WARN  slow path=/a/b ms=1200 ratio=0.5 ok=true big=18446744073709551615 byte=255 user=user-7\n"))
+  }
+
+  suite.it("quotes text values that are not one word") { _ctx =>
+    expect(logged(LogText {}, { l =>
+      l.error("bad input") { f =>
+        f.set("a", "two words")
+        f.set("b", "")
+        f.set("c", "x=1")
+        f.set("d", "say \"hi\"")
+        f.set("e", "line1\nline2")
+        f.set("f", "naïve")
+        f.set("odd key", 1)
+      }
+    })).to(eq("ERROR bad input a=\"two words\" b=\"\" c=\"x=1\" d=\"say \\\"hi\\\"\" e=\"line1\\nline2\" f=naïve \"odd key\"=1\n"))
+    expect(logged(LogText {}, { l => l.info("two\nlines") })).to(eq("INFO  \"two\\nlines\"\n"))
+  }
+
+  suite.it("writes JSON lines") { _ctx =>
+    expect(logged(LogJson {}, { l =>
+      l.info("a \"b\"\n") { f =>
+        f.set("n", -3)
+        f.set("x", 2.0)
+        f.set("s", "é\t")
+        f.set("inf", infinity())
+      }
+      l.debug("hidden")
+      l.error("next")
+    })).to(eq("{\"level\":\"info\",\"message\":\"a \\\"b\\\"\\n\",\"n\":-3,\"x\":2.0,\"s\":\"é\\t\",\"inf\":\"inf\"}\n{\"level\":\"error\",\"message\":\"next\"}\n"))
+  }
+
+  suite.it("logs nested JSON values and keeps records JSON cannot represent") { _ctx =>
+    good: JsonValue := JsonArray { array_values: [JsonInteger { integer_value: 1 }, JsonString { string_value: "a b" }] }
+    bad: JsonValue := JsonArray { array_values: [JsonNumber { number_value: infinity() }] }
+    write := { l: Logger => l.info("v") { f => f.set("good", good); f.set("bad", bad) } }
+    expect(logged(LogJson {}, write)).to(eq("{\"level\":\"info\",\"message\":\"v\",\"good\":[1,\"a b\"],\"bad\":\"JSON cannot represent NaN or infinite numbers\"}\n"))
+    expect(logged(LogText {}, write)).to(eq("INFO  v good=[1,\"a b\"] bad=\"JSON cannot represent NaN or infinite numbers\"\n"))
+  }
+
+  suite.it("adds errors with their cause") { _ctx =>
+    expect(logged(LogText {}, { l =>
+      l.error("save") { f => f.error(Problem { text: "disk full", inner: Problem { text: "ENOSPC", inner: nil } }) }
+      l.error("save") { f => f.error(DivisionByZeroError {}) }
+    })).to(eq("ERROR save error=\"disk full\" cause=ENOSPC\nERROR save error=\"division by zero\"\n"))
+  }
+
+  suite.it("filters by level and does not compute what it drops") { _ctx =>
+    buffer := BytesWriter.new()
+    logger := logger_to(buffer, LogText {})
+    calls := 0
+    write_all := { =>
+      logger.debug({ => calls = calls + 1; "d" }) { f => calls = calls + 1; f.set("k", 1) }
+      logger.info({ => calls = calls + 1; "i" }) { f => calls = calls + 1; f.set("k", 1) }
+      logger.warn("w")
+      logger.error("e")
+    }
+    write_all()
+    expect(calls).to(eq(2))
+    expect(buffer.text()!).to(eq("INFO  i k=1\nWARN  w\nERROR e\n"))
+    buffer.clear()
+    logger.set_level(LogError {})
+    write_all()
+    expect(calls).to(eq(2))
+    expect(buffer.text()!).to(eq("ERROR e\n"))
+    expect(logger.is_enabled(LogWarn {})).to(eq(false))
+    buffer.clear()
+    logger.set_level(LogOff {})
+    write_all()
+    logger.log(LogOff {}, "never")
+    expect(buffer.len()).to(eq(0))
+    expect(logger.is_enabled(LogOff {})).to(eq(false))
+    logger.set_level(LogDebug {})
+    write_all()
+    expect(calls).to(eq(6))
+  }
+
+  suite.it("binds fields in children, which share level and output") { _ctx =>
+    buffer := BytesWriter.new()
+    parent := logger_to(buffer, LogText {})
+    bound := 0
+    child := parent.child { f => bound = bound + 1; f.set("request", 7) }
+    grandchild := child.child { f => f.set("user", "ann") }
+    grandchild.info("in") { f => f.set("n", 1) }
+    child.info("out")
+    parent.info("done")
+    expect(bound).to(eq(1))
+    expect(buffer.text()!).to(eq("INFO  in request=7 user=ann n=1\nINFO  out request=7\nINFO  done\n"))
+    parent.set_level(LogOff {})
+    grandchild.error("silent")
+    other := BytesWriter.new()
+    parent.configure(LogOptions { ...LogOptions.default(), format: LogJson {}, output: other, timestamps: false })
+    child.info("moved")
+    expect(buffer.text()!).to(eq("INFO  in request=7 user=ann n=1\nINFO  out request=7\nINFO  done\n"))
+    expect(other.text()!).to(eq("{\"level\":\"info\",\"message\":\"moved\",\"request\":7}\n"))
+  }
+
+  suite.it("stamps records with the current UTC time in milliseconds") { _ctx =>
+    buffer := BytesWriter.new()
+    logger := Logger.new(LogOptions { ...LogOptions.default(), format: LogJson {}, output: buffer })
+    before := time.SystemTime.now().unix_millis()
+    logger.info("x")
+    after := time.SystemTime.now().unix_millis()
+    json.parse(buffer.text()!) match {
+      case record: JsonObject => {
+        stamp := record.string("time")!
+        expect(stamp).to(match_regex("^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z$"))
+        millis := time.parse_iso8601(stamp)!.to_system_time().unix_millis()
+        expect(millis >= before && millis <= after).to(eq(true))
+      },
+      case _ => { raise Problem { text: "not a JSON object", inner: nil } }
+    }
+  }
+
+  suite.it("parses level names") { _ctx =>
+    names := ["debug", "INFO", "warn", "Warning", "error", "off"].map { text =>
+      level: LogLevel := LogLevel.parse(text)!!
+      level.name()
+    }
+    expect(names).to(eq(["debug", "info", "warn", "warn", "error", "off"]))
+    expect({ => LogLevel.parse("loud")!! }).to(raise_error_with_message("unknown log level \"loud\" (expected debug, info, warn, error or off)"))
+  }
+
+  suite.it("configures the default logger and its children") { _ctx =>
+    buffer := BytesWriter.new()
+    child := log.child { f => f.set("c", 1) }
+    log.configure(LogOptions { ...LogOptions.default(), level: LogWarn {}, output: buffer, timestamps: false })
+    log.info("no")
+    log.warn("yes") { f => f.set("k", "v") }
+    child.error("also")
+    log.set_level(LogDebug {})
+    log.debug { => "lazy" }
+    expect(log.is_enabled(LogDebug {})).to(eq(true))
+    log.configure(LogOptions.default())
+    expect(buffer.text()!).to(eq("WARN  yes k=v\nERROR also c=1\nDEBUG lazy\n"))
+  }
+}
+
+## Writes each record in small pieces, giving other tasks time in between.
+struct SlowWriter { bytes: Array u8, writes: i32 }
+
+impl Writer for SlowWriter {
+  fn write(self: Self, bytes: Array u8) -> !void {
+    self.writes = self.writes + 1
+    index := 0
+    while index < bytes.len() {
+      self.bytes.push(bytes.read_slot(index))
+      if index % 8 == 0 { time.sleep(time.Duration.from_micros(1)) }
+      index = index + 1
+    }
+    void
+  }
+  fn flush(self: Self) -> !void { void }
+}
+
+struct BrokenWriter { writes: i32 }
+
+impl Writer for BrokenWriter {
+  fn write(self: Self, bytes: Array u8) -> !void {
+    self.writes = self.writes + 1
+    IOError { kind: Other {}, message: "broken", path: nil }
+  }
+  fn flush(self: Self) -> !void { void }
+}
+
+describe("able.log output") { suite =>
+  suite.it("never interleaves lines of concurrent tasks") { _ctx =>
+    sink := SlowWriter { bytes: Array.new(), writes: 0 }
+    logger := Logger.new(LogOptions { ...LogOptions.default(), output: sink, timestamps: false })
+    tasks := (0...8).lazy().map({ id =>
+      spawn do {
+        mine := logger.child { f => f.set("task", id) }
+        for n in 0...25 { mine.info("working") { f => f.set("n", n) } }
+      }
+    }).to_array()
+    for task in tasks { task.value()! }
+    seen := io.bytes_to_string(sink.bytes).lines()
+    seen.sort()
+    expected: Array String := Array.new()
+    for id in 0...8 { for n in 0...25 { expected.push(`INFO  working task=${id} n=${n}`) } }
+    expected.sort()
+    expect(sink.writes).to(eq(200))
+    expect(seen).to(eq(expected))
+  }
+
+  suite.it("survives a failing output and a raising field function") { _ctx =>
+    broken := BrokenWriter { writes: 0 }
+    logger := Logger.new(LogOptions { ...LogOptions.default(), output: broken })
+    logger.info("a")
+    expect({ => logger.info("b") { _f => raise Problem { text: "field", inner: nil } } }).to(raise_error_with_message("field"))
+    logger.info("c")
+    expect(broken.writes).to(eq(2))
+  }
+}

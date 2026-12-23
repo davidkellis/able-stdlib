@@ -36,6 +36,7 @@ Or, if you don't have a manifest, run `able setup` to install the stdlib globall
 - **random** — `Random`: seedable xoshiro256** generator (`seeded`, entropy-seeded `default`/`from_entropy`), full-width integers, `next_f64` in [0, 1), unbiased `int_in`/`below`, `float_in`, `shuffle`, `choose`
 - **net** — `IpAddr`/`SocketAddr`, DNS lookup, `TcpListener`/`TcpStream`, `UdpSocket`; `net.url` (`Url` parse/format, query params); `net.http` (HTTP/1.1 `Server` with `Router`, `Client` over the host HTTP stack with HTTPS)
 - **cli** — command-line options, arguments and subcommands with typed values and generated help; [docs/cli.md](docs/cli.md)
+- **log** — leveled, structured logging as text or JSON lines, with child loggers and lazy messages; [docs/log.md](docs/log.md)
 
 ## Usage
 
