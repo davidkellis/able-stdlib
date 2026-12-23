@@ -25,8 +25,9 @@ fn new(parts: Path | String | Array String) -> Path {
   }
 }
 
+## The current directory. Raises IOError when it cannot be determined.
 fn current() -> Path {
-  parse(os.cwd())
+  parse(os.cwd()!!)
 }
 
 fn home() -> ?Path {

@@ -227,7 +227,7 @@ describe("able.log output") { suite =>
       }
     }).to_array()
     for task in tasks { task.value()! }
-    seen := io.bytes_to_string(sink.bytes).lines()
+    seen := io.decode_utf8(sink.bytes)!!.lines()
     seen.sort()
     expected: Array String := Array.new()
     for id in 0...8 { for n in 0...25 { expected.push(`INFO  working task=${id} n=${n}`) } }

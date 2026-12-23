@@ -608,31 +608,23 @@ extern go fn process_stderr(handle: ProcHandle) -> IoHandle {
   return proc.stderr
 }
 
-fn try_spawn(spec: ProcessSpec) -> !ProcHandle {
+## Starts the program. Returns IOError, NotFound for a missing one.
+fn spawn(spec: ProcessSpec) -> !ProcHandle {
   process_spawn(spec)
 }
 
-fn spawn(spec: ProcessSpec) -> ProcHandle {
-  process_spawn(spec)!!
-}
-
-fn try_wait(handle: ProcHandle) -> !ProcessStatus {
+## Waits for the process to end and returns how it ended. Returns IOError.
+fn wait(handle: ProcHandle) -> !ProcessStatus {
   process_wait(handle)
 }
 
-fn wait(handle: ProcHandle) -> ProcessStatus {
-  process_wait(handle)!!
-}
-
-fn try_kill(handle: ProcHandle, signal: ProcessSignal) -> !void {
+## Sends `signal` to the process. Returns IOError.
+fn kill(handle: ProcHandle, signal: ProcessSignal) -> !void {
   process_kill(handle, signal)
 }
 
-fn kill(handle: ProcHandle, signal: ProcessSignal) -> void {
-  process_kill(handle, signal)!!
-}
-
-fn terminate(handle: ProcHandle) -> void {
+## Sends SIGTERM to the process. Returns IOError.
+fn terminate(handle: ProcHandle) -> !void {
   kill(handle, sig_term())
 }
 

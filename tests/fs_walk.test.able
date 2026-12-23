@@ -202,7 +202,7 @@ describe("able.fs walk and metadata") { suite =>
       buf: Array u8 := Array.new()
       input.seek(3_i64, SeekStart {})!
       input.read(buf, 4)!
-      expect(io.bytes_to_string(buf)).to(eq("3ab6"))
+      expect(io.decode_utf8(buf)!!).to(eq("3ab6"))
       expect(input.seek(-1_i64, SeekCurrent {})!).to(eq(6_i64))
       expect(input.seek(-100_i64, SeekCurrent {}) match { case err: IOError => kind_name(err), case _ => "moved" }).to(eq("InvalidInput"))
       input.rewind()!

@@ -7,12 +7,12 @@ import able.term
 
 fn print_prompt(out: IoHandle, continued: bool) -> void {
   prompt := if continued { "... " } else { "> " }
-  write_all(out, string_to_bytes(prompt))
+  write_all(out, string_to_bytes(prompt))!!
 }
 
 fn repl_write_line(out: IoHandle, line: String) -> void {
-  write_all(out, string_to_bytes(line))
-  write_all(out, [10_u8])
+  write_all(out, string_to_bytes(line))!!
+  write_all(out, [10_u8])!!
 }
 
 fn print_help(out: IoHandle) -> void {

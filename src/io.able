@@ -285,11 +285,6 @@ fn string_to_bytes(value: String) -> Array u8 {
   __able_String_from_builtin(value)
 }
 
-fn bytes_to_string(bytes: Array u8) -> String {
-  text := String.from_bytes(bytes) or { err => raise err }
-  text.to_builtin() or { err => raise err }
-}
-
 ## Decode an explicit core-only host error envelope into the ordinary IO type.
 fn io_error_from_host(kind: String, message: String, path: ?String) -> IOError {
   decoded: IOErrorKind := kind match {
@@ -534,37 +529,19 @@ fn stdout() -> IoHandle { io_stdout() }
 fn stderr() -> IoHandle { io_stderr() }
 
 ## Up to `max_bytes` bytes, or nil at end of input. Returns IOError.
-fn try_read(handle: IoHandle, max_bytes: i32) -> !(?Array u8) {
+fn read(handle: IoHandle, max_bytes: i32) -> !(?Array u8) {
   io_read(handle, max_bytes)
-}
-
-## As `try_read`, but raises IOError.
-fn read(handle: IoHandle, max_bytes: i32) -> ?Array u8 {
-  io_read(handle, max_bytes) match {
-    case err: IOError => { raise err },
-    case value: ?Array u8 => value,
-  }
 }
 
 ## Writes `bytes` once and returns how many were written, which may be fewer.
 ## Returns IOError.
-fn try_write(handle: IoHandle, bytes: Array u8) -> !i32 {
+fn write(handle: IoHandle, bytes: Array u8) -> !i32 {
   io_write(handle, bytes)
-}
-
-## As `try_write`, but raises IOError.
-fn write(handle: IoHandle, bytes: Array u8) -> i32 {
-  io_write(handle, bytes)!!
-}
-
-## Writes every byte, retrying after short writes. Raises IOError.
-fn write_all(handle: IoHandle, bytes: Array u8) -> void {
-  try_write_all(handle, bytes)!!
 }
 
 ## Writes every byte, retrying after short writes; one host call per write.
 ## Returns IOError.
-fn try_write_all(handle: IoHandle, bytes: Array u8) -> !void {
+fn write_all(handle: IoHandle, bytes: Array u8) -> !void {
   offset := 0
   total := bytes.len()
   while offset < total {
@@ -594,19 +571,19 @@ fn decode_utf8(bytes: Array u8) -> !String {
 }
 
 ## Forces written data out. Returns IOError.
-fn try_flush(handle: IoHandle) -> !void { io_flush(handle) }
-## As `try_flush`, but raises IOError.
-fn flush(handle: IoHandle) -> void { io_flush(handle)!! }
-## Closes the handle. Returns IOError; a second close is `Closed`.
-fn try_close(handle: IoHandle) -> !void { io_close(handle) }
-## As `try_close`, but raises IOError.
-fn close(handle: IoHandle) -> void { io_close(handle)!! }
+fn flush(handle: IoHandle) -> !void { io_flush(handle) }
 
+## Closes the handle. Returns IOError; a second close is `Closed`.
+fn close(handle: IoHandle) -> !void { io_close(handle) }
+
+## Everything up to the end of input. Raises IOError; `Reader.read_to_end`
+## returns it.
 fn read_all(handle: IoHandle, chunk_size: ?i32) -> Array u8 {
   size := chunk_size match { case nil => 4096, case n: i32 => if n <= 0 { 4096 } else { n } }
   out := Array.new()
   loop {
     read(handle, size) match {
+      case err: Error => { raise err },
       case nil => { break },
       case data: Array u8 => {
         out.push_all(data)
@@ -626,9 +603,10 @@ fn read_line(handle: IoHandle) -> ?String {
   }
 }
 
+## Writes `line` and a newline. Raises IOError.
 fn write_line(handle: IoHandle, line: String) -> void {
-  write_all(handle, string_to_bytes(line))
-  write_all(handle, [10_u8])
+  write_all(handle, string_to_bytes(line))!!
+  write_all(handle, [10_u8])!!
 }
 
 fn gets() -> ?String {

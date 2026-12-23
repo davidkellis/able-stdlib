@@ -3,7 +3,7 @@ package fs
 import able.kernel.{Array}
 import able.collections.array
 import able.io
-import able.io.{Reader, Writer, try_write_all}
+import able.io.{Reader, Writer, write_all}
 import able.io.path.{Path}
 import able.text.string.{String}
 
@@ -78,16 +78,16 @@ methods File {
   fn metadata(self: Self) -> !FsMetadata { fs_metadata(self.path, true) }
 
   ## Forces written data to stable storage (fsync).
-  fn sync(self: Self) -> !void { io.try_flush(self.handle) }
+  fn sync(self: Self) -> !void { io.flush(self.handle) }
 
   ## Closes the file. A second close returns a Closed error.
-  fn close(self: Self) -> !void { io.try_close(self.handle) }
+  fn close(self: Self) -> !void { io.close(self.handle) }
 }
 
 impl Reader for File {
   fn read(self: Self, into: Array u8, max: i32) -> !i32 {
     if max <= 0 { return 0 }
-    io.try_read(self.handle, max) match {
+    io.read(self.handle, max) match {
       case err: Error => err,
       case nil => 0,
       case chunk: Array u8 => {
@@ -99,7 +99,7 @@ impl Reader for File {
 }
 
 impl Writer for File {
-  fn write(self: Self, bytes: Array u8) -> !void { try_write_all(self.handle, bytes) }
+  fn write(self: Self, bytes: Array u8) -> !void { write_all(self.handle, bytes) }
 
   ## Files have no user-space buffer; use `sync` to force data to disk.
   fn flush(self: Self) -> !void { void }

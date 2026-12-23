@@ -37,7 +37,7 @@ fn read_text_from(value: !(?Array u8)) -> String {
   value match {
     case err: Error => { raise err },
     case nil => "",
-    case data: Array u8 => io.bytes_to_string(data)
+    case data: Array u8 => io.decode_utf8(data)!!
   }
 }
 
@@ -47,11 +47,11 @@ describe("able.io") { suite =>
     do {
       bytes: Array u8 := []
       for index in 0...513 { bytes.push((index % 256) as u8) }
-      io.write_all(file.handle, bytes)
-      io.close(file.handle)
+      io.write_all(file.handle, bytes)!!
+      io.close(file.handle)!!
       for size in [1, 7, 4096, 0, -3] {
         reader := fs.open(file.path, fs.read_only(), nil)!
-        actual := io.read_all(reader, size) ensure { io.close(reader) }
+        actual := io.read_all(reader, size) ensure { io.close(reader)!! }
         expect(actual.len()).to(eq(513))
         for index in 0...513 {
           expect(actual.get(index)).to(eq(bytes.get(index)))
@@ -63,7 +63,7 @@ describe("able.io") { suite =>
   suite.it("converts strings to bytes and back") { _ctx =>
     bytes := io.string_to_bytes("hello")
     expect(bytes.len()).to(eq(5))
-    expect(io.bytes_to_string(bytes)).to(eq("hello"))
+    expect(io.decode_utf8(bytes)!!).to(eq("hello"))
   }
 
   suite.it("reads and writes using io handles") { _ctx =>
@@ -72,18 +72,19 @@ describe("able.io") { suite =>
     do {
       fs.mkdir(root, true)!
       handle := fs.open(file, fs.write_only(true, true), nil)!
-      expect(io.try_write(handle, io.string_to_bytes("abcdef"))!!).to(eq(6))
-      io.try_flush(handle)!!
-      io.try_close(handle)!!
+      expect(io.write(handle, io.string_to_bytes("abcdef"))!!).to(eq(6))
+      io.flush(handle)!!
+      io.close(handle)!!
 
       handle = fs.open(file, fs.read_only(), nil)!
       io.read(handle, 0) match {
+        case err: Error => { raise err },
         case data: Array u8 => expect(data.len()).to(eq(0)),
         case nil => expect(false).to(be_truthy())
       }
-      first := io.try_read(handle, 2)
-      second := io.try_read(handle, 2)
-      third := io.try_read(handle, 10)
+      first := io.read(handle, 2)
+      second := io.read(handle, 2)
+      third := io.read(handle, 10)
       first_text := read_text_from(first)
       second_text := read_text_from(second)
       third_text := read_text_from(third)
@@ -97,7 +98,7 @@ describe("able.io") { suite =>
         case _ => {}
       }
       expect(saw_eof).to(be_truthy())
-      io.close(handle)
+      io.close(handle)!!
     } ensure {
       cleanup_path(root)
     }
@@ -110,14 +111,16 @@ describe("able.io") { suite =>
       fs.write_text(file, "abc", true)!
       handle := fs.open(file, fs.read_only(), nil)!
       io.read(handle, -5) match {
+        case err: Error => { raise err },
         case data: Array u8 => expect(data.len()).to(eq(0)),
         case nil => expect(false).to(be_truthy())
       }
       io.read(handle, 3) match {
-        case data: Array u8 => expect(io.bytes_to_string(data)).to(eq("abc")),
+        case err: Error => { raise err },
+        case data: Array u8 => expect(io.decode_utf8(data)!!).to(eq("abc")),
         case nil => expect(false).to(be_truthy())
       }
-      io.close(handle)
+      io.close(handle)!!
     } ensure {
       cleanup_path(root)
     }
@@ -129,12 +132,12 @@ describe("able.io") { suite =>
     do {
       fs.mkdir(root, true)!
       handle := fs.open(file, fs.write_only(true, true), nil)!
-      io.write_all(handle, io.string_to_bytes("stream"))
-      io.close(handle)
+      io.write_all(handle, io.string_to_bytes("stream"))!!
+      io.close(handle)!!
       handle = fs.open(file, fs.read_only(), nil)!
       bytes := io.read_all(handle, 2)
-      io.close(handle)
-      expect(io.bytes_to_string(bytes)).to(eq("stream"))
+      io.close(handle)!!
+      expect(io.decode_utf8(bytes)!!).to(eq("stream"))
     } ensure {
       cleanup_path(root)
     }
@@ -148,12 +151,12 @@ describe("able.io") { suite =>
       handle := fs.open(file, fs.write_only(true, true), nil)!
       io.write_line(handle, "first")
       io.write_line(handle, "second")
-      io.close(handle)
+      io.close(handle)!!
       handle = fs.open(file, fs.read_only(), nil)!
       line1 := io.read_line(handle)
       line2 := io.read_line(handle)
       line3 := io.read_line(handle)
-      io.close(handle)
+      io.close(handle)!!
       line1 match {
         case value: String => expect(value).to(eq("first")),
         case nil => expect(false).to(be_truthy())
@@ -179,7 +182,7 @@ describe("able.io") { suite =>
       line2 := read_line_checked(reader)
       line3 := read_line_checked(reader)
       line4 := read_line_checked(reader)
-      io.close(handle)
+      io.close(handle)!!
       line1 match {
         case value: String => expect(value).to(eq("alpha")),
         case nil => expect(false).to(be_truthy())
@@ -207,7 +210,7 @@ describe("able.io") { suite =>
       writer := io.BufferedWriter.new(handle, 3)
       writer.write_bytes(io.string_to_bytes("abcd"))!
       writer.flush()!
-      io.close(handle)
+      io.close(handle)!!
       expect(fs.read_text(file)!).to(eq("abcd"))
     } ensure {
       cleanup_path(root)
@@ -223,8 +226,8 @@ describe("able.io") { suite =>
 
   suite.it("creates temp files") { _ctx =>
     temp_file := temp.file("able-io-temp-file-")!
-    io.write_all(temp_file.handle, io.string_to_bytes("temp data"))
-    io.close(temp_file.handle)
+    io.write_all(temp_file.handle, io.string_to_bytes("temp data"))!!
+    io.close(temp_file.handle)!!
     expect(fs.read_text(temp_file.path)!).to(eq("temp data"))
     temp.cleanup(temp_file)!
     expect(fs.exists(temp_file.path)).to(be_false())

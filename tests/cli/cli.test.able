@@ -140,16 +140,16 @@ describe("able.cli values") { suite =>
     cmd := CliCommand.new("serve", "")
     port := cmd.option("--port N", "", i32.parse).default("80").env("ABLE_CLI_SPEC_PORT")
     host := cmd.option("--host NAME", "").env("ABLE_CLI_SPEC_HOST").required()
-    os.set_env("ABLE_CLI_SPEC_HOST", "h")
+    os.set_env("ABLE_CLI_SPEC_HOST", "h")!!
     os.unset_env("ABLE_CLI_SPEC_PORT")!
     expect(cmd.parse(Array.new())!!.get(port)).to(eq(80))
-    os.set_env("ABLE_CLI_SPEC_PORT", "81")
+    os.set_env("ABLE_CLI_SPEC_PORT", "81")!!
     expect(cmd.parse(Array.new())!!.get(port)).to(eq(81))
     expect(cmd.parse(["--port", "82"])!!.get(port)).to(eq(82))
     expect(cmd.parse(Array.new())!!.get(host)).to(eq("h"))
-    os.set_env("ABLE_CLI_SPEC_PORT", "")
+    os.set_env("ABLE_CLI_SPEC_PORT", "")!!
     expect(cmd.parse(Array.new())!!.get(port)).to(eq(80))
-    os.set_env("ABLE_CLI_SPEC_PORT", "x")
+    os.set_env("ABLE_CLI_SPEC_PORT", "x")!!
     expect(failure(cmd, Array.new()).message).to(
       eq("invalid value \"x\" for --port (from ABLE_CLI_SPEC_PORT): invalid digit in i32 literal: \"x\""))
     os.unset_env("ABLE_CLI_SPEC_PORT")!

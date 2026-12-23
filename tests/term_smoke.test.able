@@ -16,7 +16,7 @@ fn main() -> void {
   assert(tty == true || tty == false, "is_tty should return a boolean")
 
   size_checked := false
-  term.try_size(handle) match {
+  term.size(handle) match {
     case size: TermSize => {
       size_checked = size.rows >= 0 && size.cols >= 0
     },
@@ -25,15 +25,15 @@ fn main() -> void {
     },
     case other: Error => { raise other }
   }
-  assert(size_checked, "try_size should return either size or IOError")
+  assert(size_checked, "size should return either size or IOError")
 
   raw_checked := false
-  term.try_set_raw_mode(handle, false) match {
+  term.set_raw_mode(handle, false) match {
     case _: void => { raw_checked = true },
     case err: IOError => { raw_checked = err.message != "" },
     case other: Error => { raise other }
   }
-  assert(raw_checked, "try_set_raw_mode should return either void or IOError")
+  assert(raw_checked, "set_raw_mode should return either void or IOError")
 }
 
 main()

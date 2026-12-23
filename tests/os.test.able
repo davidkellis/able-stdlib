@@ -39,28 +39,27 @@ describe("able.os") { suite =>
   suite.it("reads and writes environment variables") { _ctx =>
     name := "ABLE_TEST_ENV_SAMPLE"
     prior := os.env(name)
-    os.set_env(name, "ok")
+    os.set_env(name, "ok")!!
     expect(os.env(name)).to(eq("ok"))
     prior match {
       case nil => {},
-      case value: String => os.set_env(name, value)
+      case value: String => os.set_env(name, value)!!
     }
   }
 
   suite.it("changes and restores the current directory") { _ctx =>
-    original := os.cwd()
-    cwd_from_try := os.try_cwd()!!
-    expect(path.parse(cwd_from_try).to_string()).to(eq(path.parse(original).to_string()))
+    original := os.cwd()!!
     target := next_temp_path("os-cwd")
     do {
       fs.mkdir(target, true)!
-      os.chdir(target)
-      current := os.cwd()
+      os.chdir(target)!!
+      current := os.cwd()!!
       expect(path.parse(current).basename()).to(eq(path.parse(target).basename()))
     } ensure {
-      os.chdir(original)
+      os.chdir(original)!!
       cleanup_path(target)
     }
+    expect(os.cwd()!!).to(eq(original))
   }
 
   suite.it("returns temporary and home directories") { _ctx =>
@@ -74,10 +73,10 @@ describe("able.os") { suite =>
     }
   }
 
-  suite.it("reports missing paths in try_chdir") { _ctx =>
+  suite.it("reports missing paths in chdir") { _ctx =>
     missing := next_temp_path("os-missing")
     cleanup_path(missing)
-    result := os.try_chdir(missing)
+    result := os.chdir(missing)
     saw_not_found := false
     result match {
       case err: IOError => {

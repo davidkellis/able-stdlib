@@ -86,13 +86,13 @@ describe("able.io Path") { suite =>
 
   suite.it("uses cwd for path.current") { _ctx =>
     root := next_temp_path("cwd")
-    original := os.cwd()
+    original := os.cwd()!!
     do {
       fs.mkdir(root, true)!
-      os.chdir(root.to_native())
+      os.chdir(root.to_native())!!
       expect(path.current().to_string()).to(eq(root.to_string()))
     } ensure {
-      os.chdir(original)
+      os.chdir(original)!!
       cleanup_path(root)
     }
   }
@@ -113,15 +113,15 @@ describe("able.io Path") { suite =>
 
   suite.it("resolves relative paths via path.absolute") { _ctx =>
     root := next_temp_path("absolute")
-    original := os.cwd()
+    original := os.cwd()!!
     do {
       fs.mkdir(root, true)!
-      os.chdir(root.to_native())
+      os.chdir(root.to_native())!!
       relative := path.parse("nested/dir/../file.txt")
       expected := root.join("nested/file.txt")
       expect(relative.absolute().to_string()).to(eq(expected.to_string()))
     } ensure {
-      os.chdir(original)
+      os.chdir(original)!!
       cleanup_path(root)
     }
   }

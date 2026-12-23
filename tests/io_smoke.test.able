@@ -25,23 +25,23 @@ fn main() -> void {
   do {
     fs.mkdir(root, true)!!
     writer := fs.open(file, fs.write_only(true, true), nil)!!
-    io.write_all(writer, io.string_to_bytes("alpha"))
-    io.close(writer)
+    io.write_all(writer, io.string_to_bytes("alpha"))!!
+    io.close(writer)!!
     assert(fs.read_text(file)!! == "alpha", "write_all should persist bytes")
 
     reader := fs.open(file, fs.read_only(), nil)!!
     all := io.read_all(reader, nil)
-    io.close(reader)
-    assert(io.bytes_to_string(all) == "alpha", "read_all should return full file content")
+    io.close(reader)!!
+    assert(io.decode_utf8(all)!! == "alpha", "read_all should return full file content")
 
     writer = fs.open(file, fs.write_only(true, true), nil)!!
-    io.write_all(writer, io.string_to_bytes("x\ny\n"))
-    io.close(writer)
+    io.write_all(writer, io.string_to_bytes("x\ny\n"))!!
+    io.close(writer)!!
     assert(fs.read_text(file)!! == "x\ny\n", "write_all should persist line writes")
 
     tmpf := temp.file("able-io-smoke-file-")!!
-    io.write_all(tmpf.handle, io.string_to_bytes("tmp"))
-    io.close(tmpf.handle)
+    io.write_all(tmpf.handle, io.string_to_bytes("tmp"))!!
+    io.close(tmpf.handle)!!
     assert(fs.read_text(tmpf.path)!! == "tmp", "temp.file should create writable file")
     temp.cleanup(tmpf)!!
     assert(!fs.exists(tmpf.path), "temp.cleanup should remove temp file")

@@ -13,29 +13,29 @@ fn assert(condition: bool, message: String) -> void {
 
 fn main() -> void {
   base := process.ProcessSpec.new("/bin/sh", ["-c", "printf %s \"$ABLE_PROCESS_SMOKE\""])
-  with_cwd_spec := base.with_cwd(os.cwd())
+  with_cwd_spec := base.with_cwd(os.cwd()!!)
   env := [process.ProcessEnv.new("ABLE_PROCESS_SMOKE", "process-ok")]
   spec := with_cwd_spec.with_env(env)
   saw_cwd := false
   spec.cwd match {
     case value: String => {
       saw_cwd = true
-      assert(value == os.cwd(), "with_cwd should set cwd field")
+      assert(value == os.cwd()!!, "with_cwd should set cwd field")
     },
     case nil => {}
   }
   assert(saw_cwd, "with_cwd should set a non-nil cwd")
-  handle := process.spawn(spec)
-  out := io.bytes_to_string(io.read_all(process.stdout(handle), 128))
-  status := process.wait(handle)
+  handle := process.spawn(spec)!!
+  out := io.decode_utf8(io.read_all(process.stdout(handle), 128))!!
+  status := process.wait(handle)!!
   assert(status.code == 0, "spawned process should exit with code 0")
   assert(out == "process-ok", "stdout should contain process output")
 
-  io.try_close(process.stdin(handle))
-  io.try_close(process.stdout(handle))
-  io.try_close(process.stderr(handle))
+  io.close(process.stdin(handle)) or {}
+  io.close(process.stdout(handle)) or {}
+  io.close(process.stderr(handle)) or {}
 
-  missing := process.try_spawn(process.ProcessSpec.new("/definitely/missing/able-process-smoke-bin", nil))
+  missing := process.spawn(process.ProcessSpec.new("/definitely/missing/able-process-smoke-bin", nil))
   saw_not_found := false
   missing match {
     case err: IOError => {
@@ -46,7 +46,7 @@ fn main() -> void {
     },
     case _ => {}
   }
-  assert(saw_not_found, "try_spawn should return NotFound for missing command")
+  assert(saw_not_found, "spawn should return NotFound for missing command")
 }
 
 main()

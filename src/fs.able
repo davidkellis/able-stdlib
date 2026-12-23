@@ -8,7 +8,7 @@ import able.collections.array
 import able.core.interfaces.{Error}
 import able.core.iteration.{Iterator, IteratorEnd}
 import able.io
-import able.io.{AlreadyExists, BufferedReader, IOError, InvalidInput, NotFound, try_write_all, string_to_bytes}
+import able.io.{AlreadyExists, BufferedReader, IOError, InvalidInput, NotFound, write_all, string_to_bytes}
 import able.io.path
 import able.io.path.{Path}
 import able.text.string.{String}
@@ -78,7 +78,7 @@ impl Iterator String for FileLines {
         ## Preserve the read error even when the failing handle also rejects a
         ## cleanup close (for example, when a caller closed it concurrently).
         self.closed = true
-        io.try_close(self.handle)
+        io.close(self.handle) or {}
         raise err
       }
     }
@@ -87,7 +87,7 @@ impl Iterator String for FileLines {
   fn close(self: Self) -> void {
     if self.closed { return }
     self.closed = true
-    io.close(self.handle)
+    io.close(self.handle)!!
   }
 }
 
@@ -248,8 +248,8 @@ fn append_bytes(target: Path | String, bytes: Array u8) -> !void {
 }
 
 private fn write_handle(handle: IoHandle, bytes: Array u8) -> !void {
-  written := try_write_all(handle, bytes)
-  closed := io.try_close(handle)
+  written := write_all(handle, bytes)
+  closed := io.close(handle)
   written match {
     case err: Error => err,
     case _ => closed

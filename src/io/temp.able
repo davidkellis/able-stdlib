@@ -180,7 +180,7 @@ fn file(prefix: ?String) -> !TempFile {
 fn cleanup(target: TempFile | TempDir | String) -> !void {
   target match {
     case value: TempFile => {
-      io.try_close(value.handle)
+      io.close(value.handle) or {}
       fs.remove_all(value.path)
     },
     case value: TempDir => fs.remove_all(value.path),

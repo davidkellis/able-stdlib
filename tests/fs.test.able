@@ -67,11 +67,11 @@ describe("able.fs") { suite =>
     do {
       fs.mkdir(root, true)!
       handle := fs.open(file, fs.write_only(true, true), nil)!
-      io.write_all(handle, io.string_to_bytes("first"))
-      io.close(handle)
+      io.write_all(handle, io.string_to_bytes("first"))!!
+      io.close(handle)!!
       handle = fs.open(file, fs.append_only(true), nil)!
-      io.write_all(handle, io.string_to_bytes("-second"))
-      io.close(handle)
+      io.write_all(handle, io.string_to_bytes("-second"))!!
+      io.close(handle)!!
       expect(fs.read_text(file)!).to(eq("first-second"))
     } ensure {
       cleanup_path(root)
@@ -303,8 +303,8 @@ describe("able.fs") { suite =>
     do {
       fs.mkdir(root, true)!
       handle := fs.open(file, fs.write_only(true, true), fs.mode(0o444))!
-      io.write_all(handle, io.string_to_bytes("data"))
-      io.close(handle)
+      io.write_all(handle, io.string_to_bytes("data"))!!
+      io.close(handle)!!
       expect(fs.exists(file)).to(be_truthy())
       saw_permission := false
       opened := false
@@ -313,7 +313,7 @@ describe("able.fs") { suite =>
         case err: Error => { return err },
         case reopened: IoHandle => {
           opened = true
-          io.close(reopened)
+          io.close(reopened)!!
         }
       }
       expect(saw_permission || opened).to(be_truthy())

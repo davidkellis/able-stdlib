@@ -69,7 +69,7 @@ describe("able.process output capture") { suite =>
 
 describe("able.os environment") { suite =>
   suite.it("lists, sets and unsets variables") { _ctx =>
-    os.set_env("ABLE_ENV_LIST_TEST", "a=b")
+    os.set_env("ABLE_ENV_LIST_TEST", "a=b")!!
     expect(env_has("ABLE_ENV_LIST_TEST")).to(be_truthy())
     for entry in os.env_vars() {
       if entry.name == "ABLE_ENV_LIST_TEST" { expect(entry.value).to(eq("a=b")) }

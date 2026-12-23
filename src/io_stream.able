@@ -51,7 +51,7 @@ impl Reader for Stream {
 }
 
 impl Writer for Stream {
-  fn write(self: Self, bytes: Array u8) -> !void { try_write_all(self.handle, bytes) }
+  fn write(self: Self, bytes: Array u8) -> !void { write_all(self.handle, bytes) }
   fn flush(self: Self) -> !void { void }
 }
 
