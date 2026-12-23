@@ -26,7 +26,7 @@ fn finished<T>(task: Future T) -> T {
 
 ## Gives spawned tasks a chance to reach their blocking point.
 fn settle() -> void {
-  (spawn do { pause(Duration.from_millis(20)) }).value()
+  (spawn do { pause(Duration.from_millis(20)) }).value()!!
 }
 
 describe("WaitGroup") { suite =>
@@ -65,7 +65,7 @@ describe("WaitGroup") { suite =>
     settle()
     expect(released.load()).to(eq(0_i64))
     group.done()
-    waiters.each(fn(waiter) { waiter.value() })
+    waiters.each(fn(waiter) { waiter.value()!! })
     expect(released.load()).to(eq(2_i64))
     result := group.run(fn() -> i32 { 6 * 7 })
     group.wait()

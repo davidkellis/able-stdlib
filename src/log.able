@@ -232,7 +232,7 @@ methods Logger {
     entries := fields match { case nil => self.bound, case add: (LogFields -> void) => with_fields(self.bound, add) }
     sink := self.sink.load()
     line := format_record(sink.format, if sink.timestamps { SystemTime.now() } else { nil }, level, text, entries)
-    with_lock(sink.lock) { => sink.output.write_string(`${line}\n`); void }
+    with_lock(sink.lock) { => sink.output.write_string(`${line}\n`) or {}; void }
   }
 }
 

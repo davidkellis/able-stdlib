@@ -20,7 +20,7 @@ fn register_framework(framework: Framework) -> void {
       case nil => {},
       case entry: FrameworkEntry => {
         if entry.id == id {
-          REGISTERED.set(idx, FrameworkEntry { id, framework })
+          REGISTERED.set(idx, FrameworkEntry { id, framework })!!
           return
         }
       }

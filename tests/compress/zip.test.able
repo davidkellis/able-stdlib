@@ -25,7 +25,7 @@ ENCRYPTED := "504b03040a00090000008c13975de5e8a25c120000000600000005000000732e74
 ## Runs `body` with the path of a fresh directory and removes it afterwards.
 fn in_directory(body: String -> !void) -> !void {
   dir := temp.dir("able-zip-")!
-  do { body(dir.path) } ensure { temp.cleanup(dir) }
+  do { body(dir.path) } ensure { temp.cleanup(dir)!! }
 }
 
 fn save(dir: String, bytes: Array u8) -> !String {

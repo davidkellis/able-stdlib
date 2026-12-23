@@ -45,7 +45,7 @@ fn after(duration: Duration) -> KernelChannel Instant {
 fn value_timeout<T>(future: Future T, timeout: Duration) -> !T {
   finished: KernelChannel bool := KernelChannel.new(1)
   spawn do {
-    future.value()
+    future.value() or {}
     finished.send(true)
   }
   race := spawn do {

@@ -257,7 +257,7 @@ methods SuiteBuilder {
       case state: SuiteState => {
         updated := state
         updated.before_each.push(hook)
-        SUITE_STACK.set(self.state_index, updated)
+        SUITE_STACK.set(self.state_index, updated)!!
       }
     }
   }
@@ -268,7 +268,7 @@ methods SuiteBuilder {
       case state: SuiteState => {
         updated := state
         updated.after_each.push(hook)
-        SUITE_STACK.set(self.state_index, updated)
+        SUITE_STACK.set(self.state_index, updated)!!
       }
     }
   }
@@ -279,7 +279,7 @@ methods SuiteBuilder {
       case state: SuiteState => {
         updated := state
         updated.before_all.push(hook)
-        SUITE_STACK.set(self.state_index, updated)
+        SUITE_STACK.set(self.state_index, updated)!!
       }
     }
   }
@@ -290,7 +290,7 @@ methods SuiteBuilder {
       case state: SuiteState => {
         updated := state
         updated.after_all.push(hook)
-        SUITE_STACK.set(self.state_index, updated)
+        SUITE_STACK.set(self.state_index, updated)!!
       }
     }
   }
@@ -301,7 +301,7 @@ methods SuiteBuilder {
       case state: SuiteState => {
         updated := state
         updated.tags.push(tag)
-        SUITE_STACK.set(self.state_index, updated)
+        SUITE_STACK.set(self.state_index, updated)!!
       }
     }
   }
@@ -323,7 +323,7 @@ methods SuiteBuilder {
       case state: SuiteState => {
         updated := state
         updated.module_path = path
-        SUITE_STACK.set(self.state_index, updated)
+        SUITE_STACK.set(self.state_index, updated)!!
       }
     }
   }
@@ -371,7 +371,7 @@ methods SuiteBuilder {
             case nil => {},
             case existing: ExampleDefinition => {
               if existing.id == example_id {
-                EXAMPLES_ARCHIVE.set(archive_idx, example)
+                EXAMPLES_ARCHIVE.set(archive_idx, example)!!
                 return
               }
             }
@@ -444,7 +444,7 @@ fn register_suite(state: SuiteState) -> void {
       case nil => {},
       case existing: SuiteDefinition => {
         if existing.key == state.key {
-          SUITES.set(idx, definition)
+          SUITES.set(idx, definition)!!
           archive_idx := 0
           loop {
             if archive_idx >= SUITES_ARCHIVE.len() { break }
@@ -452,7 +452,7 @@ fn register_suite(state: SuiteState) -> void {
               case nil => {},
               case archived: SuiteDefinition => {
                 if archived.key == state.key {
-                  SUITES_ARCHIVE.set(archive_idx, definition)
+                  SUITES_ARCHIVE.set(archive_idx, definition)!!
                   return
                 }
               }
@@ -474,7 +474,7 @@ fn register_suite(state: SuiteState) -> void {
       case nil => {},
       case archived: SuiteDefinition => {
         if archived.key == state.key {
-          SUITES_ARCHIVE.set(archive_idx, definition)
+          SUITES_ARCHIVE.set(archive_idx, definition)!!
           return
         }
       }

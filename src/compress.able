@@ -206,7 +206,7 @@ impl Close for Decompressor {
 
 ## Runs `body` with `reader` and closes it on every exit.
 fn with_decompressor<T>(reader: Decompressor, body: Decompressor -> !T) -> !T {
-  do { body(reader) } ensure { reader.close() }
+  do { body(reader) } ensure { reader.close() or {} }
 }
 
 private fn closed_error() -> IOError {

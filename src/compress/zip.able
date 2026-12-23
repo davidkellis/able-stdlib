@@ -64,7 +64,7 @@ fn open(path: Path | String) -> !ZipArchive {
 ## exit.
 fn with_archive<T>(path: Path | String, body: ZipArchive -> !T) -> !T {
   archive := open(path)!
-  do { body(archive) } ensure { archive.close() }
+  do { body(archive) } ensure { archive.close() or {} }
 }
 
 methods ZipArchive {
@@ -73,7 +73,7 @@ methods ZipArchive {
   ## beforehand but only as claimed by the archive.
   fn read(self: Self, name: String) -> !Array u8 {
     reader := self.reader(name)!
-    do { reader.read_to_end() } ensure { reader.close() }
+    do { reader.read_to_end() } ensure { reader.close() or {} }
   }
 
   ## A Reader of the entry called `name`, for entries too large for memory.
@@ -114,9 +114,9 @@ methods ZipArchive {
       file := File.create(place)!
       do {
         io.copy(reader, file)!
-        void
-      } ensure { file.close() }
-    } ensure { reader.close() }
+        file.close()
+      } ensure { file.close() or {} }
+    } ensure { reader.close() or {} }
   }
 }
 

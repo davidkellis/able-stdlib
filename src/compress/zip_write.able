@@ -103,19 +103,21 @@ methods ZipWriter {
     if !self.open { return }
     self.open = false
     zip_host_discard(self.handle)
-    self.file match { case file: File => { file.close() }, case nil => {} }
+    self.file match { case file: File => { file.close() or {} }, case nil => {} }
   }
 }
 
 impl Close for ZipWriter {
   ## Completes the archive and closes a file opened by `create`; another sink
-  ## is flushed and stays open. Closing again does nothing.
+  ## is flushed and stays open. Returns the error of any of these steps.
+  ## Closing again does nothing.
   fn close(self: Self) -> !void {
     if !self.open { return void }
     do {
       if self.broken { return broken_error() }
       self.emit(zip_host_finish(self.handle))!
-      self.sink.flush()
+      self.sink.flush()!
+      self.file match { case file: File => file.close(), case nil => void }
     } ensure { self.discard() }
   }
 }

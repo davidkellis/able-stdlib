@@ -33,7 +33,7 @@ fn first_finished<T>(futures: Array (Future T)) -> FirstFinished T {
     position := idx
     future := futures.read_slot(position)
     spawn do {
-      future.value()
+      future.value() or {}
       finished.send(position)
     }
     idx = idx + 1
