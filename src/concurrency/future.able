@@ -3,7 +3,9 @@ import able.core.interfaces.{Error}
 struct Pending {}
 struct Resolved {}
 struct Cancelled {}
-struct Failed { error: FutureError }
+## `error` is the Error the task raised, or a FutureError when the future itself
+## failed.
+struct Failed { error: Error }
 union FutureStatus = Pending | Resolved | Cancelled | Failed
 
 struct FutureError { details: String }

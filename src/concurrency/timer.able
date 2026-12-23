@@ -38,7 +38,7 @@ fn after(duration: Duration) -> KernelChannel Instant {
 }
 
 ## Waits up to `timeout` for `future` to finish. Returns what `value()`
-## would (the value, or the task's FutureError), or a `TimeoutError` if the
+## would (the value, or the task's error), or a `TimeoutError` if the
 ## task is still running at the deadline. A timeout does not cancel the
 ## task; call `cancel()` for that. Uses two helper tasks; the one watching
 ## `future` lives until `future` finishes.
