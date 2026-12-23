@@ -150,6 +150,9 @@ fn cbrt(value: f64) -> f64 { host_cbrt(value) }
 ## on every backend (for arguments between 1e-150 and 1e150 it is exactly
 ## `sqrt(a * a + b * b)`).
 fn hypot(a: f64, b: f64) -> f64 {
+  ## Almost always the squares neither overflow nor lose bits.
+  squares := a * a + b * b
+  if squares > 1e-280 && squares < 1e300 { return __able_f64_sqrt(squares) }
   x := if a < 0.0 { -a } else { a }
   y := if b < 0.0 { -b } else { b }
   if x == INFINITY || y == INFINITY { return INFINITY }
