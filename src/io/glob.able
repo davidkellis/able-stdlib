@@ -25,7 +25,7 @@ import able.collections.array
 import able.core.interfaces.{Error}
 import able.core.iteration.{Iterator, IteratorEnd}
 import able.fs
-import able.fs.{Walk, class_end, class_unclosed, glob_match}
+import able.fs.{Walk}
 import able.io.{IOError, NotADirectory, NotFound}
 import able.io.path
 import able.io.path.{Path}
@@ -215,7 +215,7 @@ private fn advance(glob: Glob, state: Array (Array bool), name: String) -> Array
         segment := segments.read_slot(index)
         if segment == "**" {
           if glob.options.match_hidden || !name.starts_with(".") { open_position(segments, open, index) }
-        } elsif segment_matches(glob, segment, name) {
+        } elsif segment_matches(segment, name, glob.options.match_hidden) {
           open_position(segments, open, index + 1)
         }
       }
@@ -224,12 +224,6 @@ private fn advance(glob: Glob, state: Array (Array bool), name: String) -> Array
     next.push(open)
   }
   next
-}
-
-## `glob_match` never lets a wildcard match a leading "."; with a common first
-## character on both sides the "." no longer leads.
-private fn segment_matches(glob: Glob, segment: String, name: String) -> bool {
-  if glob.options.match_hidden { glob_match(`x${segment}`, `x${name}`) } else { glob_match(segment, name) }
 }
 
 private fn is_match(state: Array (Array bool)) -> bool {
@@ -336,4 +330,130 @@ private fn char_text(chars: Array char, start: i32, end: i32) -> String {
     index = index + 1
   }
   text.finish()!!
+}
+
+## True when `name` matches the one segment `pattern`.
+## O(len(pattern) * len(name)) in the worst case.
+private fn segment_matches(pattern: String, name: String, match_hidden: bool) -> bool {
+  p := pattern.chars().to_array()
+  s := name.chars().to_array()
+  if !match_hidden && s.len() > 0 && s.read_slot(0) == '.' && (p.len() == 0 || p.read_slot(0) != '.') { return false }
+  pi := 0
+  si := 0
+  star_pi := -1
+  star_si := 0
+  while si < s.len() {
+    if pi < p.len() {
+      c := p.read_slot(pi)
+      if c == '*' {
+        star_pi = pi
+        star_si = si
+        pi = pi + 1
+        continue
+      }
+      if c == '?' {
+        pi = pi + 1
+        si = si + 1
+        continue
+      }
+      if c == '[' {
+        end := class_end(p, pi)
+        if end > 0 {
+          if class_matches(p, pi, end, s.read_slot(si)) {
+            pi = end
+            si = si + 1
+            continue
+          }
+        } elsif s.read_slot(si) == '[' {
+          pi = pi + 1
+          si = si + 1
+          continue
+        }
+      } elsif c == '\\' && pi + 1 < p.len() {
+        if p.read_slot(pi + 1) == s.read_slot(si) {
+          pi = pi + 2
+          si = si + 1
+          continue
+        }
+      } elsif c == s.read_slot(si) {
+        pi = pi + 1
+        si = si + 1
+        continue
+      }
+    }
+    if star_pi < 0 { return false }
+    pi = star_pi + 1
+    star_si = star_si + 1
+    si = star_si
+  }
+  while pi < p.len() && p.read_slot(pi) == '*' { pi = pi + 1 }
+  pi == p.len()
+}
+
+private fn class_matches(p: Array char, start: i32, end: i32, c: char) -> bool {
+  i := start + 1
+  negate := false
+  if p.read_slot(i) == '!' || p.read_slot(i) == '^' {
+    negate = true
+    i = i + 1
+  }
+  found := false
+  first := true
+  while i < end - 1 {
+    lo := p.read_slot(i)
+    if lo == ']' && !first { break }
+    first = false
+    if lo == '\\' && i + 1 < end - 1 {
+      i = i + 1
+      lo = p.read_slot(i)
+    }
+    if i + 2 < end - 1 && p.read_slot(i + 1) == '-' {
+      hi := p.read_slot(i + 2)
+      if c >= lo && c <= hi { found = true }
+      i = i + 3
+    } else {
+      if c == lo { found = true }
+      i = i + 1
+    }
+  }
+  found != negate
+}
+
+## True when an unescaped `[` in `segment` has no closing `]`.
+private fn class_unclosed(segment: String) -> bool {
+  p := segment.chars().to_array()
+  i := 0
+  while i < p.len() {
+    c := p.read_slot(i)
+    if c == '\\' {
+      i = i + 2
+      continue
+    }
+    if c == '[' {
+      end := class_end(p, i)
+      if end < 0 { return true }
+      i = end
+      continue
+    }
+    i = i + 1
+  }
+  false
+}
+
+## Index just past the `]` closing the class that opens at `start`, or -1.
+private fn class_end(p: Array char, start: i32) -> i32 {
+  i := start + 1
+  if i < p.len() && (p.read_slot(i) == '!' || p.read_slot(i) == '^') { i = i + 1 }
+  ## A `]` right after the opening (or the negation) is a member.
+  if i < p.len() && p.read_slot(i) == ']' { i = i + 1 }
+  while i < p.len() {
+    c := p.read_slot(i)
+    if c == '\\' {
+      i = i + 2
+      continue
+    }
+    if c == ']' { return i + 1 }
+    i = i + 1
+  }
+  -1
 }

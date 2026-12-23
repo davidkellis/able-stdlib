@@ -53,6 +53,11 @@ describe("able.io.glob matching") { suite =>
     expect(matches("\\*", "*")).to(eq(true))
     expect(matches("\\*", "x")).to(eq(false))
     expect(matches("Main", "main")).to(eq(false))
+    expect(matches("*.able", "main.able.bak")).to(eq(false))
+    expect(matches("[^a-c]x", "dx")).to(eq(true))
+    expect(matches("[]]", "]")).to(eq(true))
+    expect(matches("*a*b*c", "xaybzc")).to(eq(true))
+    expect(matches("*a*b*c", "xaybz")).to(eq(false))
   }
 
   suite.it("matches ** as any number of directories") { _ctx =>
