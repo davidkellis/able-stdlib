@@ -42,7 +42,7 @@ fn check_ratio_result_conversions() -> void {
 
   assert_raises(
     fn() { Ratio.new(1, 2).to_i32() },
-    "Ratio.to_i32 should raise when denominator != 1",
+    "Ratio.to_i32 should raise when denominator != 1"
   )
 }
 
