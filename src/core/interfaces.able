@@ -88,6 +88,11 @@ interface Apply Args Result for T {
   fn apply(self: Self, args: Args) -> Result;
 }
 
+## Functions and closures of one parameter are callable values too.
+impl<A, R> Apply A R for (A -> R) {
+  fn apply(self: Self, args: A) -> R { self(args) }
+}
+
 ## Indexing protocol used by [] (bounds errors raise IndexError).
 interface Index Idx Output for T {
   fn get(self: Self, idx: Idx) -> !Output;
