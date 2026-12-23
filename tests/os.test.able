@@ -49,17 +49,7 @@ describe("able.os") { suite =>
 
   suite.it("changes and restores the current directory") { _ctx =>
     original := os.cwd()
-    cwd_result := os.try_cwd()
-    cwd_from_try := ""
-    cwd_ok := false
-    cwd_result match {
-      case err: IOError => { raise err },
-      case value: String => {
-        cwd_from_try = value
-        cwd_ok = true
-      }
-    }
-    expect(cwd_ok).to(be_truthy())
+    cwd_from_try := os.try_cwd()!!
     expect(path.parse(cwd_from_try).to_string()).to(eq(path.parse(original).to_string()))
     target := next_temp_path("os-cwd")
     do {

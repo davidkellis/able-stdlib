@@ -3,7 +3,7 @@ package term
 import able.kernel.{Array, pop}
 import able.collections.array
 import able.core.interfaces.{Error}
-import able.io.{BufferedReader, IOError, unwrap, unwrap_void, read, write_all, bytes_to_string, string_to_bytes, stdin, stdout, io_java_error}
+import able.io.{BufferedReader, IOError, read, write_all, bytes_to_string, string_to_bytes, stdin, stdout, io_java_error}
 
 prelude go {
 import (
@@ -377,20 +377,25 @@ fn is_tty(handle: IoHandle) -> bool {
   term_is_tty(handle)
 }
 
-fn try_set_raw_mode(handle: IoHandle, enabled: bool) -> IOError | void {
+## Turns raw input mode on or off. Returns IOError.
+fn try_set_raw_mode(handle: IoHandle, enabled: bool) -> !void {
   term_set_raw_mode(handle, enabled)
 }
 
+## As `try_set_raw_mode`, but raises IOError.
 fn set_raw_mode(handle: IoHandle, enabled: bool) -> void {
-  unwrap_void(term_set_raw_mode(handle, enabled))
+  term_set_raw_mode(handle, enabled)!!
 }
 
-fn try_size(handle: IoHandle) -> IOError | TermSize {
+## The terminal's rows and columns. Returns IOError when `handle` is not a
+## terminal.
+fn try_size(handle: IoHandle) -> !TermSize {
   term_get_size(handle)
 }
 
+## As `try_size`, but raises IOError.
 fn size(handle: IoHandle) -> TermSize {
-  unwrap(term_get_size(handle))
+  term_get_size(handle)!!
 }
 
 ## Returns the line, raising read and UTF-8 errors.
@@ -414,7 +419,7 @@ fn read_line_from(input: IoHandle, output: IoHandle) -> ?String {
       raw_attempted = true
       raw_enabled = term_is_raw_mode(input)
     },
-    case _: IOError => raw_enabled = false
+    case _: Error => raw_enabled = false
   }
   if !raw_enabled {
     if raw_attempted { try_set_raw_mode(input, false) }

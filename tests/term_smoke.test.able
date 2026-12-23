@@ -22,14 +22,16 @@ fn main() -> void {
     },
     case err: IOError => {
       size_checked = err.message != ""
-    }
+    },
+    case other: Error => { raise other }
   }
   assert(size_checked, "try_size should return either size or IOError")
 
   raw_checked := false
   term.try_set_raw_mode(handle, false) match {
     case _: void => { raw_checked = true },
-    case err: IOError => { raw_checked = err.message != "" }
+    case err: IOError => { raw_checked = err.message != "" },
+    case other: Error => { raise other }
   }
   assert(raw_checked, "try_set_raw_mode should return either void or IOError")
 }

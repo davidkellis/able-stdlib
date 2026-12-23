@@ -3,7 +3,6 @@ package fs
 import able.kernel.{Array}
 import able.collections.array
 import able.core.iteration.{Iterator, IteratorEnd}
-import able.io.{IOError}
 import able.io.path.{Path}
 import able.text.string.{String}
 
@@ -77,7 +76,7 @@ methods Walk {
               self.frames.push(WalkFrame { entries, index: 0, depth: self.pending_depth + 1 })
             }
           },
-          case err: IOError => {
+          case err: Error => {
             if !self.skip_errors { raise err }
           }
         }

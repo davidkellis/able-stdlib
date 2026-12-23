@@ -2,7 +2,7 @@ package os
 
 import able.kernel.{Array, __able_os_args, __able_os_exit}
 import able.collections.array
-import able.io.{IOError, unwrap, unwrap_void, io_error_from_host, string_to_bytes, bytes_to_string}
+import able.io.{IOError, io_error_from_host, string_to_bytes, bytes_to_string}
 
 prelude go {
 import (
@@ -107,7 +107,7 @@ fn try_set_env(name: String, value: String) -> !void {
 }
 
 fn set_env(name: String, value: String) -> void {
-  unwrap_void(os_set_env(name, value))
+  os_set_env(name, value)!!
 }
 
 ## One environment variable.
@@ -147,12 +147,14 @@ fn split_env_pair(pair: String) -> EnvVar {
   EnvVar { name: pair, value: "" }
 }
 
-fn try_cwd() -> IOError | String {
+## The current directory. Returns IOError.
+fn try_cwd() -> !String {
   os_cwd()
 }
 
+## As `try_cwd`, but raises IOError.
 fn cwd() -> String {
-  unwrap(os_cwd())
+  os_cwd()!!
 }
 
 fn try_chdir(path: String) -> !void {
@@ -160,7 +162,7 @@ fn try_chdir(path: String) -> !void {
 }
 
 fn chdir(path: String) -> void {
-  unwrap_void(os_chdir(path))
+  os_chdir(path)!!
 }
 
 fn home_dir() -> ?String {

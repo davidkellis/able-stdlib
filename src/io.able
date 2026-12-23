@@ -269,8 +269,7 @@ union IOErrorKind =
 
 ## The error of every host-backed file, stream and process operation.
 ## `path` names the file the operation was about, when there is one.
-## Fallible operations return it in an `IOError | T` or `!T`, which `!`, `!!` and `or` treat
-## like `!T`.
+## Fallible operations return it in a `!T`; `!`, `!!` and `or` handle it.
 struct IOError {
   kind: IOErrorKind,
   message: String,
@@ -280,20 +279,6 @@ struct IOError {
 impl Error for IOError {
   fn message(self: Self) -> String { self.message }
   fn cause(self: Self) -> ?Error { nil }
-}
-
-fn unwrap<T>(value: IOError | T) -> T {
-  value match {
-    case err: IOError => { raise err },
-    case ok: T => ok
-  }
-}
-
-fn unwrap_void(value: IOError | void) -> void {
-  value match {
-    case err: IOError => { raise err },
-    case _ => {}
-  }
 }
 
 fn string_to_bytes(value: String) -> Array u8 {
@@ -548,10 +533,12 @@ fn stdin() -> IoHandle { io_stdin() }
 fn stdout() -> IoHandle { io_stdout() }
 fn stderr() -> IoHandle { io_stderr() }
 
-fn try_read(handle: IoHandle, max_bytes: i32) -> IOError | ?Array u8 {
+## Up to `max_bytes` bytes, or nil at end of input. Returns IOError.
+fn try_read(handle: IoHandle, max_bytes: i32) -> !(?Array u8) {
   io_read(handle, max_bytes)
 }
 
+## As `try_read`, but raises IOError.
 fn read(handle: IoHandle, max_bytes: i32) -> ?Array u8 {
   io_read(handle, max_bytes) match {
     case err: IOError => { raise err },
@@ -559,29 +546,30 @@ fn read(handle: IoHandle, max_bytes: i32) -> ?Array u8 {
   }
 }
 
-fn try_write(handle: IoHandle, bytes: Array u8) -> IOError | i32 {
+## Writes `bytes` once and returns how many were written, which may be fewer.
+## Returns IOError.
+fn try_write(handle: IoHandle, bytes: Array u8) -> !i32 {
   io_write(handle, bytes)
 }
 
+## As `try_write`, but raises IOError.
 fn write(handle: IoHandle, bytes: Array u8) -> i32 {
-  unwrap(io_write(handle, bytes))
+  io_write(handle, bytes)!!
 }
 
 ## Writes every byte, retrying after short writes. Raises IOError.
 fn write_all(handle: IoHandle, bytes: Array u8) -> void {
-  unwrap_void(try_write_all(handle, bytes))
+  try_write_all(handle, bytes)!!
 }
 
 ## Writes every byte, retrying after short writes; one host call per write.
-fn try_write_all(handle: IoHandle, bytes: Array u8) -> IOError | void {
+## Returns IOError.
+fn try_write_all(handle: IoHandle, bytes: Array u8) -> !void {
   offset := 0
   total := bytes.len()
   while offset < total {
     remaining := if offset == 0 { bytes } else { bytes_from(bytes, offset) }
-    written := io_write(handle, remaining) match {
-      case err: IOError => { return err },
-      case count: i32 => count
-    }
+    written := io_write(handle, remaining)!
     if written <= 0 { return IOError { kind: BrokenPipe {}, message: "write returned 0 bytes", path: nil } }
     offset = offset + written
   }
@@ -605,10 +593,14 @@ fn decode_utf8(bytes: Array u8) -> !String {
   text.to_builtin()
 }
 
+## Forces written data out. Returns IOError.
 fn try_flush(handle: IoHandle) -> !void { io_flush(handle) }
-fn flush(handle: IoHandle) -> void { unwrap_void(io_flush(handle)) }
-fn try_close(handle: IoHandle) -> IOError | void { io_close(handle) }
-fn close(handle: IoHandle) -> void { unwrap_void(io_close(handle)) }
+## As `try_flush`, but raises IOError.
+fn flush(handle: IoHandle) -> void { io_flush(handle)!! }
+## Closes the handle. Returns IOError; a second close is `Closed`.
+fn try_close(handle: IoHandle) -> !void { io_close(handle) }
+## As `try_close`, but raises IOError.
+fn close(handle: IoHandle) -> void { io_close(handle)!! }
 
 fn read_all(handle: IoHandle, chunk_size: ?i32) -> Array u8 {
   size := chunk_size match { case nil => 4096, case n: i32 => if n <= 0 { 4096 } else { n } }

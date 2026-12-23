@@ -310,7 +310,7 @@ describe("able.fs") { suite =>
       opened := false
       fs.open(file, fs.write_only(false, false), nil) match {
         case IOError { kind: PermissionDenied } => { saw_permission = true },
-        case err: IOError => { return err },
+        case err: Error => { return err },
         case reopened: IoHandle => {
           opened = true
           io.close(reopened)

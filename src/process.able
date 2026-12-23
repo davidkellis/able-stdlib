@@ -1,7 +1,7 @@
 package process
 
 import able.kernel.{Array}
-import able.io.{IOError, unwrap, unwrap_void, io_error_from_host, io_java_error, io_java_decode_error}
+import able.io.{IOError, io_error_from_host, io_java_error, io_java_decode_error}
 
 prelude go {
 import (
@@ -613,7 +613,7 @@ fn try_spawn(spec: ProcessSpec) -> !ProcHandle {
 }
 
 fn spawn(spec: ProcessSpec) -> ProcHandle {
-  unwrap(process_spawn(spec))
+  process_spawn(spec)!!
 }
 
 fn try_wait(handle: ProcHandle) -> !ProcessStatus {
@@ -621,7 +621,7 @@ fn try_wait(handle: ProcHandle) -> !ProcessStatus {
 }
 
 fn wait(handle: ProcHandle) -> ProcessStatus {
-  unwrap(process_wait(handle))
+  process_wait(handle)!!
 }
 
 fn try_kill(handle: ProcHandle, signal: ProcessSignal) -> !void {
@@ -629,7 +629,7 @@ fn try_kill(handle: ProcHandle, signal: ProcessSignal) -> !void {
 }
 
 fn kill(handle: ProcHandle, signal: ProcessSignal) -> void {
-  unwrap_void(process_kill(handle, signal))
+  process_kill(handle, signal)!!
 }
 
 fn terminate(handle: ProcHandle) -> void {

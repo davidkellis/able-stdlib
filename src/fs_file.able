@@ -3,7 +3,7 @@ package fs
 import able.kernel.{Array}
 import able.collections.array
 import able.io
-import able.io.{IOError, Reader, Writer, try_write_all}
+import able.io.{Reader, Writer, try_write_all}
 import able.io.path.{Path}
 import able.text.string.{String}
 
@@ -81,14 +81,14 @@ methods File {
   fn sync(self: Self) -> !void { io.try_flush(self.handle) }
 
   ## Closes the file. A second close returns a Closed error.
-  fn close(self: Self) -> IOError | void { io.try_close(self.handle) }
+  fn close(self: Self) -> !void { io.try_close(self.handle) }
 }
 
 impl Reader for File {
   fn read(self: Self, into: Array u8, max: i32) -> !i32 {
     if max <= 0 { return 0 }
     io.try_read(self.handle, max) match {
-      case err: IOError => err,
+      case err: Error => err,
       case nil => 0,
       case chunk: Array u8 => {
         into.push_all(chunk)

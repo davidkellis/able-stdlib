@@ -27,8 +27,8 @@ fn kind_name(err: IOError) -> String {
   }
 }
 
-fn kind_of(result: IOError | void) -> String {
-  result match { case err: IOError => kind_name(err), case _ => "ok" }
+fn kind_of(result: !void) -> String {
+  result match { case err: IOError => kind_name(err), case other: Error => other.message(), case _ => "ok" }
 }
 
 ## root/
