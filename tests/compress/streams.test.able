@@ -1,0 +1,232 @@
+package compress_specs
+
+import able.spec.*
+import able.collections.array
+import able.compress.{CompressError, CompressOptions, Compressor, CorruptData, TruncatedData, UnsupportedFeature}
+import able.compress.deflate
+import able.compress.gzip
+import able.compress.zlib
+import able.core.interfaces.{Error}
+import able.encoding.hex
+import able.io.{BrokenPipe, BytesReader, BytesWriter, Close, Closed, IOError, Reader, Writer, decode_utf8, string_to_bytes}
+import able.kernel.{Array}
+import able.random.{Random}
+
+## Compressed forms made with Python 3 (zlib 1.3, level 6).
+HELLO := "hello hello hello"
+HELLO_GZIP := "1f8b08000000000000ffcb48cdc9c957c84090008088f9e511000000"
+HELLO_ZLIB := "789ccb48cdc9c957c84090003a2e067d"
+HELLO_DEFLATE := "cb48cdc9c957c8409000"
+## Every optional header field: extra data, name, comment and header checksum.
+FULL_HEADER := "1f8b081f0102030402030400414243446e616d652e747874006120636f6d6d656e74000ec14b2bcdc951c8484d4c492d0200f15498ee0b000000"
+
+fn unhex(text: String) -> Array u8 { hex.decode(text)!! }
+
+fn text_of(result: !Array u8) -> String {
+  result match {
+    case error: Error => error.message(),
+    case bytes: Array u8 => decode_utf8(bytes) or { "not UTF-8" }
+  }
+}
+
+fn kind_of<T>(result: !T) -> String {
+  result match {
+    case CompressError { kind } => kind match {
+      case _: CorruptData => "corrupt",
+      case _: TruncatedData => "truncated",
+      case _: UnsupportedFeature => "unsupported",
+      case _ => "other"
+    },
+    case IOError { kind } => kind match { case _: Closed => "closed", case _ => "io" },
+    case error: Error => error.message(),
+    case _ => "ok"
+  }
+}
+
+## `bytes` with the byte at `index` changed.
+fn damaged(bytes: Array u8, index: i32) -> Array u8 {
+  copy := bytes.clone()
+  copy.set(index, bytes.get(index)!! .^ 0xff_u8)!!
+  copy
+}
+
+fn prefix(bytes: Array u8, count: i32) -> Array u8 { bytes.slice(0, count)!! }
+
+## A Reader that hands out one byte per call.
+struct Trickle { inner: BytesReader }
+
+impl Reader for Trickle {
+  fn read(self: Self, into: Array u8, max: i32) -> !i32 { self.inner.read(into, if max < 1 { max } else { 1 }) }
+}
+
+struct Broken {}
+
+impl Writer for Broken {
+  fn write(self: Self, bytes: Array u8) -> !void { IOError { kind: BrokenPipe {}, message: "broken", path: nil } }
+  fn flush(self: Self) -> !void { void }
+}
+
+fn noise(count: i32) -> Array u8 {
+  random := Random.seeded(7)
+  out: Array u8 := Array.with_capacity(count)
+  for _ in 0...count { out.push(random.next_u32() as u8) }
+  out
+}
+
+describe("able.compress byte arrays") { suite =>
+  suite.it("compresses to what zlib produces") { _ctx =>
+    expect(hex.encode(gzip.compress(string_to_bytes(HELLO)))).to(eq(HELLO_GZIP))
+    expect(hex.encode(zlib.compress(string_to_bytes(HELLO)))).to(eq(HELLO_ZLIB))
+    expect(hex.encode(deflate.compress(string_to_bytes(HELLO)))).to(eq(HELLO_DEFLATE))
+  }
+
+  suite.it("decompresses each format") { _ctx =>
+    expect(text_of(gzip.decompress(unhex(HELLO_GZIP)))).to(eq(HELLO))
+    expect(text_of(zlib.decompress(unhex(HELLO_ZLIB)))).to(eq(HELLO))
+    expect(text_of(deflate.decompress(unhex(HELLO_DEFLATE)))).to(eq(HELLO))
+  }
+
+  suite.it("round-trips empty, repetitive and random data at every level") { _ctx =>
+    for data in [string_to_bytes(""), string_to_bytes("ab".repeat(100000)), noise(100000)] {
+      for level in [0, 1, 6, 9] {
+        options := CompressOptions { level }
+        expect(gzip.decompress(gzip.compress(data, options))! == data).to(be_truthy())
+        expect(zlib.decompress(zlib.compress(data, options))! == data).to(be_truthy())
+        expect(deflate.decompress(deflate.compress(data, options))! == data).to(be_truthy())
+      }
+    }
+    expect(gzip.compress(string_to_bytes("ab".repeat(100000))).len() < 1000).to(be_truthy())
+    expect(fn() { gzip.compress([1_u8], CompressOptions { level: 10 }) }).to(raise_error())
+  }
+
+  suite.it("reads optional gzip header fields and several members") { _ctx =>
+    expect(text_of(gzip.decompress(unhex(FULL_HEADER)))).to(eq("full header"))
+    expect(text_of(gzip.decompress(unhex(`${HELLO_GZIP}${FULL_HEADER}`)))).to(eq("hello hello hellofull header"))
+    ## Padding with zeros, as tape archives have.
+    expect(text_of(gzip.decompress(unhex(`${HELLO_GZIP}00000000`)))).to(eq(HELLO))
+  }
+
+  suite.it("reports damaged data") { _ctx =>
+    packed := unhex(HELLO_GZIP)
+    expect(kind_of(gzip.decompress(string_to_bytes("plain text, not gzip")))).to(eq("corrupt"))
+    ## A wrong checksum, a wrong length, and data after the end.
+    expect(text_of(gzip.decompress(damaged(packed, 20)))).to(eq("the data fails its checksum"))
+    expect(text_of(gzip.decompress(damaged(packed, 24)))).to(eq("the data has the wrong length"))
+    expect(kind_of(gzip.decompress(unhex(`${HELLO_GZIP}41`)))).to(eq("corrupt"))
+    expect(kind_of(zlib.decompress(unhex(`${HELLO_ZLIB}41`)))).to(eq("corrupt"))
+    expect(kind_of(deflate.decompress(unhex(`${HELLO_DEFLATE}41`)))).to(eq("corrupt"))
+    expect(kind_of(zlib.decompress(damaged(unhex(HELLO_ZLIB), 15)))).to(eq("corrupt"))
+    expect(kind_of(gzip.decompress(damaged(unhex(FULL_HEADER), 34)))).to(eq("corrupt"))
+    ## A block of the reserved type 3.
+    expect(kind_of(deflate.decompress([0x07_u8]))).to(eq("corrupt"))
+    expect(kind_of(zlib.decompress(unhex("78bb062c0215cb001100062c0215")))).to(eq("unsupported"))
+  }
+
+  suite.it("reports data cut off at any byte as truncated") { _ctx =>
+    for text in [HELLO_GZIP, FULL_HEADER] {
+      packed := unhex(text)
+      for count in 0...packed.len() { expect(kind_of(gzip.decompress(prefix(packed, count)))).to(eq("truncated")) }
+    }
+    packed := unhex(HELLO_ZLIB)
+    for count in 0...packed.len() { expect(kind_of(zlib.decompress(prefix(packed, count)))).to(eq("truncated")) }
+  }
+}
+
+describe("able.compress streams") { suite =>
+  suite.it("writes the same data as the array functions") { _ctx =>
+    sink := BytesWriter.new()
+    length := gzip.with_writer(sink, nil) { out =>
+      out.write_string("hello ")!
+      out.write_string("hello hello")!
+      17
+    }!
+    expect(length).to(eq(17))
+    expect(hex.encode(sink.to_bytes())).to(eq(HELLO_GZIP))
+  }
+
+  suite.it("reads through sources with short reads, across members") { _ctx =>
+    packed := unhex(`${FULL_HEADER}${HELLO_GZIP}0000`)
+    source: Reader := Trickle { inner: BytesReader.new(packed) }
+    text := gzip.with_reader(source) { input => input.read_to_string() }!
+    expect(text).to(eq("full headerhello hello hello"))
+    input := gzip.reader(BytesReader.new(packed))
+    part: Array u8 := Array.new()
+    expect(input.read(part, 4)!).to(eq(4))
+    expect(decode_utf8(part)!).to(eq("full"))
+    expect(input.read(part, 0)!).to(eq(0))
+    expect(kind_of(input.close())).to(eq("ok"))
+    expect(kind_of(input.close())).to(eq("ok"))
+    expect(kind_of(input.read(part, 1))).to(eq("closed"))
+  }
+
+  suite.it("streams more data than any buffer holds") { _ctx =>
+    data := noise(300000)
+    sink := BytesWriter.new()
+    zlib.with_writer(sink, CompressOptions { level: 1 }) { out =>
+      out.write(data)!
+      out.write(data)
+    }!
+    back := zlib.with_reader(BytesReader.new(sink.to_bytes())) { input => input.read_to_end() }!
+    expect(back.len()).to(eq(600000))
+    expect(back.slice(300000, 600000)! == data).to(be_truthy())
+  }
+
+  suite.it("reports damaged streams") { _ctx =>
+    fn drained(bytes: Array u8) -> String {
+      kind_of(gzip.with_reader(BytesReader.new(bytes)) { input => input.read_to_end() })
+    }
+    packed := unhex(HELLO_GZIP)
+    expect(drained(prefix(packed, 20))).to(eq("truncated"))
+    expect(drained(damaged(packed, 20))).to(eq("corrupt"))
+    expect(drained(unhex(`${HELLO_GZIP}41`))).to(eq("corrupt"))
+  }
+
+  suite.it("makes flushed data readable before the end") { _ctx =>
+    sink := BytesWriter.new()
+    out := deflate.writer(sink)
+    out.write_string("early")!
+    expect(sink.len()).to(eq(0))
+    out.flush()!
+    input := deflate.reader(BytesReader.new(sink.to_bytes()))
+    part: Array u8 := Array.new()
+    expect(input.read(part, 100)!).to(eq(5))
+    expect(kind_of(input.read(part, 100))).to(eq("truncated"))
+    out.close()!
+    expect(text_of(deflate.decompress(sink.to_bytes()))).to(eq("early"))
+  }
+
+  suite.it("refuses writes after close and closes twice quietly") { _ctx =>
+    sink := BytesWriter.new()
+    out := gzip.writer(sink)
+    out.close()!
+    size := sink.len()
+    out.close()!
+    expect(sink.len()).to(eq(size))
+    expect(kind_of(out.write([1_u8]))).to(eq("closed"))
+    expect(kind_of(out.flush())).to(eq("closed"))
+    expect(text_of(gzip.decompress(sink.to_bytes()))).to(eq(""))
+  }
+
+  suite.it("leaves the data incomplete when the body fails") { _ctx =>
+    sink := BytesWriter.new()
+    result := gzip.with_writer(sink, nil) { out =>
+      out.write_string("half")!
+      gzip.decompress([1_u8])!
+      void
+    }
+    expect(kind_of(result)).to(eq("corrupt"))
+    expect(kind_of(gzip.decompress(sink.to_bytes()))).to(eq("truncated"))
+    kept: ?Compressor := nil
+    raising := fn() {
+      gzip.with_writer(sink, nil) { out =>
+        kept = out
+        if true { raise IOError { kind: BrokenPipe {}, message: "raised", path: nil } }
+        void
+      }
+    }
+    expect(raising).to(raise_error_with_message("raised"))
+    expect(kind_of(kept!!.write([1_u8]))).to(eq("closed"))
+    broken: Writer := Broken {}
+    expect(kind_of(gzip.with_writer(broken, nil) { out => out.write_string("x") })).to(eq("io"))
+  }
+}

@@ -33,6 +33,7 @@ Or, if you don't have a manifest, run `able setup` to install the stdlib globall
 - **crypto** — `md5`, `sha1`, `sha256`, `sha512` digests and `hmac`
 - **hash** — `crc32`
 - **encoding** — `base64` (standard and URL-safe), `hex`, `url` percent-encoding, `csv` (RFC 4180, streaming), `toml` (TOML 1.0); [docs/encoding.md](docs/encoding.md)
+- **compress** — `gzip`, `zlib` and `deflate` over byte arrays and streams, `zip` archives; [docs/compress.md](docs/compress.md)
 - **random** — `Random`: seedable xoshiro256** generator (`seeded`, entropy-seeded `default`/`from_entropy`), full-width integers, `next_f64` in [0, 1), unbiased `int_in`/`below`, `float_in`, `shuffle`, `choose`
 - **net** — `IpAddr`/`SocketAddr`, DNS lookup, `TcpListener`/`TcpStream`, `UdpSocket`; `net.url` (`Url` parse/format, query params); `net.http` (HTTP/1.1 `Server` with `Router`, `Client` over the host HTTP stack with HTTPS)
 

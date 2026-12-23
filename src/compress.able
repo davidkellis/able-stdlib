@@ -1,0 +1,214 @@
+package compress
+
+## Compressed streams, shared by the format packages `able.compress.gzip`,
+## `able.compress.zlib` and `able.compress.deflate`, which are the usual way
+## in; `able.compress.zip` handles archives. compress_java.able has the codec.
+
+import able.collections.array
+import able.core.errors.{RangeError}
+import able.core.interfaces.{Default, Error}
+import able.io.{Close, Closed, IOError, Reader, Writer}
+import able.kernel.{Array}
+
+## The data breaks the format or fails its checksum.
+struct CorruptData {}
+## The data ends before the format says it does.
+struct TruncatedData {}
+## The data is valid but needs something not provided here: encryption, a
+## preset dictionary, another compression method.
+struct UnsupportedFeature {}
+## A zip entry's name is absolute or leads out of the target directory.
+struct UnsafeName {}
+## The zip archive has no entry of that name.
+struct MissingEntry {}
+## The zip archive being written already has an entry of that name.
+struct DuplicateEntry {}
+
+union CompressErrorKind = CorruptData | TruncatedData | UnsupportedFeature | UnsafeName | MissingEntry | DuplicateEntry
+
+## The error of every operation in `able.compress`, apart from the IOError of
+## a file or stream it works on.
+struct CompressError {
+  kind: CompressErrorKind,
+  message: String
+}
+
+impl Error for CompressError {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+## How to compress. `level` runs from 0 (store only) through 1 (fastest) to 9
+## (smallest); the default is 6. Another level raises RangeError.
+struct CompressOptions {
+  level: i32
+}
+
+impl Default for CompressOptions {
+  fn default() -> CompressOptions { CompressOptions { level: 6 } }
+}
+
+## DEFLATE data with no wrapper or checksum (RFC 1951).
+struct Deflate {}
+## DEFLATE data with a two-byte header and an Adler-32 checksum (RFC 1950).
+struct Zlib {}
+## DEFLATE data with a file header and a CRC-32 checksum (RFC 1952).
+struct Gzip {}
+
+union CompressFormat = Deflate | Zlib | Gzip
+
+private fn format_code(format: CompressFormat) -> i32 {
+  format match { case _: Deflate => 0, case _: Zlib => 1, case _: Gzip => 2 }
+}
+
+private fn checked_level(options: ?CompressOptions) -> i32 {
+  level := (options or { CompressOptions.default() }).level
+  if level < 0 || level > 9 { raise RangeError { message: `compression level ${level} is out of range 0-9` } }
+  level
+}
+
+## `bytes` compressed as `format`. O(n).
+fn compress_bytes(bytes: Array u8, format: CompressFormat, options: ?CompressOptions) -> Array u8 {
+  codec_compress(bytes, format_code(format), checked_level(options))
+}
+
+## The data compressed in `bytes`, which must hold nothing after it. Returns
+## CompressError for corrupt or truncated data. The result can be a thousand
+## times larger than the input: read untrusted data through a Decompressor
+## and stop at a limit. O(n) in the size of the result.
+fn decompress_bytes(bytes: Array u8, format: CompressFormat) -> !Array u8 {
+  codec_decompress(bytes, format_code(format)) match {
+    case error: Error => decode_failure(error.message()),
+    case data: Array u8 => data
+  }
+}
+
+## A Writer that compresses into another Writer. The data is complete only
+## after `close`. Mutable; not safe to share between tasks.
+struct Compressor {
+  sink: Writer,
+  handle: IoHandle,
+  open: bool
+}
+
+methods Compressor {
+  ## Compresses into `sink`.
+  fn new(sink: Writer, format: CompressFormat, options: ?CompressOptions) -> Compressor {
+    Compressor { sink, handle: codec_deflater(format_code(format), checked_level(options)), open: true }
+  }
+
+  private fn emit(self: Self, bytes: Array u8) -> !void {
+    if bytes.len() == 0 { return void }
+    self.sink.write(bytes)
+  }
+
+  ## Releases the codec without completing the data. A closed Compressor
+  ## stays as it is.
+  fn discard(self: Self) -> void {
+    self.open = false
+    codec_deflate_end(self.handle)
+  }
+}
+
+impl Writer for Compressor {
+  ## Compressed bytes reach the sink when the codec has a block ready.
+  ## Returns a Closed error after `close`.
+  fn write(self: Self, bytes: Array u8) -> !void {
+    if !self.open { return closed_error() }
+    self.emit(codec_deflate(self.handle, bytes))
+  }
+
+  ## Pushes everything written so far to the sink, so that a reader can
+  ## decompress it, and flushes the sink. Frequent flushes compress worse.
+  fn flush(self: Self) -> !void {
+    if !self.open { return closed_error() }
+    self.emit(codec_deflate_flush(self.handle))!
+    self.sink.flush()
+  }
+}
+
+impl Close for Compressor {
+  ## Completes the data and flushes the sink, but does not close it. Closing
+  ## again does nothing.
+  fn close(self: Self) -> !void {
+    if !self.open { return void }
+    last := codec_deflate_finish(self.handle)
+    self.discard()
+    self.emit(last)!
+    self.sink.flush()
+  }
+}
+
+## Runs `body` with `writer` and closes it. When `body` returns an error or
+## raises, the data is left incomplete, so that it cannot pass for whole.
+fn with_compressor<T>(writer: Compressor, body: Compressor -> !T) -> !T {
+  do {
+    result := body(writer)!
+    writer.close()!
+    result
+  } ensure { writer.discard() }
+}
+
+## A Reader of the data compressed in another Reader. It reads ahead, and
+## expects nothing after the compressed data (gzip data may have several
+## members, whose contents follow each other). Reading returns CompressError
+## for corrupt or truncated data; what was read before it is unverified.
+## Mutable; not safe to share between tasks.
+struct Decompressor {
+  source: Reader,
+  handle: IoHandle,
+  open: bool
+}
+
+private CODEC_CHUNK := 32768
+
+methods Decompressor {
+  ## Decompresses from `source`.
+  fn new(source: Reader, format: CompressFormat) -> Decompressor {
+    Decompressor { source, handle: codec_inflater(format_code(format)), open: true }
+  }
+
+  private fn feed(self: Self) -> !void {
+    chunk: Array u8 := Array.new()
+    count := self.source.read(chunk, CODEC_CHUNK)!
+    if count == 0 { codec_inflate_end_input(self.handle) } else { codec_inflate_feed(self.handle, chunk) }
+    void
+  }
+}
+
+impl Reader for Decompressor {
+  fn read(self: Self, into: Array u8, max: i32) -> !i32 {
+    if !self.open { return closed_error() }
+    if max <= 0 { return 0 }
+    loop {
+      codec_inflate(self.handle, max) match {
+        ## The codec has used up its input.
+        case nil => { self.feed()! },
+        case error: Error => { return decode_failure(error.message()) },
+        case bytes: Array u8 => {
+          into.push_all(bytes)
+          return bytes.len()
+        }
+      }
+    }
+  }
+}
+
+impl Close for Decompressor {
+  ## Releases the codec; does not close the source. Reading afterwards
+  ## returns a Closed error.
+  fn close(self: Self) -> !void {
+    self.open = false
+    codec_inflate_close(self.handle)
+    void
+  }
+}
+
+## Runs `body` with `reader` and closes it on every exit.
+fn with_decompressor<T>(reader: Decompressor, body: Decompressor -> !T) -> !T {
+  do { body(reader) } ensure { reader.close() }
+}
+
+private fn closed_error() -> IOError {
+  IOError { kind: Closed {}, message: "the stream is closed", path: nil }
+}

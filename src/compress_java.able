@@ -1,0 +1,257 @@
+package compress
+
+## The DEFLATE codec, from java.util.zip. Compressed and plain bytes cross in
+## arrays; the wrappers of the three formats (0 deflate, 1 zlib, 2 gzip) and
+## their checksums are handled here.
+
+import able.core.interfaces.{Error}
+import able.kernel.{Array}
+
+prelude java {
+final class AbleDeflater {
+  private final java.util.zip.Deflater deflater;
+  private final java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+  private final boolean gzip;
+  private final byte[] buffer = new byte[16384];
+  private final java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+
+  AbleDeflater(int format, int level) {
+    deflater = new java.util.zip.Deflater(level, format != 1);
+    gzip = format == 2;
+    // Deflate, no name or time, unknown system.
+    if (gzip) out.writeBytes(new byte[] { 0x1f, (byte) 0x8b, 8, 0, 0, 0, 0, 0, 0, (byte) 0xff });
+  }
+
+  private byte[] take() {
+    byte[] bytes = out.toByteArray();
+    out.reset();
+    return bytes;
+  }
+
+  private void drain(int mode) {
+    int count;
+    while ((count = deflater.deflate(buffer, 0, buffer.length, mode)) > 0) out.write(buffer, 0, count);
+  }
+
+  byte[] write(byte[] input) {
+    if (gzip) crc.update(input);
+    deflater.setInput(input);
+    drain(java.util.zip.Deflater.NO_FLUSH);
+    return take();
+  }
+
+  byte[] flush() {
+    drain(java.util.zip.Deflater.SYNC_FLUSH);
+    return take();
+  }
+
+  byte[] finish() {
+    deflater.finish();
+    drain(java.util.zip.Deflater.NO_FLUSH);
+    if (gzip) {
+      java.nio.ByteBuffer trailer = java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+      trailer.putInt((int) crc.getValue()).putInt((int) deflater.getBytesRead());
+      out.writeBytes(trailer.array());
+    }
+    return take();
+  }
+
+  void end() { deflater.end(); }
+}
+
+// Failures carry their CompressErrorKind as the first letter of the message.
+final class AbleInflater {
+  private static final int HEADER = 0;
+  private static final int BODY = 1;
+  private static final int TRAILER = 2;
+  private static final int AFTER = 3;
+  private static final int MAX_HEADER = 1 << 20;
+
+  private final java.util.zip.Inflater inflater;
+  private final java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+  private final boolean gzip;
+  private byte[] input = new byte[0];
+  private int at;
+  private boolean inputEnded;
+  private int state;
+
+  AbleInflater(int format) {
+    inflater = new java.util.zip.Inflater(format != 1);
+    gzip = format == 2;
+    state = gzip ? HEADER : BODY;
+  }
+
+  static IllegalArgumentException corrupt(String message) { return new IllegalArgumentException("C" + message); }
+
+  // Input not used yet stays in front of the new bytes.
+  void feed(byte[] more) {
+    byte[] joined = java.util.Arrays.copyOfRange(input, at, input.length + more.length);
+    System.arraycopy(more, 0, joined, input.length - at, more.length);
+    input = joined;
+    at = 0;
+  }
+
+  void endInput() { inputEnded = true; }
+
+  void close() {
+    inflater.end();
+  }
+
+  private boolean needInput() {
+    if (inputEnded) throw new IllegalArgumentException("Tthe compressed data ends too early");
+    return false;
+  }
+
+  // Up to max bytes; null when more input is needed; empty at the end.
+  byte[] next(int max) {
+    while (true) {
+      switch (state) {
+        case HEADER: if (!header()) return null; break;
+        case BODY: {
+          byte[] bytes = body(max);
+          if (bytes == null || bytes.length > 0) return bytes;
+          break;
+        }
+        case TRAILER: if (!trailer()) return null; break;
+        default:
+          if (gzip) while (at < input.length && input[at] == 0) at++; // padding
+          if (at == input.length) return inputEnded ? new byte[0] : null;
+          if (!gzip) throw corrupt("unexpected data after the compressed data");
+          state = HEADER;
+      }
+    }
+  }
+
+  private byte[] body(int max) {
+    byte[] out = new byte[Math.min(max, 65536)];
+    int count;
+    try {
+      inflater.setInput(input, at, input.length - at);
+      count = inflater.inflate(out);
+    } catch (java.util.zip.DataFormatException error) {
+      throw corrupt("corrupt compressed data: " + error.getMessage());
+    }
+    at = input.length - inflater.getRemaining();
+    if (inflater.finished()) state = gzip ? TRAILER : AFTER;
+    if (count == 0 && state == BODY) {
+      if (inflater.needsDictionary()) throw new IllegalArgumentException("Uthe data needs a preset dictionary");
+      needInput();
+      return null;
+    }
+    if (gzip) crc.update(out, 0, count);
+    return count == out.length ? out : java.util.Arrays.copyOf(out, count);
+  }
+
+  private int unsigned(int index) { return input[index] & 0xff; }
+
+  // Consumes a whole gzip member header, or nothing.
+  private boolean header() {
+    int left = input.length - at;
+    if (left > 0 && unsigned(at) != 0x1f || left > 1 && unsigned(at + 1) != 0x8b) throw corrupt("not gzip data");
+    if (left < 10) return needInput();
+    if (unsigned(at + 2) != 8) throw new IllegalArgumentException("Uunknown gzip compression method");
+    int flags = unsigned(at + 3);
+    if ((flags & 0xe0) != 0) throw corrupt("reserved gzip flags are set");
+    int end = at + 10;
+    if ((flags & 4) != 0) {
+      if (input.length < end + 2) return needInput();
+      end += 2 + unsigned(end) + (unsigned(end + 1) << 8);
+    }
+    for (int flag = 8; flag <= 16; flag <<= 1) { // file name, comment
+      if ((flags & flag) == 0) continue;
+      while (end < input.length && input[end] != 0) end++;
+      end++;
+    }
+    if ((flags & 2) != 0) end += 2;
+    if (end > input.length) {
+      if (left > MAX_HEADER) throw corrupt("the gzip header is too long");
+      return needInput();
+    }
+    if ((flags & 2) != 0) {
+      crc.reset();
+      crc.update(input, at, end - 2 - at);
+      if ((crc.getValue() & 0xffff) != (unsigned(end - 2) | unsigned(end - 1) << 8)) throw corrupt("the gzip header fails its checksum");
+    }
+    at = end;
+    crc.reset();
+    inflater.reset();
+    state = BODY;
+    return true;
+  }
+
+  private boolean trailer() {
+    if (input.length - at < 8) return needInput();
+    java.nio.ByteBuffer trailer = java.nio.ByteBuffer.wrap(input, at, 8).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+    if (trailer.getInt() != (int) crc.getValue()) throw corrupt("the data fails its checksum");
+    if (trailer.getInt() != (int) inflater.getBytesWritten()) throw corrupt("the data has the wrong length");
+    at += 8;
+    state = AFTER;
+    return true;
+  }
+
+  static byte[] all(byte[] bytes, int format) {
+    AbleInflater inflater = new AbleInflater(format);
+    try {
+      inflater.input = bytes;
+      inflater.endInput();
+      java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(Math.max(64, bytes.length));
+      while (true) {
+        byte[] part = inflater.next(65536);
+        if (part.length == 0) return out.toByteArray();
+        if (out.size() > Integer.MAX_VALUE - 131072) throw new IllegalArgumentException("Uthe data does not fit in one array");
+        out.writeBytes(part);
+      }
+    } finally {
+      inflater.close();
+    }
+  }
+}
+}
+
+extern java fn codec_compress(bytes: Array u8, format: i32, level: i32) -> Array u8 {
+  AbleDeflater deflater = new AbleDeflater(format, level);
+  try {
+    byte[] first = deflater.write(bytes);
+    byte[] last = deflater.finish();
+    byte[] all = java.util.Arrays.copyOf(first, first.length + last.length);
+    System.arraycopy(last, 0, all, first.length, last.length);
+    return all;
+  } finally {
+    deflater.end();
+  }
+}
+
+extern java fn codec_decompress(bytes: Array u8, format: i32) -> !Array u8 {
+  return AbleInflater.all(bytes, format);
+}
+
+extern java fn codec_deflater(format: i32, level: i32) -> IoHandle { return new AbleDeflater(format, level); }
+
+extern java fn codec_deflate(handle: IoHandle, bytes: Array u8) -> Array u8 { return ((AbleDeflater) handle).write(bytes); }
+
+extern java fn codec_deflate_flush(handle: IoHandle) -> Array u8 { return ((AbleDeflater) handle).flush(); }
+
+extern java fn codec_deflate_finish(handle: IoHandle) -> Array u8 { return ((AbleDeflater) handle).finish(); }
+
+extern java fn codec_deflate_end(handle: IoHandle) -> void { ((AbleDeflater) handle).end(); }
+
+extern java fn codec_inflater(format: i32) -> IoHandle { return new AbleInflater(format); }
+
+extern java fn codec_inflate(handle: IoHandle, max: i32) -> !(?Array u8) { return ((AbleInflater) handle).next(max); }
+
+extern java fn codec_inflate_feed(handle: IoHandle, bytes: Array u8) -> void { ((AbleInflater) handle).feed(bytes); }
+
+extern java fn codec_inflate_end_input(handle: IoHandle) -> void { ((AbleInflater) handle).endInput(); }
+
+extern java fn codec_inflate_close(handle: IoHandle) -> void { ((AbleInflater) handle).close(); }
+
+## The CompressError in a host message: the letter of its kind, then the text.
+fn decode_failure(message: String) -> CompressError {
+  kind: CompressErrorKind := message.substring_chars(0_u64, 1_u64) match {
+    case "T" => TruncatedData {},
+    case "U" => UnsupportedFeature {},
+    case "D" => DuplicateEntry {},
+    case _ => CorruptData {}
+  }
+  CompressError { kind, message: message.substring_chars(1_u64) or { message } }
+}

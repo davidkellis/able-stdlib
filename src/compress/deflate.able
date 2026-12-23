@@ -1,0 +1,34 @@
+package deflate
+
+## Raw DEFLATE data (RFC 1951): no header and no checksum. Everything here is a thin layer over
+## `able.compress`, which documents errors and stream behaviour.
+
+import able.compress.{Deflate, CompressOptions, Compressor, Decompressor, compress_bytes, decompress_bytes, with_compressor, with_decompressor}
+import able.io.{Reader, Writer}
+import able.kernel.{Array}
+
+## `bytes` as deflate data. O(n).
+fn compress(bytes: Array u8, options: ?CompressOptions) -> Array u8 { compress_bytes(bytes, Deflate {}, options) }
+
+## The contents of the deflate data `bytes`; CompressError when it is corrupt,
+## truncated or followed by other data. O(n) in the size of the result, which
+## can far exceed the input: read untrusted data with `reader`.
+fn decompress(bytes: Array u8) -> !Array u8 { decompress_bytes(bytes, Deflate {}) }
+
+## A Writer that sends what it is given to `sink` as deflate data. Close it to
+## complete the data, or use `with_writer`.
+fn writer(sink: Writer, options: ?CompressOptions) -> Compressor { Compressor.new(sink, Deflate {}, options) }
+
+## Runs `body` with a `writer` over `sink`, then completes the data; if
+## `body` fails, the data stays incomplete.
+fn with_writer<T>(sink: Writer, options: ?CompressOptions, body: Compressor -> !T) -> !T {
+  with_compressor(writer(sink, options), body)
+}
+
+## A Reader of the contents of the deflate data in `source`.
+fn reader(source: Reader) -> Decompressor { Decompressor.new(source, Deflate {}) }
+
+## Runs `body` with a `reader` of `source` and closes it.
+fn with_reader<T>(source: Reader, body: Decompressor -> !T) -> !T {
+  with_decompressor(reader(source), body)
+}

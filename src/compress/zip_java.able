@@ -1,0 +1,172 @@
+package zip
+
+## Zip files through java.util.zip. Failures carry their kind as the first
+## letter of the message, as in compress_java.able, or "I" and an encoded IO
+## failure.
+
+import able.kernel.{Array}
+
+prelude java {
+final class AbleZip {
+  final java.util.zip.ZipFile file;
+  final java.util.List<java.util.zip.ZipEntry> entries = new java.util.ArrayList<>();
+
+  AbleZip(String path) throws java.io.IOException {
+    file = new java.util.zip.ZipFile(path);
+    file.stream().forEach(entries::add);
+  }
+
+  static IllegalArgumentException failure(Exception error) {
+    if (!(error instanceof java.util.zip.ZipException) && !(error instanceof java.io.EOFException)) {
+      return new IllegalArgumentException("I" + ProcessState.encodeFailure(error));
+    }
+    String text = String.valueOf(error.getMessage());
+    String kind = "C";
+    if (text.contains("encrypted entry") || text.contains("compression method")) kind = "U";
+    if (text.startsWith("duplicate entry")) kind = "D";
+    return new IllegalArgumentException(kind + text);
+  }
+
+  long[] facts() {
+    long[] facts = new long[entries.size() * 3];
+    int at = 0;
+    for (java.util.zip.ZipEntry entry : entries) {
+      facts[at++] = entry.getSize();
+      facts[at++] = entry.getCompressedSize();
+      java.time.LocalDateTime time = entry.getTimeLocal();
+      facts[at++] = time == null ? 315532800L : time.toEpochSecond(java.time.ZoneOffset.UTC);
+    }
+    return facts;
+  }
+
+  // ZipFile does not verify checksums itself.
+  static final class Entry {
+    private final java.io.InputStream input;
+    private final java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+    private final java.util.zip.ZipEntry entry;
+    private long count;
+
+    Entry(java.io.InputStream input, java.util.zip.ZipEntry entry) {
+      this.input = input;
+      this.entry = entry;
+    }
+
+    byte[] read(int max) throws java.io.IOException {
+      byte[] bytes = new byte[Math.min(max, 65536)];
+      int size = input.read(bytes);
+      if (size < 0) {
+        if (count != entry.getSize()) throw new java.util.zip.ZipException("entry \"" + entry.getName() + "\" has the wrong size");
+        if (crc.getValue() != entry.getCrc()) throw new java.util.zip.ZipException("entry \"" + entry.getName() + "\" fails its checksum");
+        return new byte[0];
+      }
+      crc.update(bytes, 0, size);
+      count += size;
+      return size == bytes.length ? bytes : java.util.Arrays.copyOf(bytes, size);
+    }
+
+    void close() {
+      try { input.close(); } catch (java.io.IOException ignored) { }
+    }
+  }
+}
+
+final class AbleZipWriter {
+  private final java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+  private final java.util.zip.Deflater deflater;
+  private final java.util.zip.ZipOutputStream zip;
+  private final Long modified;
+
+  AbleZipWriter(int level, Long modified) {
+    this.modified = modified;
+    deflater = new java.util.zip.Deflater(level, true);
+    zip = new java.util.zip.ZipOutputStream(out) { { def.end(); def = deflater; } };
+  }
+
+  private byte[] take() {
+    byte[] bytes = out.toByteArray();
+    out.reset();
+    return bytes;
+  }
+
+  byte[] begin(String name) throws java.io.IOException {
+    java.util.zip.ZipEntry entry = new java.util.zip.ZipEntry(name);
+    entry.setTimeLocal(modified == null
+        ? java.time.LocalDateTime.now()
+        : java.time.LocalDateTime.ofEpochSecond(modified, 0, java.time.ZoneOffset.UTC));
+    if (name.endsWith("/")) {
+      entry.setMethod(java.util.zip.ZipEntry.STORED);
+      entry.setSize(0);
+      entry.setCrc(0);
+    }
+    zip.putNextEntry(entry);
+    return take();
+  }
+
+  byte[] write(byte[] bytes) throws java.io.IOException {
+    zip.write(bytes);
+    return take();
+  }
+
+  byte[] endEntry() throws java.io.IOException {
+    zip.closeEntry();
+    return take();
+  }
+
+  byte[] finish() throws java.io.IOException {
+    zip.finish();
+    return take();
+  }
+
+  void discard() { deflater.end(); }
+}
+}
+
+extern java fn zip_host_open(path: String) -> !IoHandle {
+  try { return new AbleZip(path); } catch (Exception error) { throw AbleZip.failure(error); }
+}
+
+extern java fn zip_host_names(handle: IoHandle) -> Array String {
+  return ((AbleZip) handle).entries.stream().map(java.util.zip.ZipEntry::getName).toArray(String[]::new);
+}
+
+## Size, compressed size and local time (as seconds) of each entry.
+extern java fn zip_host_facts(handle: IoHandle) -> Array i64 { return ((AbleZip) handle).facts(); }
+
+extern java fn zip_host_entry(handle: IoHandle, name: String) -> !(?IoHandle) {
+  try {
+    java.util.zip.ZipFile file = ((AbleZip) handle).file;
+    java.util.zip.ZipEntry entry = file.getEntry(name);
+    if (entry == null || !entry.getName().equals(name)) return null;
+    return new AbleZip.Entry(file.getInputStream(entry), entry);
+  } catch (Exception error) { throw AbleZip.failure(error); }
+}
+
+extern java fn zip_host_read(stream: IoHandle, max: i32) -> !Array u8 {
+  try { return ((AbleZip.Entry) stream).read(max); } catch (Exception error) { throw AbleZip.failure(error); }
+}
+
+extern java fn zip_host_close_entry(stream: IoHandle) -> void { ((AbleZip.Entry) stream).close(); }
+
+extern java fn zip_host_close(handle: IoHandle) -> !void {
+  try { ((AbleZip) handle).file.close(); } catch (Exception error) { throw AbleZip.failure(error); }
+}
+
+extern java fn zip_host_writer(level: i32, modified: ?i64) -> IoHandle { return new AbleZipWriter(level, modified); }
+
+extern java fn zip_host_begin(handle: IoHandle, name: String) -> !Array u8 {
+  try { return ((AbleZipWriter) handle).begin(name); } catch (Exception error) { throw AbleZip.failure(error); }
+}
+
+extern java fn zip_host_write(handle: IoHandle, bytes: Array u8) -> !Array u8 {
+  try { return ((AbleZipWriter) handle).write(bytes); } catch (Exception error) { throw AbleZip.failure(error); }
+}
+
+extern java fn zip_host_end_entry(handle: IoHandle) -> !Array u8 {
+  try { return ((AbleZipWriter) handle).endEntry(); } catch (Exception error) { throw AbleZip.failure(error); }
+}
+
+extern java fn zip_host_finish(handle: IoHandle) -> !Array u8 {
+  try { return ((AbleZipWriter) handle).finish(); } catch (Exception error) { throw AbleZip.failure(error); }
+}
+
+extern java fn zip_host_discard(handle: IoHandle) -> void { ((AbleZipWriter) handle).discard(); }

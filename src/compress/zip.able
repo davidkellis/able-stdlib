@@ -1,0 +1,182 @@
+package zip
+
+## Zip archives in files: list, read and extract entries with ZipArchive,
+## and write new archives with ZipWriter (zip_write.able). Zip64 archives work;
+## encrypted ones do not.
+
+import able.collections.array
+import able.compress.{CompressError, CompressErrorKind, MissingEntry, UnsafeName, decode_failure}
+import able.core.interfaces.{Error}
+import able.fs
+import able.fs.{File}
+import able.io
+import able.io.{BytesReader, Close, Closed, IOError, Reader, io_java_error}
+import able.io.path.{Path, parse::parse_path}
+import able.kernel.{Array}
+import able.time.{DateTime}
+
+## One entry of an archive. Directories are entries too, with names that end
+## in "/"; not every archive lists them. `modified` is the local time of the
+## machine that wrote it, to two seconds, not UTC.
+struct ZipEntry {
+  name: String,
+  size: i64,
+  compressed_size: i64,
+  modified: DateTime,
+  is_directory: bool
+}
+
+## An open zip archive. Close it when done, or use `with_archive`. Not safe
+## to share between tasks.
+struct ZipArchive {
+  handle: IoHandle,
+  path: String,
+  entries: Array ZipEntry
+}
+
+## Opens the zip archive at `path` and reads its list of entries. Returns
+## IOError when the file cannot be read and CompressError when it is not a
+## zip archive or needs an unsupported feature.
+fn open(path: Path | String) -> !ZipArchive {
+  native := fs.fs_path(path)
+  handle := zip_host_open(native) match {
+    case error: Error => { return zip_failure(error, native) },
+    case opened: IoHandle => opened
+  }
+  names := zip_host_names(handle)
+  facts := zip_host_facts(handle)
+  entries: Array ZipEntry := Array.with_capacity(names.len())
+  for index in 0...names.len() {
+    name := names.read_slot(index)
+    entries.push(ZipEntry {
+      name,
+      size: facts.read_slot(index * 3),
+      compressed_size: facts.read_slot(index * 3 + 1),
+      modified: DateTime.from_unix_secs(facts.read_slot(index * 3 + 2)),
+      is_directory: name.ends_with("/")
+    })
+  }
+  ZipArchive { handle, path: native, entries }
+}
+
+## Opens the archive at `path`, runs `body` with it and closes it on every
+## exit.
+fn with_archive<T>(path: Path | String, body: ZipArchive -> !T) -> !T {
+  archive := open(path)!
+  do { body(archive) } ensure { archive.close() }
+}
+
+methods ZipArchive {
+  ## The contents of the entry called `name`. Returns CompressError when
+  ## there is none, or when it is corrupt. O(size); the entry's size is known
+  ## beforehand but only as claimed by the archive.
+  fn read(self: Self, name: String) -> !Array u8 {
+    reader := self.reader(name)!
+    do { reader.read_to_end() } ensure { reader.close() }
+  }
+
+  ## A Reader of the entry called `name`, for entries too large for memory.
+  ## Close it when done; closing the archive closes it too.
+  fn reader(self: Self, name: String) -> !ZipEntryReader {
+    zip_host_entry(self.handle, name) match {
+      case nil => CompressError { kind: MissingEntry {}, message: `${self.path} has no entry "${name}"` },
+      case error: Error => zip_failure(error, self.path),
+      case stream: IoHandle => ZipEntryReader { stream, path: self.path }
+    }
+  }
+
+  ## Writes every entry below the directory `target`, creating directories
+  ## as needed and replacing files that exist. If any entry's name is unsafe
+  ## (see `is_safe_name`) nothing is written and the CompressError has kind
+  ## UnsafeName. Symbolic links in the archive become plain files; links
+  ## already in `target` are followed. An entry that fails its checksum
+  ## leaves its file behind.
+  fn extract_all(self: Self, target: Path | String) -> !void {
+    for entry in self.entries { check_name(entry.name)! }
+    root := parse_path(fs.fs_path(target))
+    fs.create_dir_all(root)!
+    for entry in self.entries {
+      place := root.join(entry.name)
+      if entry.is_directory {
+        fs.create_dir_all(place)!
+        continue
+      }
+      fs.create_dir_all(place.parent())!
+      self.extract_to(entry.name, place)!
+    }
+    void
+  }
+
+  private fn extract_to(self: Self, name: String, place: Path) -> !void {
+    reader := self.reader(name)!
+    do {
+      file := File.create(place)!
+      do {
+        io.copy(reader, file)!
+        void
+      } ensure { file.close() }
+    } ensure { reader.close() }
+  }
+}
+
+impl Close for ZipArchive {
+  fn close(self: Self) -> !void {
+    zip_host_close(self.handle) match { case error: Error => zip_failure(error, self.path), case _ => void }
+  }
+}
+
+## The contents of one entry. The end is reported only after the size and
+## checksum have been verified; otherwise the last read returns
+## CompressError.
+struct ZipEntryReader {
+  stream: IoHandle,
+  path: String
+}
+
+impl Reader for ZipEntryReader {
+  fn read(self: Self, into: Array u8, max: i32) -> !i32 {
+    if max <= 0 { return 0 }
+    zip_host_read(self.stream, max) match {
+      case error: Error => zip_failure(error, self.path),
+      case bytes: Array u8 => {
+        into.push_all(bytes)
+        bytes.len()
+      }
+    }
+  }
+}
+
+impl Close for ZipEntryReader {
+  fn close(self: Self) -> !void {
+    zip_host_close_entry(self.stream)
+    void
+  }
+}
+
+## True when an entry called `name` stays inside the directory it is
+## extracted to: the name is not empty or absolute, has no drive letter, no
+## NUL and no ".." component. Backslashes count as separators, as they are
+## on Windows.
+fn is_safe_name(name: String) -> bool {
+  path := name.replace("\\", "/")
+  if path == "" || path.starts_with("/") || path.contains("\u{0}") { return false }
+  parts := path.split("/")
+  if parts.read_slot(0).index_of_chars(":") == 1_u64 { return false }
+  !parts.contains("..")
+}
+
+private fn check_name(name: String) -> !void {
+  if is_safe_name(name) { return void }
+  CompressError { kind: UnsafeName {}, message: `unsafe zip entry name "${name}"` }
+}
+
+## The error in a host message: "I" and an encoded IO failure, or a
+## CompressError.
+private fn zip_failure(error: Error, path: String) -> Error {
+  message := error.message()
+  if message.starts_with("I") {
+    return IOError { ...io_java_error(message.substring_chars(1_u64) or { message }), path }
+  }
+  failure := decode_failure(message)
+  CompressError { ...failure, message: `${path}: ${failure.message}` }
+}

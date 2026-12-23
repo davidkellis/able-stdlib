@@ -1,0 +1,133 @@
+package zip
+
+import able.compress.{CompressOptions, TruncatedData}
+import able.core.errors.{RangeError}
+import able.core.interfaces.{Default}
+import able.io.{Writer}
+
+## How to write an archive. `level` is the compression level, 0-9 (default
+## 6). `modified` is recorded for every entry, as written; the default nil
+## means the local time at which each is added.
+struct ZipOptions {
+  level: i32,
+  modified: ?DateTime
+}
+
+impl Default for ZipOptions {
+  fn default() -> ZipOptions { ZipOptions { level: CompressOptions.default().level, modified: nil } }
+}
+
+## Writes a new zip archive to a Writer. The archive is complete only after
+## `close`. Mutable; not safe to share between tasks.
+struct ZipWriter {
+  sink: Writer,
+  file: ?File,
+  handle: IoHandle,
+  open: bool,
+  ## An entry was left half written.
+  broken: bool
+}
+
+## Creates the zip archive `path`, replacing a file that exists. Close it to
+## complete the archive, or use `with_new_archive`.
+fn create(path: Path | String, options: ?ZipOptions) -> !ZipWriter {
+  handle := new_writer_handle(options)
+  file := File.create(path)!
+  ZipWriter { sink: file, file, handle, open: true, broken: false }
+}
+
+## Creates the archive `path`, runs `body` with it and completes it. When
+## `body` returns an error or raises, the file is closed but stays
+## incomplete, so that it cannot pass for whole.
+fn with_new_archive<T>(path: Path | String, options: ?ZipOptions, body: ZipWriter -> !T) -> !T {
+  writer := create(path, options)!
+  do {
+    result := body(writer)!
+    writer.close()!
+    result
+  } ensure { writer.discard() }
+}
+
+methods ZipWriter {
+  ## Writes an archive to `sink`.
+  fn new(sink: Writer, options: ?ZipOptions) -> ZipWriter {
+    ZipWriter { sink, file: nil, handle: new_writer_handle(options), open: true, broken: false }
+  }
+
+  ## Adds a file entry holding `bytes`. Parts of `name` are separated by "/".
+  ## Returns CompressError for an unsafe name (see `is_safe_name`) or one
+  ## already added. O(n).
+  fn add(self: Self, name: String, bytes: Array u8) -> !void { self.add_from(name, BytesReader.new(bytes)) }
+
+  ## Adds a file entry holding everything left in `source`. O(n) time,
+  ## constant space. When reading or writing fails part-way, the archive
+  ## cannot be completed any more.
+  fn add_from(self: Self, name: String, source: Reader) -> !void {
+    if name.ends_with("/") { return CompressError { kind: UnsafeName {}, message: `the file name "${name}" ends in "/"` } }
+    self.begin(name)!
+    self.broken = true
+    chunk: Array u8 := Array.with_capacity(65536)
+    loop {
+      chunk.clear()
+      if source.read(chunk, 65536)! == 0 { break }
+      self.emit(zip_host_write(self.handle, chunk))!
+    }
+    self.emit(zip_host_end_entry(self.handle))!
+    self.broken = false
+    void
+  }
+
+  ## Adds a directory entry, needed only for directories that hold nothing.
+  fn add_directory(self: Self, name: String) -> !void {
+    self.begin(if name.ends_with("/") { name } else { `${name}/` })!
+    self.emit(zip_host_end_entry(self.handle))
+  }
+
+  private fn begin(self: Self, name: String) -> !void {
+    if !self.open { return IOError { kind: Closed {}, message: "the archive is closed", path: nil } }
+    if self.broken { return broken_error() }
+    check_name(name)!
+    self.emit(zip_host_begin(self.handle, name))
+  }
+
+  private fn emit(self: Self, produced: !Array u8) -> !void {
+    produced match {
+      case error: Error => decode_failure(error.message()),
+      case bytes: Array u8 => if bytes.len() == 0 { void } else { self.sink.write(bytes) }
+    }
+  }
+
+  ## Gives up on the archive: closes a file opened by `create` and leaves it
+  ## incomplete. A closed ZipWriter stays as it is.
+  fn discard(self: Self) -> void {
+    if !self.open { return }
+    self.open = false
+    zip_host_discard(self.handle)
+    self.file match { case file: File => { file.close() }, case nil => {} }
+  }
+}
+
+impl Close for ZipWriter {
+  ## Completes the archive and closes a file opened by `create`; another sink
+  ## is flushed and stays open. Closing again does nothing.
+  fn close(self: Self) -> !void {
+    if !self.open { return void }
+    do {
+      if self.broken { return broken_error() }
+      self.emit(zip_host_finish(self.handle))!
+      self.sink.flush()
+    } ensure { self.discard() }
+  }
+}
+
+private fn broken_error() -> CompressError {
+  CompressError { kind: TruncatedData {}, message: "the zip archive is incomplete: adding an entry failed" }
+}
+
+private fn new_writer_handle(options: ?ZipOptions) -> IoHandle {
+  settings := options or { ZipOptions.default() }
+  if settings.level < 0 || settings.level > 9 {
+    raise RangeError { message: `compression level ${settings.level} is out of range 0-9` }
+  }
+  zip_host_writer(settings.level, settings.modified match { case nil => nil, case time: DateTime => time.unix_secs() })
+}

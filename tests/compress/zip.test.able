@@ -1,0 +1,201 @@
+package zip_specs
+
+import able.spec.*
+import able.collections.array
+import able.compress.{CompressError, CorruptData, DuplicateEntry, MissingEntry, TruncatedData, UnsafeName, UnsupportedFeature}
+import able.compress.zip
+import able.compress.zip.{ZipArchive, ZipOptions, ZipWriter}
+import able.core.interfaces.{Error}
+import able.encoding.hex
+import able.fs
+import able.io.{BrokenPipe, BytesReader, BytesWriter, Close, IOError, NotFound, Reader, decode_utf8, string_to_bytes}
+import able.io.temp
+import able.kernel.{Array}
+import able.time.{DateTime}
+
+## Archives made with Python's zipfile, except ENCRYPTED (Info-ZIP zip -P).
+SAMPLE := "504b0304140000000800c053975d6a39e0d0070000000500000005000000612e7478744bcc29c8480400504b0304140000000800c053975d000000000200000000000000040000006469722f0300504b0304140000080800c053975d6304918f06000000040000000a0000006469722fc3a92e7478744b4a2d490400504b01021403140000000800c053975d6a39e0d00700000005000000050000000000000000000000800100000000612e747874504b01021403140000000800c053975d00000000020000000000000004000000000000000000000080012a0000006469722f504b01021403140000080800c053975d6304918f06000000040000000a000000000000000000000080014e0000006469722fc3a92e747874504b050600000000030003009d0000007c0000000000"
+## "a.txt" holds "alphb", but its checksum is that of "alpha".
+BAD_CHECKSUM := "504b0304140000000000c053975d6a39e0d0050000000500000005000000612e747874616c706862504b01021403140000000000c053975d6a39e0d00500000005000000050000000000000000000000800100000000612e747874504b0506000000000100010033000000280000000000"
+## Entries "ok.txt" and "../evil.txt".
+ESCAPING := "504b0304140000000000c053975d8316dc8c0100000001000000060000006f6b2e74787478504b0304140000000000c053975d1526dbfb01000000010000000b0000002e2e2f6576696c2e74787479504b01021403140000000000c053975d8316dc8c01000000010000000600000000000000000000008001000000006f6b2e747874504b01021403140000000000c053975d1526dbfb01000000010000000b00000000000000000000008001250000002e2e2f6576696c2e747874504b050600000000020002006d0000004f0000000000"
+BZIP2 := "504b03042e0000000c00c053975d6a39e0d02a000000050000000100000061425a683931415926535959d598fc0000008180204440002000219a68334d011e2ee48a70a120b3ab31f8504b01022e032e0000000c00c053975d6a39e0d02a0000000500000001000000000000000000000080010000000061504b050600000000010001002f000000490000000000"
+ENCRYPTED := "504b03040a00090000008c13975de5e8a25c120000000600000005000000732e7478744d97ea7aaf53450f0700aa482af3d85823de504b0708e5e8a25c1200000006000000504b01021e030a00090000008c13975de5e8a25c1200000006000000050000000000000001000000a48100000000732e747874504b0506000000000100010033000000450000000000"
+
+## Runs `body` with the path of a fresh directory and removes it afterwards.
+fn in_directory(body: String -> !void) -> !void {
+  dir := temp.dir("able-zip-")!
+  do { body(dir.path) } ensure { temp.cleanup(dir) }
+}
+
+fn save(dir: String, bytes: Array u8) -> !String {
+  path := `${dir}/test.zip`
+  fs.write_bytes(path, bytes, false)!
+  path
+}
+
+fn save_hex(dir: String, text: String) -> !String { save(dir, hex.decode(text)!) }
+
+fn kind_of<T>(result: !T) -> String {
+  result match {
+    case CompressError { kind } => kind match {
+      case _: CorruptData => "corrupt",
+      case _: TruncatedData => "truncated",
+      case _: UnsupportedFeature => "unsupported",
+      case _: UnsafeName => "unsafe",
+      case _: MissingEntry => "missing",
+      case _: DuplicateEntry => "duplicate"
+    },
+    case IOError { kind } => kind match { case _: NotFound => "not found", case _ => "io" },
+    case error: Error => error.message(),
+    case _ => "ok"
+  }
+}
+
+struct Failing {}
+
+impl Reader for Failing {
+  fn read(self: Self, into: Array u8, max: i32) -> !i32 { IOError { kind: BrokenPipe {}, message: "failed", path: nil } }
+}
+
+describe("able.compress.zip reading") { suite =>
+  suite.it("lists and reads entries") { _ctx =>
+    in_directory { dir =>
+      zip.with_archive(save_hex(dir, SAMPLE)!) { archive =>
+        lines := archive.entries.map { e => `${e.name} ${e.size} ${e.compressed_size} ${e.is_directory}` }
+        expect(lines.join(", ")).to(eq("a.txt 5 7 false, dir/ 0 2 true, dir/é.txt 4 6 false"))
+        expect(`${archive.entries.get(0)!!.modified}`).to(eq("2026-12-23T10:30:00Z"))
+        expect(decode_utf8(archive.read("a.txt")!)!).to(eq("alpha"))
+        reader := archive.reader("dir/é.txt")!
+        expect(reader.read_to_string()!).to(eq("beta"))
+        reader.close()!
+        expect(kind_of(archive.read("A.txt"))).to(eq("missing"))
+        expect(kind_of(archive.read("dir"))).to(eq("missing"))
+        void
+      }
+    }!
+  }
+
+  suite.it("reports files that are not usable archives") { _ctx =>
+    in_directory { dir =>
+      expect(kind_of(zip.open(`${dir}/absent.zip`))).to(eq("not found"))
+      expect(kind_of(zip.open(save(dir, string_to_bytes("not a zip file"))!))).to(eq("corrupt"))
+      expect(kind_of(zip.open(save(dir, [])!))).to(eq("corrupt"))
+      whole := hex.decode(SAMPLE)!
+      expect(kind_of(zip.open(save(dir, whole.slice(0, whole.len() - 30)!)!))).to(eq("corrupt"))
+      expect(kind_of(zip.open(save_hex(dir, ENCRYPTED)!))).to(eq("unsupported"))
+      expect(kind_of(zip.with_archive(save_hex(dir, BZIP2)!) { archive => archive.read("a") })).to(eq("unsupported"))
+      expect(kind_of(zip.with_archive(save_hex(dir, BAD_CHECKSUM)!) { archive => archive.read("a.txt") })).to(eq("corrupt"))
+      void
+    }!
+  }
+
+  suite.it("extracts a tree, replacing files") { _ctx =>
+    in_directory { dir =>
+      out := `${dir}/new/out`
+      zip.with_archive(save_hex(dir, SAMPLE)!) { archive =>
+        archive.extract_all(out)!
+        fs.write_text(`${out}/a.txt`, "a longer text", false)!
+        archive.extract_all(out)
+      }!
+      expect(fs.read_text(`${out}/a.txt`)!).to(eq("alpha"))
+      expect(fs.read_text(`${out}/dir/é.txt`)!).to(eq("beta"))
+      void
+    }!
+  }
+
+  suite.it("extracts nothing from an archive with an escaping name") { _ctx =>
+    in_directory { dir =>
+      out := `${dir}/out`
+      zip.with_archive(save_hex(dir, ESCAPING)!) { archive =>
+        expect(archive.entries.len()).to(eq(2))
+        expect(kind_of(archive.extract_all(out))).to(eq("unsafe"))
+        void
+      }!
+      expect(fs.exists(`${dir}/evil.txt`)).to(be_false())
+      expect(fs.exists(`${out}/ok.txt`)).to(be_false())
+      void
+    }!
+  }
+
+  suite.it("tells safe names from unsafe ones") { _ctx =>
+    for name in ["a", "a/b.txt", "dir/", "..a/b..", "a..b", "./a", "...", "ab:c/d"] { expect(`${name} ${zip.is_safe_name(name)}`).to(eq(`${name} true`)) }
+    for name in ["", "/etc/passwd", "..", "../a", "a/../../b", "a/..", "\\a", "..\\a", "a\\..\\b", "C:\\a", "c:a", "a\u{0}b"] {
+      expect(`${name} ${zip.is_safe_name(name)}`).to(eq(`${name} false`))
+    }
+  }
+}
+
+describe("able.compress.zip writing") { suite =>
+  suite.it("writes an archive that reads back") { _ctx =>
+    in_directory { dir =>
+      path := `${dir}/made.zip`
+      options := ZipOptions { ...ZipOptions.default(), modified: DateTime.new(2026, 12, 23, 10, 30, 0, 0)! }
+      zip.with_new_archive(path, options) { archive =>
+        archive.add("a.txt", string_to_bytes("alpha"))!
+        archive.add_directory("empty")!
+        archive.add_from("big/é.bin", BytesReader.new(string_to_bytes("0123456789".repeat(20000))))!
+        archive.add("none", [])
+      }!
+      zip.with_archive(path) { archive =>
+        expect(archive.entries.map({ e => e.name }).join(",")).to(eq("a.txt,empty/,big/é.bin,none"))
+        expect(`${archive.entries.get(0)!!.modified}`).to(eq("2026-12-23T10:30:00Z"))
+        expect(decode_utf8(archive.read("a.txt")!)!).to(eq("alpha"))
+        expect(archive.read("big/é.bin")!.len()).to(eq(200000))
+        expect(archive.entries.get(2)!!.compressed_size < 2000_i64).to(be_truthy())
+        expect(archive.read("none")!.len()).to(eq(0))
+        void
+      }
+    }!
+  }
+
+  suite.it("writes to any Writer") { _ctx =>
+    in_directory { dir =>
+      sink := BytesWriter.new()
+      archive := ZipWriter.new(sink)
+      archive.add("x", string_to_bytes("one"))!
+      archive.close()!
+      archive.close()!
+      zip.with_archive(save(dir, sink.to_bytes())!) { read =>
+        expect(decode_utf8(read.read("x")!)!).to(eq("one"))
+        void
+      }
+    }!
+  }
+
+  suite.it("rejects unsafe and repeated names and stays usable") { _ctx =>
+    sink := BytesWriter.new()
+    archive := ZipWriter.new(sink)
+    archive.add("x", [1_u8])!
+    expect(kind_of(archive.add("../x", []))).to(eq("unsafe"))
+    expect(kind_of(archive.add("x/", []))).to(eq("unsafe"))
+    expect(kind_of(archive.add("x", [2_u8]))).to(eq("duplicate"))
+    archive.add("y", [3_u8])!
+    archive.close()!
+    expect(kind_of(archive.add("z", []))).to(eq("io"))
+    in_directory { dir =>
+      zip.with_archive(save(dir, sink.to_bytes())!) { read =>
+        expect(read.entries.map({ e => e.name }).join(",")).to(eq("x,y"))
+        void
+      }
+    }!
+    expect(fn() { ZipWriter.new(sink, ZipOptions { ...ZipOptions.default(), level: 10 }) }).to(raise_error())
+  }
+
+  suite.it("never completes an archive after a failure") { _ctx =>
+    archive := ZipWriter.new(BytesWriter.new())
+    expect(kind_of(archive.add_from("x", Failing {}))).to(eq("io"))
+    expect(kind_of(archive.add("y", []))).to(eq("truncated"))
+    expect(kind_of(archive.close())).to(eq("truncated"))
+    in_directory { dir =>
+      path := `${dir}/half.zip`
+      failed := zip.with_new_archive(path, nil) { half =>
+        half.add("a", [1_u8])!
+        half.add("/b", [2_u8])
+      }
+      expect(kind_of(failed)).to(eq("unsafe"))
+      expect(kind_of(zip.open(path))).to(eq("corrupt"))
+      void
+    }!
+  }
+}

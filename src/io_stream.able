@@ -5,6 +5,13 @@ import able.collections.array
 import able.core.interfaces.{Error}
 import able.text.string.{String}
 
+## Something to release when done with it. Closing twice does no harm. Prefer
+## the scoped `with_` form of the resource's package, which closes on every
+## exit.
+interface Close for Self {
+  fn close(self: Self) -> !void
+}
+
 ## An unbuffered Reader and Writer over a host handle: a file, a pipe, or a
 ## standard stream. Every `read` and `write` is a host call (a system call on
 ## the Go runtimes); wrap it in BufferedReader or BufferedWriter for many
