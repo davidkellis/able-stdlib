@@ -4,7 +4,7 @@ import able.kernel.{Array, __able_char_to_codepoint, __able_char_simple_fold_nex
 import able.collections.array
 import able.core.interfaces.{Error}
 import able.core.iteration.{Iterator, IteratorEnd}
-import able.text.string.{String}
+import able.text.string.{String, Grapheme}
 import able.text.unicode_props.{is_unicode_word_char}
 
 struct AutomataError {
@@ -58,6 +58,9 @@ struct NFALineEndAnchor {}
 ## are Unicode letters, marks, decimal digits and connector punctuation when
 ## `unicode` is set, else ASCII `[0-9A-Za-z_]`.
 struct NFAWordBoundary { negated: bool, unicode: bool }
+## Zero-width boundary between extended grapheme clusters, including the
+## text's edges; `negated` holds inside a cluster.
+struct NFAGraphemeBoundary { negated: bool }
 struct NFAGroupStart { group_index: i32 }
 struct NFAGroupEnd { group_index: i32 }
 struct NFAChar { value: char }
@@ -82,6 +85,7 @@ union NFASymbol =
   NFALineStartAnchor |
   NFALineEndAnchor |
   NFAWordBoundary |
+  NFAGraphemeBoundary |
   NFAGroupStart |
   NFAGroupEnd |
   NFAChar |
@@ -183,6 +187,9 @@ fn nfa_matches(nfa: NFA, text: String) -> bool {
   pending := iter.next()
   input_end := text.len_bytes()
   offset := 0
+  tracks_graphemes := nfa_uses_graphemes(nfa)
+  graphemes := text.graphemes()
+  grapheme_end := if tracks_graphemes { next_grapheme_width(graphemes) } else { 0 }
   at_end := false
   at_line_end := false
   next_word := false
@@ -195,13 +202,18 @@ fn nfa_matches(nfa: NFA, text: String) -> bool {
       next_unicode_word = is_unicode_word_char(ch)
     }
   }
-  current := epsilon_closure(nfa, singleton_state(nfa.start_state), true, at_end, true, at_line_end, next_word, next_unicode_word)
+  current := epsilon_closure(nfa, singleton_state(nfa.start_state), true, at_end, true, at_line_end, next_word, next_unicode_word, true)
   loop {
     pending match {
       case _: IteratorEnd => { break },
       case ch: char => {
         moved := nfa_move(nfa, current, ch)
         offset = offset + utf8_width(ch)
+        at_grapheme_boundary := true
+        if tracks_graphemes {
+          at_grapheme_boundary = offset == grapheme_end
+          if at_grapheme_boundary { grapheme_end = grapheme_end + next_grapheme_width(graphemes) }
+        }
         pending = iter.next()
         at_end = false
         at_line_end = false
@@ -215,11 +227,29 @@ fn nfa_matches(nfa: NFA, text: String) -> bool {
             next_unicode_word = is_unicode_word_char(next)
           }
         }
-        current = epsilon_closure(nfa, moved, false, at_end, is_newline(ch), at_line_end, is_ascii_word_char(ch) != next_word, is_unicode_word_char(ch) != next_unicode_word)
+        current = epsilon_closure(nfa, moved, false, at_end, is_newline(ch), at_line_end, is_ascii_word_char(ch) != next_word, is_unicode_word_char(ch) != next_unicode_word, at_grapheme_boundary)
       }
     }
   }
   has_accepting_state(current, nfa.accept_states)
+}
+
+fn nfa_uses_graphemes(nfa: NFA) -> bool {
+  for transition in nfa.transitions {
+    transition.symbol match {
+      case NFAGraphemeBoundary {} => { return true },
+      case _ => {}
+    }
+  }
+  false
+}
+
+## Byte length of the next cluster; 0 at the end.
+fn next_grapheme_width(graphemes: Iterator Grapheme) -> i32 {
+  graphemes.next() match {
+    case _: IteratorEnd => 0,
+    case cluster: Grapheme => cluster.len_bytes() as i32
+  }
 }
 
 fn dfa_matches(dfa: DFA, text: String) -> bool {
@@ -278,6 +308,7 @@ fn symbol_matches(symbol: NFASymbol, ch: char) -> bool {
     case NFALineStartAnchor {} => false,
     case NFALineEndAnchor {} => false,
     case NFAWordBoundary {} => false,
+    case NFAGraphemeBoundary {} => false,
     case NFAGroupStart {} => false,
     case NFAGroupEnd {} => false,
     case NFAChar { value } => value == ch,
@@ -354,7 +385,8 @@ fn epsilon_closure(
   at_line_start: bool,
   at_line_end: bool,
   at_word_boundary: bool,
-  at_unicode_word_boundary: bool
+  at_unicode_word_boundary: bool,
+  at_grapheme_boundary: bool
 ) -> Array i32 {
   closure: Array i32 := Array.with_capacity(nfa.state_count)
   stack: Array i32 := Array.with_capacity(input_states.len())
@@ -384,7 +416,7 @@ fn epsilon_closure(
           nfa.transitions.get(transition_idx) match {
             case nil => {},
             case transition: NFATransition => {
-              if transition.from == state && boundary_transition_matches(transition.symbol, at_start, at_end, at_line_start, at_line_end, at_word_boundary, at_unicode_word_boundary) && !contains_state(closure, transition.to) {
+              if transition.from == state && boundary_transition_matches(transition.symbol, at_start, at_end, at_line_start, at_line_end, at_word_boundary, at_unicode_word_boundary, at_grapheme_boundary) && !contains_state(closure, transition.to) {
                 closure.push(transition.to)
                 stack.push(transition.to)
               }
@@ -419,7 +451,8 @@ fn boundary_transition_matches(
   at_line_start: bool,
   at_line_end: bool,
   at_word_boundary: bool,
-  at_unicode_word_boundary: bool
+  at_unicode_word_boundary: bool,
+  at_grapheme_boundary: bool
 ) -> bool {
   symbol match {
     case NFAEpsilon {} => true,
@@ -428,6 +461,7 @@ fn boundary_transition_matches(
     case NFALineStartAnchor {} => at_line_start,
     case NFALineEndAnchor {} => at_line_end,
     case NFAWordBoundary { negated, unicode } => (if unicode { at_unicode_word_boundary } else { at_word_boundary }) != negated,
+    case NFAGraphemeBoundary { negated } => at_grapheme_boundary != negated,
     case NFAGroupStart {} => true,
     case NFAGroupEnd {} => true,
     case _ => false
@@ -489,7 +523,7 @@ fn nfa_to_dfa(nfa: NFA) -> DFA {
   transitions: Array DFATransition := Array.with_capacity(16)
   queue: Array i32 := Array.with_capacity(8)
 
-  start_set := epsilon_closure(nfa, singleton_state(nfa.start_state), true, false, true, false, false, false)
+  start_set := epsilon_closure(nfa, singleton_state(nfa.start_state), true, false, true, false, false, false, true)
   start_descriptor := DFAStateDescriptor {
     id: 0,
     states: start_set,
@@ -576,7 +610,7 @@ fn process_dfa_state(
     buckets.get(bucket_idx) match {
       case nil => {},
       case bucket: DFABucket => {
-        closure := epsilon_closure(nfa, bucket.states, false, false, false, false, false, false)
+        closure := epsilon_closure(nfa, bucket.states, false, false, false, false, false, false, false)
         if closure.len() == 0 { bucket_idx = bucket_idx + 1; continue }
         ensure_descriptor(descriptors, closure, nfa, queue, descriptor.id, bucket.symbol, transitions)
       }
@@ -595,6 +629,7 @@ fn nfa_has_boundary_predicate(nfa: NFA) -> bool {
       case NFALineStartAnchor {} => { return true },
       case NFALineEndAnchor {} => { return true },
       case NFAWordBoundary {} => { return true },
+      case NFAGraphemeBoundary {} => { return true },
       case NFAGroupStart {} => { return true },
       case NFAGroupEnd {} => { return true },
       case _ => {}

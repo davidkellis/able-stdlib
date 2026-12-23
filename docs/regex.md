@@ -116,6 +116,22 @@ every pattern's Pike VM over the combined NFA at once
 (`regex_set_iter.able`), so `iter` costs O(n * m) per match for m combined
 states, and `matches` O(n * m) in all.
 
+## Grapheme mode
+
+With `RegexOptions.grapheme_mode` the units of a match are extended grapheme
+clusters (`String.graphemes()`), so matches, captures and quantifier steps
+begin and end between clusters (`regex_grapheme.able`):
+
+- `.` takes one cluster that has no U+000A (`dot_matches_newline` lifts
+  that), so `^.$` matches `e` + U+0301 and a flag;
+- literal text matches whole clusters: `e` does not match within
+  `e` + U+0301, and in a pattern `e` + U+0301 + `+` repeats that cluster;
+- a class takes a cluster all of whose scalars it contains; a negated class
+  takes every cluster its positive form does not.
+
+The mode uses the Pike VM with cluster-boundary assertions; the text is
+segmented once, O(n).
+
 ## Unicode data
 
 `able.text.unicode_props` holds the Unicode 16.0.0 general-category, script,

@@ -33,6 +33,8 @@ struct RegexScanner {
   regex: Regex,
   bytes: Array u8,
   values: Array RegexCodePoint,
+  ## `regex_cluster_starts` for `values`; empty outside `grapheme_mode`.
+  cluster_starts: Array bool,
   byte_base: i32,
   ## The scalar just before `values[0]`; nil at the start of the text.
   before: ?char,
@@ -61,6 +63,7 @@ fn regex_scanner_new(regex: Regex, haystack: String) -> RegexScanner {
     regex,
     bytes: Array.new(),
     values: Array.new(),
+    cluster_starts: Array.new(),
     byte_base: 0,
     before: nil,
     pos: 0,
@@ -148,6 +151,26 @@ fn regex_scanner_earliest_capture_start(captures: Array RegexCaptureTag, fallbac
   result
 }
 
+## Index in `values` where the last retained cluster starts; 0 if none.
+fn regex_scanner_last_cluster(scanner: RegexScanner) -> i32 {
+  idx := scanner.cluster_starts.len() - 1
+  while idx > 0 && !scanner.cluster_starts.read_slot(idx) { idx = idx - 1 }
+  if idx < 0 { 0 } else { idx }
+}
+
+## Extends `cluster_starts` over the scalars just fed, segmenting again from
+## the last cluster, which they may continue.
+fn regex_scanner_segment(scanner: RegexScanner) -> void {
+  if scanner.values.len() == 0 { return }
+  first := regex_scanner_last_cluster(scanner)
+  while scanner.cluster_starts.len() > first { scanner.cluster_starts.pop() }
+  offset := regex_scanner_local_offset(scanner, scanner.values.read_slot(first).start)
+  text := __able_String_to_builtin(slice_bytes(scanner.bytes, offset, scanner.bytes.len()))
+  for starts_cluster in regex_cluster_starts(text, regex_codepoints(text)) {
+    scanner.cluster_starts.push(starts_cluster)
+  }
+}
+
 ## The first byte a later match, capture or restart may still need.
 fn regex_scanner_retained_start(scanner: RegexScanner) -> i32 {
   result := regex_scanner_input_end(scanner)
@@ -155,6 +178,11 @@ fn regex_scanner_retained_start(scanner: RegexScanner) -> i32 {
   if scanner.found {
     if scanner.best_start < result { result = scanner.best_start }
     result = regex_scanner_earliest_capture_start(scanner.best_captures, result)
+  }
+  if scanner.cluster_starts.len() > 0 {
+    ## The next chunk may extend the last cluster.
+    last := scanner.values.read_slot(regex_scanner_last_cluster(scanner)).start
+    if last < result { result = last }
   }
   idx := 0
   while idx < scanner.roots.used {
@@ -189,6 +217,15 @@ fn regex_scanner_compact(scanner: RegexScanner) -> void {
   }
   scanner.bytes = compacted_bytes
   scanner.values = compacted_values
+  if scanner.cluster_starts.len() > 0 {
+    kept: Array bool := Array.with_capacity(compacted_values.len())
+    idx = dropped
+    while idx < scanner.cluster_starts.len() {
+      kept.push(scanner.cluster_starts.read_slot(idx))
+      idx = idx + 1
+    }
+    scanner.cluster_starts = kept
+  }
   scanner.byte_base = retained_start
   scanner.pos = scanner.pos - dropped
 }
@@ -243,6 +280,7 @@ fn regex_scanner_run(scanner: RegexScanner, eof: bool) -> void {
     at_line_start := before match { case nil => true, case ch: char => regex_is_newline(ch) }
     at_line_end := after match { case nil => false, case ch: char => regex_is_newline(ch) }
     word := if index.uses_word { regex_word_mask(before, after) } else { 0 }
+    if index.uses_clusters { word = word + regex_cluster_mask_at(scanner.cluster_starts, pos) }
 
     current := regex_scanner_value_at(values, pos)
     code := regex_char_codepoint(current)
@@ -325,6 +363,7 @@ methods RegexScanner {
       })
       value_idx = value_idx + 1
     }
+    if self.regex.options.grapheme_mode { regex_scanner_segment(self) }
     regex_scanner_run(self, false)
     regex_scanner_compact(self)
   }

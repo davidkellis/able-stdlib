@@ -1,6 +1,6 @@
 package regex
 
-import able.text.automata.{NFA, NFAWordBoundary}
+import able.text.automata.{NFA, NFAWordBoundary, NFAGraphemeBoundary}
 import able.kernel.{Array, __able_char_from_codepoint}
 
 ## RegexNFAIndex is an immutable execution plan built with a compiled regex.
@@ -11,7 +11,8 @@ import able.kernel.{Array, __able_char_from_codepoint}
 ## Bit `c` of `ascii_low[t]` (c < 64) or bit `c - 64` of `ascii_high[t]`
 ## tells whether transition `t` consumes ASCII scalar `c`, so the engines
 ## test ASCII input without evaluating classes. `uses_word` is set when
-## some transition is a `\b` or `\B` assertion.
+## some transition is a `\b` or `\B` assertion, `uses_clusters` when
+## some transition asserts a grapheme-cluster boundary.
 struct RegexNFAIndex {
   transition_offsets: Array i32,
   transition_indices: Array i32,
@@ -19,6 +20,7 @@ struct RegexNFAIndex {
   ascii_low: Array u64,
   ascii_high: Array u64,
   uses_word: bool,
+  uses_clusters: bool,
   fast: RegexFastPlan
 }
 
@@ -93,11 +95,13 @@ fn regex_nfa_transition_index(nfa: NFA) -> RegexNFAIndex {
   ascii_low: Array u64 := Array.with_capacity(nfa.transitions.len())
   ascii_high: Array u64 := Array.with_capacity(nfa.transitions.len())
   uses_word := false
+  uses_clusters := false
   idx = 0
   while idx < nfa.transitions.len() {
     symbol := nfa.transitions.read_slot(idx).symbol
     symbol match {
       case NFAWordBoundary {} => { uses_word = true },
+      case NFAGraphemeBoundary {} => { uses_clusters = true },
       case _ => {}
     }
     low := 0_u64
@@ -124,6 +128,7 @@ fn regex_nfa_transition_index(nfa: NFA) -> RegexNFAIndex {
     ascii_low,
     ascii_high,
     uses_word,
+    uses_clusters,
     fast: regex_fast_plan(nfa, offsets, indices)
   }
 }

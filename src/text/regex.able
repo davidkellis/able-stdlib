@@ -16,6 +16,8 @@ struct RegexByteSpan {
   end: i32
 }
 
+## `grapheme_mode` matches whole grapheme clusters (`String.graphemes()`)
+## instead of single scalars; see regex_grapheme.able.
 struct RegexOptions {
   case_insensitive: bool,
   multiline: bool,
@@ -161,6 +163,11 @@ union RegexError =
   RegexUnsupportedFeature |
   RegexCompileFailure
 
+## The names §14.2.1 gives these variants.
+type InvalidPattern = RegexInvalidPattern
+type UnsupportedFeature = RegexUnsupportedFeature
+type CompileFailure = RegexCompileFailure
+
 impl Error for RegexInvalidPattern {
   fn message(self: Self) -> String { self.message }
   fn cause(self: Self) -> ?Error { nil }
@@ -185,7 +192,6 @@ fn unsupported(feature: String) -> RegexUnsupportedFeature {
 
 fn validate_options(options: RegexOptions) -> ?RegexUnsupportedFeature {
   if options.unicode_case { return unsupported("unicode_case") }
-  if options.grapheme_mode { return unsupported("grapheme_mode") }
   nil
 }
 
@@ -295,6 +301,9 @@ union Replacement =
   ReplacementLiteral |
   ReplacementFunction
 
+type Literal = ReplacementLiteral
+type Function = ReplacementFunction
+
 struct RegexIter {
   haystack: String,
   regex: Regex,
@@ -342,6 +351,10 @@ struct RegexSet {
 methods Regex {
   fn compile(pattern: String) -> Regex | Error {
     Regex.compile_with_options(pattern, RegexOptions.default())
+  }
+
+  fn compile(pattern: String, options: RegexOptions) -> Regex | Error {
+    Regex.compile_with_options(pattern, options)
   }
 
   fn compile_with_options(pattern: String, options: RegexOptions) -> Regex | Error {
@@ -431,7 +444,11 @@ methods Regex {
 }
 
 fn regex_is_match(pattern: String, haystack: String) -> Result bool {
-  Regex.compile(pattern) match {
+  regex_is_match(pattern, haystack, RegexOptions.default())
+}
+
+fn regex_is_match(pattern: String, haystack: String, options: RegexOptions) -> Result bool {
+  Regex.compile_with_options(pattern, options) match {
     case err: Error => err,
     case regex: Regex => regex.is_match(haystack)
   }

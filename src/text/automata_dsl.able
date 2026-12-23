@@ -21,6 +21,7 @@ import able.text.automata.{
   NFALineStartAnchor,
   NFALineEndAnchor,
   NFAWordBoundary,
+  NFAGraphemeBoundary,
   NFAGroupStart,
   NFAGroupEnd
 }
@@ -36,6 +37,7 @@ struct AutomataNodeEndAnchor {}
 struct AutomataNodeLineStartAnchor {}
 struct AutomataNodeLineEndAnchor {}
 struct AutomataNodeWordBoundary { negated: bool, unicode: bool }
+struct AutomataNodeGraphemeBoundary { negated: bool }
 struct AutomataNodeCapture { expr: AutomataExpr, group_index: i32 }
 struct AutomataNodeLiteral { value: char }
 struct AutomataNodeSimpleFoldLiteral { value: char }
@@ -64,6 +66,7 @@ union AutomataNode =
   AutomataNodeLineStartAnchor |
   AutomataNodeLineEndAnchor |
   AutomataNodeWordBoundary |
+  AutomataNodeGraphemeBoundary |
   AutomataNodeCapture |
   AutomataNodeLiteral |
   AutomataNodeSimpleFoldLiteral |
@@ -113,6 +116,7 @@ fn clone_node(node: AutomataNode) -> AutomataNode {
     case AutomataNodeLineStartAnchor {} => AutomataNodeLineStartAnchor {},
     case AutomataNodeLineEndAnchor {} => AutomataNodeLineEndAnchor {},
     case AutomataNodeWordBoundary { negated, unicode } => AutomataNodeWordBoundary { negated, unicode },
+    case AutomataNodeGraphemeBoundary { negated } => AutomataNodeGraphemeBoundary { negated },
     case AutomataNodeCapture { expr, group_index } => AutomataNodeCapture { expr: expr.clone(), group_index },
     case AutomataNodeLiteral { value } => AutomataNodeLiteral { value },
     case AutomataNodeSimpleFoldLiteral { value } => AutomataNodeSimpleFoldLiteral { value },
@@ -304,6 +308,12 @@ methods AutomataDSL {
     AutomataExpr { node: AutomataNodeWordBoundary { negated, unicode: true } }
   }
 
+  ## Zero-width boundary between extended grapheme clusters, or a position
+  ## inside a cluster when `negated`.
+  fn grapheme_boundary(negated: bool) -> AutomataExpr {
+    AutomataExpr { node: AutomataNodeGraphemeBoundary { negated } }
+  }
+
   fn capture(expr: AutomataExpr, group_index: i32) -> AutomataExpr {
     AutomataExpr { node: AutomataNodeCapture { expr, group_index } }
   }
@@ -415,6 +425,7 @@ fn build_expr(expr: AutomataExpr, builder: NFABuilder) -> AutomataFragment {
     case AutomataNodeLineStartAnchor {} => build_line_start_anchor(builder),
     case AutomataNodeLineEndAnchor {} => build_line_end_anchor(builder),
     case AutomataNodeWordBoundary { negated, unicode } => build_word_boundary(builder, negated, unicode),
+    case AutomataNodeGraphemeBoundary { negated } => build_grapheme_boundary(builder, negated),
     case AutomataNodeCapture { expr, group_index } => build_capture(builder, expr, group_index),
     case AutomataNodeLiteral { value } => build_literal(builder, value),
     case AutomataNodeSimpleFoldLiteral { value } => build_simple_fold_literal(builder, value),
@@ -484,6 +495,15 @@ fn build_word_boundary(builder: NFABuilder, negated: bool, unicode: bool) -> Aut
   start := builder.add_state()
   accept := builder.add_state()
   builder.add_transition(start, accept, NFAWordBoundary { negated, unicode })
+  accepts: Array i32 := Array.with_capacity(1)
+  accepts.push(accept)
+  AutomataFragment { start, accepts }
+}
+
+fn build_grapheme_boundary(builder: NFABuilder, negated: bool) -> AutomataFragment {
+  start := builder.add_state()
+  accept := builder.add_state()
+  builder.add_transition(start, accept, NFAGraphemeBoundary { negated })
   accepts: Array i32 := Array.with_capacity(1)
   accepts.push(accept)
   AutomataFragment { start, accepts }
