@@ -1,9 +1,8 @@
 package hash_map
 import able.kernel.{HashMap::KernelHashMap, raw_get, raw_set, raw_remove, raw_contains, raw_size, raw_clear, raw_for_each, raw_clone, raw_stamp, raw_next_slot, raw_slot_seq, raw_slot_key, raw_slot_value}
 import able.collections.map.{Map, MapEntry}
-import able.core.interfaces.{Clone, Default, Extend, Index, IndexMut, Hash, Eq}
+import able.core.interfaces.{Clone, Default, Error, Extend, Index, IndexMut, Hash, Eq}
 import able.core.iteration.{Iterable, Iterator, IteratorEnd}
-import able.core.errors.{IndexError}
 
 ## A mutable hash map (the kernel HashMap). Keys need Hash + Eq. Iteration
 ## currently follows insertion order. Lookups and removals take O(1)
@@ -77,10 +76,18 @@ impl Map K V for HashMap K V {
   fn len(self: Self) -> i32 { self.raw_size() }
 }
 
+## What `map[key]` returns or raises when the map has no `key`.
+struct MissingKeyError K { key: K }
+
+impl Error for MissingKeyError K {
+  fn message(self: Self) -> String { `key ${self.key} is not in the map` }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
 impl Index K V for HashMap K V {
   fn get(self: Self, key: K) -> !V {
     self.raw_get(key) match {
-      case nil => IndexError { index: -1, length: self.raw_size() },
+      case nil => MissingKeyError { key: key },
       case value: V => value
     }
   }
