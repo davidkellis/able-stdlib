@@ -30,11 +30,12 @@ Or, if you don't have a manifest, run `able setup` to install the stdlib globall
 - **math** — float functions (trigonometric, exponential, logarithmic, pow, rounding) on the host math library, constants (`PI`, `E`, `INFINITY`, `NAN`, `EPSILON`), `gcd`/`lcm`/`isqrt`
 - **time** — `Duration`, monotonic `Instant`, wall-clock `SystemTime`, UTC `DateTime` with ISO 8601 formatting/parsing, `sleep`
 - **json** — parse and write JSON (`parse`, `stringify`, `stringify_pretty`); integers stay exact
-- **crypto** — `md5`, `sha1`, `sha256`, `sha512` digests and `hmac`
+- **crypto** — `md5`, `sha1`, `sha256`, `sha512` digests and `hmac`; `random` secure bytes and unbiased integers; [docs/crypto.md](docs/crypto.md)
 - **hash** — `crc32`
 - **encoding** — `base64` (standard and URL-safe), `hex`, `url` percent-encoding, `csv` (RFC 4180, streaming), `toml` (TOML 1.0); [docs/encoding.md](docs/encoding.md)
 - **compress** — `gzip`, `zlib` and `deflate` over byte arrays and streams, `zip` archives; [docs/compress.md](docs/compress.md)
 - **random** — `Random`: seedable xoshiro256** generator (`seeded`, entropy-seeded `default`/`from_entropy`), full-width integers, `next_f64` in [0, 1), unbiased `int_in`/`below`, `float_in`, `shuffle`, `choose`
+- **uuid** — `Uuid`: `parse`, `to_string`, random `v4`, time-ordered `v7`
 - **net** — `IpAddr`/`SocketAddr`, DNS lookup, `TcpListener`/`TcpStream`, `UdpSocket`; `net.url` (`Url` parse/format, query params); `net.http` (HTTP/1.1 `Server` with `Router`, `Client` over the host HTTP stack with HTTPS)
 
 ## Usage

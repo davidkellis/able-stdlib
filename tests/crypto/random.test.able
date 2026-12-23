@@ -1,0 +1,64 @@
+package crypto_random_specs
+
+import able.spec.*
+import able.collections.array
+import able.crypto.random
+import able.kernel.{Array}
+
+describe("able.crypto.random") { suite =>
+  suite.it("fills byte arrays of the requested length") { _ctx =>
+    expect(random.bytes(0).len()).to(eq(0))
+    expect(random.bytes(33).len()).to(eq(33))
+    ## Two equal draws of 128 bits would be a broken source.
+    expect(random.bytes(16) == random.bytes(16)).to(be_false())
+    expect(fn() { random.bytes(-1) }).to(raise_error())
+  }
+
+  suite.it("uses every byte value") { _ctx =>
+    seen: Array i32 := Array.new()
+    for _ in 0...256 { seen.push(0) }
+    for byte in random.bytes(100000) {
+      index := byte as i32
+      seen.write_slot(index, seen.read_slot(index) + 1)
+    }
+    ## Each count is near 390.6 (standard deviation 19.7); allow 10 of them.
+    expect(seen.all { n => n > 190 && n < 590 }).to(be_truthy())
+  }
+
+  suite.it("draws integers evenly from the range") { _ctx =>
+    counts := [0, 0, 0, 0, 0]
+    for _ in 0...50000 {
+      index := (random.int_in(-2_i64, 3_i64) + 2) as i32
+      counts.write_slot(index, counts.read_slot(index) + 1)
+    }
+    ## Each is near 10000 (standard deviation 89.4); allow 10 of them.
+    expect(counts.all { n => n > 9100 && n < 10900 }).to(be_truthy())
+  }
+
+  ## With bound 3 * 2^62, taking the remainder of a 64-bit draw would put half
+  ## of the results, not a third, below 2^62.
+  suite.it("has no modulo bias") { _ctx =>
+    bound := 0xC000000000000000_u64
+    small := 0
+    for _ in 0...30000 {
+      draw := random.below(bound)
+      if draw >= bound { expect(draw).to(eq(0_u64)) }
+      if draw < 0x4000000000000000_u64 { small = small + 1 }
+    }
+    ## Near 10000 (standard deviation 81.6).
+    expect(small > 9180 && small < 10820).to(be_truthy())
+  }
+
+  suite.it("handles the ends of the ranges") { _ctx =>
+    low := (-9223372036854775807_i64) - 1
+    high := 9223372036854775807_i64
+    expect(random.below(1_u64)).to(eq(0_u64))
+    expect(random.int_in(high - 1, high)).to(eq(high - 1))
+    negative := 0
+    for _ in 0...1000 { if random.int_in(low, high) < 0 { negative = negative + 1 } }
+    ## Near 500 (standard deviation 15.8).
+    expect(negative > 340 && negative < 660).to(be_truthy())
+    expect(fn() { random.below(0_u64) }).to(raise_error())
+    expect(fn() { random.int_in(5_i64, 5_i64) }).to(raise_error())
+  }
+}

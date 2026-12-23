@@ -1,0 +1,53 @@
+package random
+
+## Unpredictable random bytes and integers from the operating system's secure
+## generator (Java SecureRandom), for keys, tokens and passwords. For
+## simulations, shuffling and repeatable sequences use the faster, seedable
+## `able.random`. Safe to call from any task.
+
+import able.core.errors.{RangeError}
+import able.kernel.{Array}
+
+prelude java {
+final class AbleSecureRandom {
+  static final java.security.SecureRandom SOURCE = new java.security.SecureRandom();
+}
+}
+
+extern java fn secure_bytes(count: i32) -> Array u8 {
+  byte[] bytes = new byte[count];
+  AbleSecureRandom.SOURCE.nextBytes(bytes);
+  return bytes;
+}
+
+extern java fn secure_i64() -> i64 { return AbleSecureRandom.SOURCE.nextLong(); }
+
+## `count` random bytes. Raises RangeError when `count` is negative. O(count).
+fn bytes(count: i32) -> Array u8 {
+  if count < 0 { raise RangeError { message: "crypto.random.bytes: count must not be negative" } }
+  secure_bytes(count)
+}
+
+## 64 random bits. O(1).
+fn next_u64() -> u64 { secure_i64() as u64 }
+
+## A uniform u64 in [0, bound), without modulo bias: draws from the
+## incomplete last multiple of `bound` are rejected, fewer than one in two.
+## Raises RangeError when `bound` is 0. O(1) expected.
+fn below(bound: u64) -> u64 {
+  if bound == 0_u64 { raise RangeError { message: "crypto.random.below: bound must be positive" } }
+  ## 2^64 mod bound draws are too many; skip that many at the low end.
+  excess := (0xFFFFFFFFFFFFFFFF_u64 - bound + 1_u64) % bound
+  loop {
+    draw := next_u64()
+    if draw >= excess { return draw % bound }
+  }
+}
+
+## A uniform i64 in the half-open range [lo, hi), as `Random.int_in`. Raises
+## RangeError unless lo < hi. O(1) expected.
+fn int_in(lo: i64, hi: i64) -> i64 {
+  if lo >= hi { raise RangeError { message: "crypto.random.int_in: lo must be less than hi" } }
+  span := (hi as u64).wrapping_sub(lo as u64)
+  (lo as u64).wrapping_add(below(span)) as i64
+}

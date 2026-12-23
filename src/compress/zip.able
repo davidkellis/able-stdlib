@@ -13,6 +13,7 @@ import able.io
 import able.io.{BytesReader, Close, Closed, IOError, Reader, io_java_error}
 import able.io.path.{Path, parse::parse_path}
 import able.kernel.{Array}
+import able.text.string.{String}
 import able.time.{DateTime}
 
 ## One entry of an archive. Directories are entries too, with names that end

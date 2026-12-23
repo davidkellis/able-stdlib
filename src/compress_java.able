@@ -6,6 +6,7 @@ package compress
 
 import able.core.interfaces.{Error}
 import able.kernel.{Array}
+import able.text.string.{String}
 
 prelude java {
 final class AbleDeflater {

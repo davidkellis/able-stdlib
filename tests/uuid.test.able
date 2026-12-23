@@ -1,0 +1,108 @@
+package uuid_specs
+
+import able.spec.*
+import able.collections.array
+import able.collections.hash_set.{HashSet}
+import able.core.interfaces.{Error}
+import able.kernel.{Array}
+import able.time.{SystemTime}
+import able.uuid.{Uuid, UuidError}
+
+fn parsed(text: String) -> Uuid { Uuid.parse(text)!! }
+
+## The bits that RFC 9562 fixes to 10 in every UUID made here.
+fn variant(id: Uuid) -> i32 { (id.low .>> 62) as i32 }
+
+describe("able.uuid") { suite =>
+  ## The test vectors of RFC 9562, appendix A.
+  suite.it("parses and prints the vectors of RFC 9562") { _ctx =>
+    for text in [
+      "c232ab00-9414-11ec-b3c8-9f6bdeced846",
+      "5df41881-3aed-3515-88a7-2f4a814cf09e",
+      "919108f7-52d1-4320-9bac-f847db4148a8",
+      "2ed6657d-e927-568b-95e1-2665a8aea6a2",
+      "1ec9414c-232a-6b00-b3c8-9f6bdeced846",
+      "017f22e2-79b0-7cc3-98c4-dc0c0c07398f"
+    ] {
+      expect(`${parsed(text)}`).to(eq(text))
+    }
+    expect(parsed("919108f7-52d1-4320-9bac-f847db4148a8").version()).to(eq(4))
+    v7 := parsed("017F22E2-79B0-7CC3-98C4-DC0C0C07398F")
+    expect(v7.version()).to(eq(7))
+    expect(v7.to_string()).to(eq("017f22e2-79b0-7cc3-98c4-dc0c0c07398f"))
+    ## The vector's time is Tuesday, February 22, 2022 2:22:22 PM GMT-05:00.
+    expect(SystemTime.from_unix_millis((v7.high .>> 16) as i64).to_iso8601()).to(eq("2022-02-22T19:22:22Z"))
+  }
+
+  suite.it("rejects other text") { _ctx =>
+    for text in [
+      "",
+      "919108f7",
+      "919108f752d143209bacf847db4148a8",
+      "919108f7-52d1-4320-9bac-f847db4148a",
+      "919108f7-52d1-4320-9bac-f847db4148a80",
+      "919108f75-2d1-4320-9bac-f847db4148a8",
+      "919108f7-52d1-4320-9bac-f847db4148ag",
+      "919108f7-52d1-4320-9bac-f847db4148é",
+      "919108f7-52d1-4320-9bac-f847-b4148a8",
+      " 919108f7-52d1-4320-9bac-f847db4148a8",
+      "{919108f7-52d1-4320-9bac-f847db4148a8}",
+      "919108f7_52d1_4320_9bac_f847db4148a8"
+    ] {
+      message := Uuid.parse(text) match { case error: UuidError => error.message, case _ => "accepted" }
+      expect(message).to(eq(`"${text}" is not a UUID`))
+    }
+  }
+
+  suite.it("converts to and from bytes") { _ctx =>
+    id := parsed("00112233-4455-6677-8899-aabbccddeeff")
+    bytes := id.to_bytes()
+    expect(bytes == [0x00_u8, 0x11_u8, 0x22_u8, 0x33_u8, 0x44_u8, 0x55_u8, 0x66_u8, 0x77_u8, 0x88_u8, 0x99_u8, 0xaa_u8, 0xbb_u8, 0xcc_u8, 0xdd_u8, 0xee_u8, 0xff_u8]).to(be_truthy())
+    expect(Uuid.from_bytes(bytes) == id).to(be_truthy())
+    expect(`${Uuid.zero()}`).to(eq("00000000-0000-0000-0000-000000000000"))
+    expect(fn() { Uuid.from_bytes([1_u8]) }).to(raise_error())
+  }
+
+  suite.it("compares and hashes by value") { _ctx =>
+    a := parsed("7fffffff-ffff-ffff-ffff-ffffffffffff")
+    b := parsed("80000000-0000-0000-0000-000000000000")
+    c := parsed("80000000-0000-0000-8000-000000000000")
+    expect(a < b && b < c && c > a).to(be_truthy())
+    expect(a == parsed("7FFFFFFF-ffff-ffff-ffff-ffffffffffff")).to(be_truthy())
+    seen: HashSet Uuid := HashSet.new()
+    expect(seen.add(a)).to(be_truthy())
+    expect(seen.add(parsed(`${a}`))).to(be_false())
+    expect(seen.contains(b)).to(be_false())
+  }
+
+  suite.it("makes distinct random version 4 values") { _ctx =>
+    seen: HashSet Uuid := HashSet.new()
+    ones := 0_u64
+    zeros := 0_u64
+    for _ in 0...1000 {
+      id := Uuid.v4()
+      expect(id.version()).to(eq(4))
+      expect(variant(id)).to(eq(2))
+      seen.add(id)
+      ones = ones .| id.high
+      zeros = zeros .| (id.high .^ 0xFFFFFFFFFFFFFFFF_u64)
+    }
+    expect(seen.len()).to(eq(1000))
+    ## Every bit but the version's takes both values.
+    expect(ones .| 0xF000_u64).to(eq(0xFFFFFFFFFFFFFFFF_u64))
+    expect(zeros .| 0xF000_u64).to(eq(0xFFFFFFFFFFFFFFFF_u64))
+  }
+
+  suite.it("makes increasing version 7 values that carry the time") { _ctx =>
+    before := SystemTime.now().unix_millis()
+    last := Uuid.v7()
+    expect((last.high .>> 16) as i64 >= before).to(be_truthy())
+    for _ in 0...20000 {
+      id := Uuid.v7()
+      if !(last < id) || id.version() != 7 || variant(id) != 2 { expect(`${id}`).to(eq(`something above ${last}`)) }
+      last = id
+    }
+    ## The clock may be overtaken only when a millisecond's values run out.
+    expect((last.high .>> 16) as i64 <= SystemTime.now().unix_millis()).to(be_truthy())
+  }
+}
