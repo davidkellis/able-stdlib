@@ -88,6 +88,11 @@ interface Apply Args Result for T {
   fn apply(self: Self, args: Args) -> Result;
 }
 
+## A function of one argument is an Apply value itself.
+impl Apply A R for (A -> R) {
+  fn apply(self: Self, input: A) -> R { self(input) }
+}
+
 ## Indexing protocol used by [] (bounds errors raise IndexError).
 interface Index Idx Output for T {
   fn get(self: Self, idx: Idx) -> !Output;
