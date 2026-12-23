@@ -30,22 +30,22 @@ struct File {
 
 methods File {
   ## Opens an existing file for reading.
-  fn open(path: Path | String) -> IOError | File {
+  fn open(path: Path | String) -> !File {
     File.open_with(path, read_only(), nil)
   }
 
   ## Opens a file for writing, creating it or emptying an existing one.
-  fn create(path: Path | String) -> IOError | File {
+  fn create(path: Path | String) -> !File {
     File.open_with(path, write_only(true, true), nil)
   }
 
   ## Opens a file for appending, creating it if needed.
-  fn append(path: Path | String) -> IOError | File {
+  fn append(path: Path | String) -> !File {
     File.open_with(path, append_only(true), nil)
   }
 
   ## Opens a file with explicit flags and creation mode (default 0o644).
-  fn open_with(path: Path | String, flags: FsOpenFlags, mode: ?FsMode) -> IOError | File {
+  fn open_with(path: Path | String, flags: FsOpenFlags, mode: ?FsMode) -> !File {
     native := fs_path(path)
     File { handle: fs_open(native, flags, mode)!, path: native }
   }
@@ -53,7 +53,7 @@ methods File {
   ## Moves the position to `offset` bytes from `from` and returns the new
   ## position from the start. A position before the start is InvalidInput.
   ## Seeking past the end is allowed; a later write fills the gap with zeros.
-  fn seek(self: Self, offset: i64, from: SeekFrom) -> IOError | i64 {
+  fn seek(self: Self, offset: i64, from: SeekFrom) -> !i64 {
     whence := from match {
       case SeekStart => 0,
       case SeekCurrent => 1,
@@ -63,22 +63,22 @@ methods File {
   }
 
   ## Moves back to the start of the file.
-  fn rewind(self: Self) -> IOError | void {
+  fn rewind(self: Self) -> !void {
     fs_seek(self.handle, 0_i64, 0)!
     void
   }
 
   ## The current position, in bytes from the start.
-  fn position(self: Self) -> IOError | i64 { fs_seek(self.handle, 0_i64, 1) }
+  fn position(self: Self) -> !i64 { fs_seek(self.handle, 0_i64, 1) }
 
   ## The file's current size in bytes.
-  fn size(self: Self) -> IOError | i64 { fs_handle_size(self.handle) }
+  fn size(self: Self) -> !i64 { fs_handle_size(self.handle) }
 
   ## Metadata for the file's path.
-  fn metadata(self: Self) -> IOError | FsMetadata { fs_metadata(self.path, true) }
+  fn metadata(self: Self) -> !FsMetadata { fs_metadata(self.path, true) }
 
   ## Forces written data to stable storage (fsync).
-  fn sync(self: Self) -> IOError | void { io.try_flush(self.handle) }
+  fn sync(self: Self) -> !void { io.try_flush(self.handle) }
 
   ## Closes the file. A second close returns a Closed error.
   fn close(self: Self) -> IOError | void { io.try_close(self.handle) }

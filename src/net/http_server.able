@@ -48,12 +48,12 @@ struct Server {
 
 methods Server {
   ## Listens on `addr` with the default options.
-  fn bind(addr: SocketAddr, handler: Request -> Response) -> NetError | Server {
+  fn bind(addr: SocketAddr, handler: Request -> Response) -> !Server {
     Server.bind_with(addr, handler, ServerOptions.default())
   }
 
   ## Listens on `addr` with `options`.
-  fn bind_with(addr: SocketAddr, handler: Request -> Response, options: ServerOptions) -> NetError | Server {
+  fn bind_with(addr: SocketAddr, handler: Request -> Response, options: ServerOptions) -> !Server {
     listener := TcpListener.bind(addr)!
     Server { listener, handler, options }
   }
@@ -63,7 +63,7 @@ methods Server {
 
   ## Accepts connections until `close`, handling each in its own task.
   ## Returns void after `close`, or the error that stopped accepting.
-  fn serve(self: Self) -> NetError | void {
+  fn serve(self: Self) -> !void {
     handler := self.handler
     options := self.options
     loop {
@@ -84,7 +84,7 @@ methods Server {
 
   ## Stops accepting; `serve` then returns. Open connections finish their
   ## current request and close when idle.
-  fn close(self: Self) -> NetError | void { self.listener.close() }
+  fn close(self: Self) -> !void { self.listener.close() }
 }
 
 ## Bytes read from a connection and not yet consumed: buffer[start, len).

@@ -221,11 +221,11 @@ impl Iterator RegexSetMatch for RegexSetIter {
 }
 
 methods RegexSet {
-  fn compile(patterns: Array String) -> RegexSet | Error {
+  fn compile(patterns: Array String) -> !RegexSet {
     RegexSet.compile_with_options(patterns, RegexOptions.default())
   }
 
-  fn compile_with_options(patterns: Array String, options: RegexOptions) -> RegexSet | Error {
+  fn compile_with_options(patterns: Array String, options: RegexOptions) -> !RegexSet {
     compiled: Array Regex := Array.with_capacity(patterns.len())
     idx := 0
     loop {

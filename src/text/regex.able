@@ -208,7 +208,7 @@ fn invalid_pattern(message: String, start: i32, end: i32) -> RegexInvalidPattern
   RegexInvalidPattern { message, span: Span { start: to_u64(start), end: to_u64(end) } }
 }
 
-fn parse_expression(pattern: String, options: RegexOptions) -> RegexParsedExpression | Error {
+fn parse_expression(pattern: String, options: RegexOptions) -> !RegexParsedExpression {
   parse_regex_expression(pattern, options)
 }
 
@@ -349,15 +349,15 @@ struct RegexSet {
 }
 
 methods Regex {
-  fn compile(pattern: String) -> Regex | Error {
+  fn compile(pattern: String) -> !Regex {
     Regex.compile_with_options(pattern, RegexOptions.default())
   }
 
-  fn compile(pattern: String, options: RegexOptions) -> Regex | Error {
+  fn compile(pattern: String, options: RegexOptions) -> !Regex {
     Regex.compile_with_options(pattern, options)
   }
 
-  fn compile_with_options(pattern: String, options: RegexOptions) -> Regex | Error {
+  fn compile_with_options(pattern: String, options: RegexOptions) -> !Regex {
     validate_options(options) match {
       case err: RegexUnsupportedFeature => err,
       case nil => parse_expression(pattern, options) match {
@@ -379,7 +379,7 @@ methods Regex {
     }
   }
 
-  fn from_builder(builder: RegexBuilder, options: RegexOptions) -> Regex | Error {
+  fn from_builder(builder: RegexBuilder, options: RegexOptions) -> !Regex {
     validate_options(options) match {
       case err: RegexUnsupportedFeature => err,
       case nil => {

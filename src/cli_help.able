@@ -1,0 +1,113 @@
+package cli
+
+## Usage lines and help text.
+
+import able.kernel.{Array}
+import able.collections.array
+import able.text.string.{String}
+
+private struct CliHelpRow { left: String, text: String }
+
+methods CliCommand {
+  ## The usage line: "Usage: greet [OPTIONS] NAME [FILE]...".
+  fn usage(self: Self) -> String {
+    line := `Usage: ${self.full_name()} [OPTIONS]`
+    for spec in self.specs {
+      if !spec.positional && spec.required { line = `${line} ${spec.label()} ${spec.value_name}` }
+    }
+    for spec in self.specs {
+      if spec.positional { line = `${line} ${positional_usage(spec)}` }
+    }
+    if self.commands.len() > 0 { `${line} COMMAND` } else { line }
+  }
+
+  ## The text `--help` prints, without a final newline: what the command is
+  ## about, the usage line, and a table of its arguments, options (its
+  ## parents' options separately) and subcommands. A help string may span
+  ## several lines.
+  fn help(self: Self) -> String {
+    sections: Array String := [self.usage()]
+    if self.about != "" { sections = [self.about, self.usage()] }
+    arguments: Array CliHelpRow := Array.new()
+    for spec in self.specs {
+      if spec.positional { arguments.push(CliHelpRow { left: spec.value_name, text: spec_help(spec) }) }
+    }
+    options := option_rows(self)
+    add_builtin(self, options, "h", "help", "Show this help")
+    if self.version_text != nil { add_builtin(self, options, "V", "version", "Show the version") }
+    commands: Array CliHelpRow := Array.new()
+    for child in self.commands { commands.push(CliHelpRow { left: child.name, text: child.about }) }
+
+    add_section(sections, "Arguments", arguments)
+    add_section(sections, "Options", options)
+    ancestor := self.parent
+    while ancestor != nil {
+      if command: CliCommand := ancestor {
+        add_section(sections, `Options of ${command.full_name()}`, option_rows(command))
+        ancestor = command.parent
+      }
+    }
+    add_section(sections, "Commands", commands)
+    sections.join("\n\n")
+  }
+}
+
+private fn positional_usage(spec: CliSpec) -> String {
+  name := if spec.required { spec.value_name } else { `[${spec.value_name}]` }
+  if spec.many { `${name}...` } else { name }
+}
+
+private fn option_rows(command: CliCommand) -> Array CliHelpRow {
+  rows: Array CliHelpRow := Array.new()
+  for spec in command.specs {
+    if !spec.positional {
+      rows.push(CliHelpRow { left: option_names(spec.short, spec.long, spec.value_name), text: spec_help(spec) })
+    }
+  }
+  rows
+}
+
+## Adds a built-in option under the names that no declared option has taken.
+private fn add_builtin(command: CliCommand, rows: Array CliHelpRow, short: String, long: String, text: String) -> void {
+  free_short := if find_option(command, short, false) == nil { short } else { "" }
+  free_long := if find_option(command, long, true) == nil { long } else { "" }
+  if free_short != "" || free_long != "" { rows.push(CliHelpRow { left: option_names(free_short, free_long, ""), text }) }
+}
+
+private fn option_names(short: String, long: String, value_name: String) -> String {
+  names := if long == "" { `-${short}` } elsif short == "" { `    --${long}` } else { `-${short}, --${long}` }
+  if value_name == "" { names } else { `${names} ${value_name}` }
+}
+
+private fn spec_help(spec: CliSpec) -> String {
+  text := spec.help
+  if spec.default_text != nil { text = `${text} [default: ${spec.default_text or { "" }}]` }
+  if spec.env_name != nil { text = `${text} [env: ${spec.env_name or { "" }}]` }
+  if !spec.positional && spec.required { text = `${text} (required)` }
+  if !spec.positional && spec.many { text = `${text} (repeatable)` }
+  text.trim_start()
+}
+
+## Appends a titled two-column table; names too long for the first column get
+## their text on the next line.
+private fn add_section(sections: Array String, title: String, rows: Array CliHelpRow) -> void {
+  if rows.len() == 0 { return }
+  width := 0_u64
+  for row in rows {
+    len := row.left.len_chars()
+    if len > width && len <= 28_u64 { width = len }
+  }
+  lines: Array String := [`${title}:`]
+  indent := " ".repeat(width + 4_u64)
+  for row in rows {
+    text := row.text.replace("\n", `\n${indent}`)
+    if text == "" {
+      lines.push(`  ${row.left}`)
+    } elsif row.left.len_chars() > width {
+      lines.push(`  ${row.left}\n${indent}${text}`)
+    } else {
+      lines.push(`  ${row.left.pad_end_chars(width, ' ')}  ${text}`)
+    }
+  }
+  sections.push(lines.join("\n"))
+}

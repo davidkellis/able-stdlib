@@ -1,0 +1,332 @@
+package cli_specs
+
+import able.spec.*
+import able.cli.*
+import able.collections.array
+import able.core.interfaces.{Error}
+import able.kernel.{Array}
+import able.net.url.{Url}
+import able.numbers.parse
+import able.os
+
+fn kind_name(kind: CliErrorKind) -> String {
+  kind match {
+    case HelpRequested => "help",
+    case VersionRequested => "version",
+    case UnknownOption => "unknown option",
+    case UnknownCommand => "unknown command",
+    case MissingValue => "missing value",
+    case UnexpectedValue => "unexpected value",
+    case InvalidValue => "invalid value",
+    case MissingArgument => "missing argument",
+    case UnexpectedArgument => "unexpected argument",
+    case UsageProblem => "usage",
+    case InvalidDeclaration => "declaration"
+  }
+}
+
+fn failure(cmd: CliCommand, args: Array String) -> CliError {
+  cmd.parse(args) match {
+    case problem: CliError => problem,
+    case problem: Error => { raise problem },
+    case _ => { raise cmd.usage_error(`expected ${args.join(" ")} to fail`) }
+  }
+}
+
+## "kind|argument|message" of the error that parsing `args` gives.
+fn summary(cmd: CliCommand, args: Array String) -> String {
+  problem := failure(cmd, args)
+  `${kind_name(problem.kind)}|${problem.argument}|${problem.message}`
+}
+
+fn declaration_message(declare: () -> void) -> String {
+  do { declare(); "accepted" } rescue {
+    case problem: CliError => `${kind_name(problem.kind)}: ${problem.message}`
+  }
+}
+
+describe("able.cli values") { suite =>
+  suite.it("reads long and short options in every form") { _ctx =>
+    cmd := CliCommand.new("tool", "")
+    count := cmd.option("-n, --count N", "", i32.parse)
+    out := cmd.option("--out FILE", "")
+    expect(cmd.parse(["--count", "3", "--out", "a b"])!!.get(count)).to(eq(3))
+    expect(cmd.parse(["--count=3"])!!.get(count)).to(eq(3))
+    expect(cmd.parse(["-n", "3"])!!.get(count)).to(eq(3))
+    expect(cmd.parse(["-n3"])!!.get(count)).to(eq(3))
+    expect(cmd.parse(["--out=a=b"])!!.get(out)).to(eq("a=b"))
+    expect(cmd.parse(["--out="])!!.get(out)).to(eq(""))
+    expect(cmd.parse(["--out", ""])!!.get(out)).to(eq(""))
+    expect(cmd.parse(["--out", "-"])!!.get(out)).to(eq("-"))
+    expect(cmd.parse(["--out=--count"])!!.get(out)).to(eq("--count"))
+    expect(cmd.parse(["--count", "-3"])!!.get(count)).to(eq(-3))
+    expect(cmd.parse(["-n1", "-n2"])!!.get(count)).to(eq(2))
+    expect(cmd.parse(Array.new())!!.get(count)).to(be_nil())
+  }
+
+  suite.it("reads flags, clusters and counts") { _ctx =>
+    cmd := CliCommand.new("tar", "")
+    extract := cmd.flag("-x, --extract", "")
+    verbose := cmd.flag("-v", "")
+    long_only := cmd.flag("--keep", "")
+    file := cmd.option("-f, --file FILE", "")
+    args := cmd.parse(["-xvvf", "a.tar", "-v"])!!
+    expect(args.get(extract)).to(eq(true))
+    expect(args.count(verbose)).to(eq(3))
+    expect(args.get(long_only)).to(eq(false))
+    expect(args.get(file)).to(eq("a.tar"))
+    expect(cmd.parse(["-xfa.tar", "--keep"])!!.get(file)).to(eq("a.tar"))
+  }
+
+  suite.it("mixes positional arguments with options and honours --") { _ctx =>
+    cmd := CliCommand.new("grep", "")
+    ignore := cmd.flag("-i", "")
+    pattern := cmd.arg("PATTERN", "")
+    files := cmd.arg("FILE", "").many()
+    args := cmd.parse(["a", "-i", "x", "-", "--", "-i", "--", "--help"])!!
+    expect(args.get(ignore)).to(eq(true))
+    expect(args.get(pattern)).to(eq("a"))
+    expect(args.get(files)).to(eq(["x", "-", "-i", "--", "--help"]))
+    expect(args.count(ignore)).to(eq(1))
+    expect(cmd.parse(["a"])!!.get(files).len()).to(eq(0))
+  }
+
+  suite.it("takes negative numbers as arguments unless a digit is an option") { _ctx =>
+    cmd := CliCommand.new("add", "")
+    terms := cmd.arg("N", "", f64.parse).many()
+    expect(cmd.parse(["-5", "-.5", "2"])!!.get(terms)).to(eq([-5.0, -0.5, 2.0]))
+    head := CliCommand.new("head", "")
+    five := head.flag("-5", "")
+    expect(head.parse(["-5"])!!.get(five)).to(eq(true))
+  }
+
+  suite.it("shares positional arguments out like cp and seq") { _ctx =>
+    cp := CliCommand.new("cp", "")
+    sources := cp.arg("SOURCE", "").many().required()
+    target := cp.arg("TARGET", "")
+    args := cp.parse(["a", "b", "c"])!!
+    expect(args.get(sources)).to(eq(["a", "b"]))
+    expect(args.get(target)).to(eq("c"))
+    expect(summary(cp, ["a"])).to(eq("missing argument|SOURCE|missing argument SOURCE"))
+    expect(summary(cp, Array.new())).to(eq("missing argument|SOURCE|missing argument SOURCE"))
+
+    seq := CliCommand.new("seq", "")
+    first := seq.arg("FIRST", "", i32.parse).default("1")
+    last := seq.arg("LAST", "", i32.parse)
+    step := seq.arg("STEP", "", i32.parse).optional()
+    one := seq.parse(["9"])!!
+    expect(one.get(first)).to(eq(1))
+    expect(one.get(last)).to(eq(9))
+    expect(one.get(step)).to(be_nil())
+    three := seq.parse(["2", "9", "3"])!!
+    expect(three.get(first)).to(eq(2))
+    expect(three.get(step)).to(eq(3))
+  }
+
+  suite.it("collects repeated options and parses custom types") { _ctx =>
+    cmd := CliCommand.new("fetch", "")
+    headers := cmd.option("-H, --header LINE", "").many()
+    format := cmd.option("--format F", "", one_of(["text", "json"])).default("text")
+    url := cmd.arg("URL", "", Url.parse)
+    args := cmd.parse(["-H", "a: 1", "http://example.com/x", "--header=b: 2"])!!
+    expect(args.get(headers)).to(eq(["a: 1", "b: 2"]))
+    expect(args.get(format)).to(eq("text"))
+    expect(args.get(url).host).to(eq("example.com"))
+    expect(summary(cmd, ["--format", "xml", "http://h/"])).to(
+      eq("invalid value|--format|invalid value \"xml\" for --format: expected one of text, json"))
+  }
+
+  suite.it("prefers the command line to the environment to the default") { _ctx =>
+    cmd := CliCommand.new("serve", "")
+    port := cmd.option("--port N", "", i32.parse).default("80").env("ABLE_CLI_SPEC_PORT")
+    host := cmd.option("--host NAME", "").env("ABLE_CLI_SPEC_HOST").required()
+    os.set_env("ABLE_CLI_SPEC_HOST", "h")
+    os.unset_env("ABLE_CLI_SPEC_PORT")!
+    expect(cmd.parse(Array.new())!!.get(port)).to(eq(80))
+    os.set_env("ABLE_CLI_SPEC_PORT", "81")
+    expect(cmd.parse(Array.new())!!.get(port)).to(eq(81))
+    expect(cmd.parse(["--port", "82"])!!.get(port)).to(eq(82))
+    expect(cmd.parse(Array.new())!!.get(host)).to(eq("h"))
+    os.set_env("ABLE_CLI_SPEC_PORT", "")
+    expect(cmd.parse(Array.new())!!.get(port)).to(eq(80))
+    os.set_env("ABLE_CLI_SPEC_PORT", "x")
+    expect(failure(cmd, Array.new()).message).to(
+      eq("invalid value \"x\" for --port (from ABLE_CLI_SPEC_PORT): invalid digit in i32 literal: \"x\""))
+    os.unset_env("ABLE_CLI_SPEC_PORT")!
+    os.unset_env("ABLE_CLI_SPEC_HOST")!
+    expect(summary(cmd, Array.new())).to(eq("missing argument|--host|missing option --host"))
+  }
+}
+
+describe("able.cli errors") { suite =>
+  suite.it("names the offending argument") { _ctx =>
+    cmd := CliCommand.new("tool", "")
+    cmd.option("-n, --count N", "", i32.parse)
+    cmd.flag("-l, --loud", "")
+    cmd.arg("NAME", "").optional()
+    expect(summary(cmd, ["--cuont=3"])).to(eq("unknown option|--cuont|unknown option --cuont"))
+    expect(summary(cmd, ["-lz"])).to(eq("unknown option|-z|unknown option -z"))
+    expect(summary(cmd, ["--version"])).to(eq("unknown option|--version|unknown option --version"))
+    expect(summary(cmd, ["--count"])).to(eq("missing value|--count|option --count needs a value (N)"))
+    expect(summary(cmd, ["-n", "-l"])).to(eq("missing value|-n|option -n needs a value (N)"))
+    expect(summary(cmd, ["-n", "--"])).to(eq("missing value|-n|option -n needs a value (N)"))
+    expect(summary(cmd, ["--loud=yes"])).to(eq("unexpected value|--loud|option --loud does not take a value"))
+    expect(summary(cmd, ["-l=yes"])).to(eq("unexpected value|-l|option -l does not take a value"))
+    expect(summary(cmd, ["-nx"])).to(eq("invalid value|-n|invalid value \"x\" for -n: invalid digit in i32 literal: \"x\""))
+    expect(summary(cmd, ["a", "b", "c"])).to(eq("unexpected argument|b|unexpected argument \"b\""))
+  }
+
+  suite.it("keeps the parser's error as the cause and has the usage exit codes") { _ctx =>
+    cmd := CliCommand.new("tool", "").version("2.0")
+    cmd.arg("N", "", i32.parse)
+    bad := failure(cmd, ["x"])
+    cause := bad.cause() match { case nil => "none", case problem: Error => problem.message() }
+    expect(cause).to(eq("invalid digit in i32 literal: \"x\""))
+    expect(bad.exit_code()).to(eq(2))
+    expect(bad.usage).to(eq("Usage: tool [OPTIONS] N"))
+    expect(failure(cmd, ["--help"]).exit_code()).to(eq(0))
+    version := failure(cmd, ["-V"])
+    expect(version.exit_code()).to(eq(0))
+    expect(version.message).to(eq("tool 2.0"))
+    expect(cmd.usage_error("no").exit_code()).to(eq(2))
+  }
+
+  suite.it("raises for wrong declarations") { _ctx =>
+    expect(declaration_message({ => CliCommand.new("t", "").flag("loud", "") })).to(eq("declaration: invalid option names \"loud\""))
+    expect(declaration_message({ => CliCommand.new("t", "").flag("-lo", "") })).to(eq("declaration: invalid option names \"-lo\""))
+    expect(declaration_message({ => CliCommand.new("t", "").flag("", "") })).to(eq("declaration: invalid option names \"\""))
+    expect(declaration_message({ => CliCommand.new("t", "").option("--n=N", "") })).to(eq("declaration: invalid option names \"--n=N\""))
+    expect(declaration_message({ => CliCommand.new("t", "").option("--count", "") })).to(
+      eq("declaration: option \"--count\" needs a value name, as in \"--count VALUE\""))
+    expect(declaration_message({ => CliCommand.new("t", "").flag("--loud N", "") })).to(eq("declaration: flag \"--loud N\" cannot have a value name"))
+    expect(declaration_message({ => CliCommand.new("t", "").option("--n N", "", i32.parse).default("x") })).to(
+      eq("declaration: invalid default \"x\" for --n: invalid digit in i32 literal: \"x\""))
+    expect(declaration_message({ =>
+      cmd := CliCommand.new("t", "")
+      cmd.flag("-l, --loud", "")
+      cmd.flag("-l", "")
+    })).to(eq("declaration: -l is already declared"))
+    expect(declaration_message({ =>
+      cmd := CliCommand.new("t", "")
+      cmd.arg("A", "").many()
+      cmd.arg("B", "").many()
+    })).to(eq("declaration: only one positional argument can be many()"))
+    expect(declaration_message({ =>
+      cmd := CliCommand.new("t", "")
+      cmd.arg("A", "")
+      cmd.command("add", "")
+    })).to(eq("declaration: a command with positional arguments cannot have subcommands"))
+  }
+}
+
+describe("able.cli commands and help") { suite =>
+  suite.it("parses nested subcommands") { _ctx =>
+    git := CliCommand.new("git", "").version("1")
+    verbose := git.flag("-v, --verbose", "")
+    remote := git.command("remote", "")
+    add := remote.command("add", "")
+    name := add.arg("NAME", "")
+    fetch := add.flag("-f, --fetch", "")
+    status := git.command("status", "")
+    short := status.flag("-s", "")
+
+    args := git.parse(["-v", "remote", "add", "-f", "origin", "--verbose"])!!
+    expect(args.is_command(add)).to(eq(true))
+    expect(args.is_command(remote)).to(eq(true))
+    expect(args.is_command(status)).to(eq(false))
+    expect(args.get(name)).to(eq("origin"))
+    expect(args.get(fetch)).to(eq(true))
+    expect(args.get(short)).to(eq(false))
+    expect(args.count(verbose)).to(eq(2))
+
+    expect(summary(git, ["status", "-f"])).to(eq("unknown option|-f|unknown option -f"))
+    expect(summary(git, ["-s", "status"])).to(eq("unknown option|-s|unknown option -s"))
+    expect(summary(git, ["remote", "drop"])).to(eq("unknown command|drop|unknown command \"drop\""))
+    expect(summary(git, ["remote"])).to(eq("missing argument|COMMAND|missing command"))
+    expect(failure(git, ["remote", "add"]).usage).to(eq("Usage: git remote add [OPTIONS] NAME"))
+    expect(failure(git, ["remote", "add"]).command).to(eq("git remote add"))
+    expect(failure(git, ["status", "--version"]).message).to(eq("git 1"))
+    expect({ => git.parse(["status"])!!.get(name) }).to(raise_error_with_message("NAME was read, but command \"git remote add\" was not given"))
+  }
+
+  suite.it("writes help") { _ctx =>
+    cmd := CliCommand.new("greet", "Greets people").version("1.0")
+    cmd.option("-n, --count N", "Times to greet", i32.parse).default("1").env("COUNT")
+    cmd.option("--out FILE", "Where to write").required()
+    cmd.option("-H LINE", "Extra line").many()
+    cmd.option("--a-rather-long-option-name VALUE", "Two\nlines")
+    cmd.arg("NAME", "Who to greet")
+    cmd.arg("MORE", "Others").many()
+    expected := [
+      "Greets people",
+      "",
+      "Usage: greet [OPTIONS] --out FILE NAME [MORE]...",
+      "",
+      "Arguments:",
+      "  NAME  Who to greet",
+      "  MORE  Others",
+      "",
+      "Options:",
+      "  -n, --count N   Times to greet [default: 1] [env: COUNT]",
+      "      --out FILE  Where to write (required)",
+      "  -H LINE         Extra line (repeatable)",
+      "      --a-rather-long-option-name VALUE",
+      "                  Two",
+      "                  lines",
+      "  -h, --help      Show this help",
+      "  -V, --version   Show the version"
+    ].join("\n")
+    expect(cmd.help()).to(eq(expected))
+    expect(failure(cmd, ["--help", "--bogus"]).message).to(eq(expected))
+    expect(kind_name(failure(cmd, ["-h"]).kind)).to(eq("help"))
+  }
+
+  suite.it("lists subcommands and the options of parent commands") { _ctx =>
+    tool := CliCommand.new("tool", "")
+    tool.option("-h, --host NAME", "Server")
+    run := tool.command("run", "Runs it")
+    tool.command("stop", "Stops it")
+    expect(tool.help()).to(eq([
+      "Usage: tool [OPTIONS] COMMAND",
+      "",
+      "Options:",
+      "  -h, --host NAME  Server",
+      "      --help       Show this help",
+      "",
+      "Commands:",
+      "  run   Runs it",
+      "  stop  Stops it"
+    ].join("\n")))
+    expect(failure(tool, ["run", "--help"]).message).to(eq([
+      "Runs it",
+      "",
+      "Usage: tool run [OPTIONS]",
+      "",
+      "Options:",
+      "      --help  Show this help",
+      "",
+      "Options of tool:",
+      "  -h, --host NAME  Server"
+    ].join("\n")))
+    expect(tool.parse(["run", "-h", "x"])!!.is_command(run)).to(eq(true))
+  }
+}
+
+describe("Type.parse for numbers") { suite =>
+  suite.it("parses each type and rejects what its parse function rejects") { _ctx =>
+    expect(i8.parse("-128")!!).to(eq(-128_i8))
+    expect(i16.parse("32767")!!).to(eq(32767_i16))
+    expect(i32.parse("+42")!!).to(eq(42))
+    expect(i64.parse("9223372036854775807")!!).to(eq(9223372036854775807_i64))
+    expect(i128.parse("-1")!!).to(eq(-1_i128))
+    expect(u8.parse("255")!!).to(eq(255_u8))
+    expect(u16.parse("65535")!!).to(eq(65535_u16))
+    expect(u32.parse("4294967295")!!).to(eq(4294967295_u32))
+    expect(u64.parse("18446744073709551615")!!).to(eq(18446744073709551615_u64))
+    expect(u128.parse("0")!!).to(eq(0_u128))
+    expect(f32.parse("0.5")!!).to(eq(0.5_f32))
+    expect(f64.parse("1e3")!!).to(eq(1000.0))
+    expect({ => i32.parse(" 1")!! }).to(raise_error_with_message("invalid digit in i32 literal: \" 1\""))
+    expect({ => u8.parse("256")!! }).to(raise_error_with_message("value out of range for u8: \"256\""))
+  }
+}

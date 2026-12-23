@@ -1,0 +1,75 @@
+package log
+
+## Turning a record into its line, without the final newline.
+
+import able.kernel.{Array}
+import able.collections.array
+import able.json.{JsonArray, JsonError, JsonObject, JsonObjectEntry, JsonString, JsonValue, stringify}
+import able.text.string.{String}
+import able.time.{SystemTime, zero_pad}
+
+private fn format_record(format: LogFormat, time: ?SystemTime, level: LogLevel, message: String, fields: Array JsonObjectEntry) -> String {
+  format match {
+    case LogText => text_record(time, level, message, fields),
+    case LogJson => json_record(time, level, message, fields)
+  }
+}
+
+private fn text_record(time: ?SystemTime, level: LogLevel, message: String, fields: Array JsonObjectEntry) -> String {
+  parts: Array String := Array.with_capacity(fields.len() + 3)
+  if moment: SystemTime := time { parts.push(timestamp(moment)) }
+  parts.push(level.name().to_upper().pad_end_chars(5, ' '))
+  parts.push(if message.chars().any { c => c.is_control() } { quoted(message) } else { message })
+  for field in fields { parts.push(`${bare_or_quoted(field.key)}=${text_value(field.entry_value)}`) }
+  parts.join(" ")
+}
+
+private fn json_record(time: ?SystemTime, level: LogLevel, message: String, fields: Array JsonObjectEntry) -> String {
+  entries: Array JsonObjectEntry := Array.with_capacity(fields.len() + 3)
+  if moment: SystemTime := time { entries.push(text_entry("time", timestamp(moment))) }
+  entries.push(text_entry("level", level.name()))
+  entries.push(text_entry("message", message))
+  for field in fields { entries.push(field) }
+  stringify(JsonObject { object_entries: entries }) match {
+    case line: String => line,
+    case _: JsonError => {
+      ## Some field holds a NaN or infinity inside an array or object. Log
+      ## what is wrong with it rather than lose the record.
+      safe := entries.map { entry => JsonObjectEntry { key: entry.key, entry_value: writable(entry.entry_value) } }
+      stringify(JsonObject { object_entries: safe })!!
+    }
+  }
+}
+
+private fn text_entry(key: String, value: String) -> JsonObjectEntry {
+  JsonObjectEntry { key, entry_value: JsonString { string_value: value } }
+}
+
+private fn writable(value: JsonValue) -> JsonValue {
+  stringify(value) match {
+    case problem: JsonError => JsonString { string_value: problem.message },
+    case _: String => value
+  }
+}
+
+## RFC 3339 in UTC with exactly three fraction digits, so that lines align.
+private fn timestamp(time: SystemTime) -> String {
+  seconds := SystemTime.from_unix_secs(time.unix_secs()).to_iso8601()
+  millis := time.unix_millis() - time.unix_secs() * 1000
+  `${seconds.strip_suffix("Z") or { seconds }}.${zero_pad(millis, 3)}Z`
+}
+
+private fn text_value(value: JsonValue) -> String {
+  value match {
+    case JsonString { string_value } => bare_or_quoted(string_value),
+    case other => stringify(writable(other))!!
+  }
+}
+
+## `text` itself when it reads as one word, otherwise as a JSON string.
+private fn bare_or_quoted(text: String) -> String {
+  special := text == "" || text.chars().any { c => c == ' ' || c == '"' || c == '=' || c.is_control() }
+  if special { quoted(text) } else { text }
+}
+
+private fn quoted(text: String) -> String { stringify(JsonString { string_value: text })!! }

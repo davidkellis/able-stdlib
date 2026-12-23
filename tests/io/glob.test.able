@@ -1,0 +1,226 @@
+package glob_specs
+
+import able.spec.*
+import able.collections.array
+import able.core.interfaces.{Error}
+import able.core.iteration.{IteratorEnd}
+import able.fs
+import able.io.{IOError}
+import able.io.glob.{Glob, GlobError, GlobOptions}
+import able.io.path
+import able.io.path.{Path}
+import able.io.temp
+import able.kernel.{Array}
+import able.text.string.{String}
+
+fn matches(pattern: String, name: String) -> bool { Glob.parse(pattern)!!.matches(name) }
+
+fn hidden(pattern: String) -> Glob { Glob.with_options(pattern, GlobOptions { match_hidden: true })!! }
+
+## The files `glob` finds below `root`, relative to it, sorted and joined.
+fn found(glob: Glob, root: String) -> String {
+  names: Array String := Array.new()
+  for file in glob.walk(root)!! { names.push(file.relative_to(path.parse(root)).to_string()) }
+  names.sort()
+  names.join("|")
+}
+
+fn make_tree() -> !String {
+  root := temp.dir("able-glob-")!.path
+  files := [
+    "README.md", ".env", "src/main.able", "src/util.able", "src/main.md", "src/a/x.able", "src/a/y.txt",
+    "src/a/b/z.able", "src/a/b/z.md", "src/a/b/.hid.able", "src/c/1.log", "src/c/12.log", "src/c/a-b.log",
+    "docs/[x].md", "docs/guide.md", ".git/config", ".git/objects/o.able"
+  ]
+  for file in files { fs.write_text(`${root}/${file}`, "", true)! }
+  fs.create_dir(`${root}/empty`)!
+  fs.symlink("../src/a", `${root}/docs/link`)!
+  fs.symlink("guide.md", `${root}/docs/alias.md`)!
+  fs.symlink("nowhere", `${root}/docs/dangling.md`)!
+  root
+}
+
+describe("able.io.glob matching") { suite =>
+  suite.it("matches within one segment") { _ctx =>
+    expect(matches("*.able", "main.able")).to(eq(true))
+    expect(matches("*.able", "src/main.able")).to(eq(false))
+    expect(matches("src/*", "src/a/b")).to(eq(false))
+    expect(matches("f?o", "foo")).to(eq(true))
+    expect(matches("f?o", "f/o")).to(eq(false))
+    expect(matches("?", "é")).to(eq(true))
+    expect(matches("[a-c]1", "b1")).to(eq(true))
+    expect(matches("[!a-c]1", "b1")).to(eq(false))
+    expect(matches("\\*", "*")).to(eq(true))
+    expect(matches("\\*", "x")).to(eq(false))
+    expect(matches("Main", "main")).to(eq(false))
+    expect(matches("*.able", "main.able.bak")).to(eq(false))
+    expect(matches("[^a-c]x", "dx")).to(eq(true))
+    expect(matches("[]]", "]")).to(eq(true))
+    expect(matches("*a*b*c", "xaybzc")).to(eq(true))
+    expect(matches("*a*b*c", "xaybz")).to(eq(false))
+  }
+
+  suite.it("matches ** as any number of directories") { _ctx =>
+    expect(matches("**", "a")).to(eq(true))
+    expect(matches("**", "a/b/c")).to(eq(true))
+    expect(matches("**/c", "c")).to(eq(true))
+    expect(matches("**/c", "a/b/c")).to(eq(true))
+    expect(matches("**/c", "a/b/cc")).to(eq(false))
+    expect(matches("a/**", "a/b/c")).to(eq(true))
+    expect(matches("a/**", "a")).to(eq(false))
+    expect(matches("a/**/z", "a/z")).to(eq(true))
+    expect(matches("a/**/z", "a/b/c/z")).to(eq(true))
+    expect(matches("a/**/**/z", "a/z")).to(eq(true))
+    expect(matches("a/**/b/**/c", "a/x/b/y/b/z/c")).to(eq(true))
+    expect(matches("a/**/b/**/c", "a/x/y/c")).to(eq(false))
+    expect(matches("x**y", "x1/2y")).to(eq(false))
+  }
+
+  suite.it("expands alternatives") { _ctx =>
+    expect(matches("*.{able,md}", "a.md")).to(eq(true))
+    expect(matches("*.{able,md}", "a.txt")).to(eq(false))
+    expect(matches("{src,tests}/**/*.able", "tests/io/x.able")).to(eq(true))
+    expect(matches("{a/b,c}/d", "a/b/d")).to(eq(true))
+    expect(matches("{a/b,c}/d", "a/d")).to(eq(false))
+    expect(matches("a{,.bak}", "a")).to(eq(true))
+    expect(matches("a{b,c{d,e}}f", "acef")).to(eq(true))
+    expect(matches("a{b,c{d,e}}f", "acf")).to(eq(false))
+    expect(matches("{a,b}{1,2}", "b1")).to(eq(true))
+    expect(matches("{a}", "a")).to(eq(true))
+    expect(matches("\\{a,b}", "{a,b}")).to(eq(true))
+    expect(matches("[{,}]", ",")).to(eq(true))
+    expect(matches("{[,],b}", ",")).to(eq(true))
+    expect(matches("a,b}", "a,b}")).to(eq(true))
+  }
+
+  suite.it("leaves hidden names to patterns that ask for them") { _ctx =>
+    expect(matches("*", ".env")).to(eq(false))
+    expect(matches("?env", ".env")).to(eq(false))
+    expect(matches("[.]env", ".env")).to(eq(false))
+    expect(matches(".*", ".env")).to(eq(true))
+    expect(matches("**/x", ".git/x")).to(eq(false))
+    expect(matches("**/.git/x", "a/.git/x")).to(eq(true))
+    expect(hidden("*").matches(".env")).to(eq(true))
+    expect(hidden("**/x").matches("a/.git/x")).to(eq(true))
+    expect(hidden("?env").matches(".env")).to(eq(true))
+    expect(hidden(".*").matches("env")).to(eq(false))
+  }
+
+  suite.it("compares whole paths, relative or absolute") { _ctx =>
+    expect(matches("./a//b/", "a/b")).to(eq(true))
+    expect(matches("a/b", "./a//b")).to(eq(true))
+    expect(matches("/usr/*", "/usr/bin")).to(eq(true))
+    expect(matches("/usr/*", "usr/bin")).to(eq(false))
+    expect(matches("**", "/usr")).to(eq(false))
+    expect(Glob.parse("/usr/**")!.matches(path.parse("/usr/lib/x"))).to(eq(true))
+    expect(Glob.parse("src/*.able")!.matches(path.parse("src/x/../y.able"))).to(eq(true))
+    expect(matches("a", "")).to(eq(false))
+  }
+
+  suite.it("rejects malformed patterns") { _ctx =>
+    expect({ => Glob.parse("a/[b")!! }).to(raise_error_with_message("invalid glob pattern \"a/[b\": unclosed ["))
+    expect({ => Glob.parse("[a/b]")!! }).to(raise_error_with_message("invalid glob pattern \"[a/b]\": unclosed ["))
+    expect({ => Glob.parse("{a,{b}")!! }).to(raise_error_with_message("invalid glob pattern \"{a,{b}\": unclosed {"))
+    expect({ => Glob.parse("")!! }).to(raise_error_with_message("invalid glob pattern \"\": it names no file"))
+    expect({ => Glob.parse("/")!! }).to(raise_error_with_message("invalid glob pattern \"/\": it names no file"))
+    expect({ => Glob.parse("{/a,b}")!! }).to(raise_error_with_message("invalid glob pattern \"{/a,b}\": it mixes absolute and relative alternatives"))
+    many := "{0,1,2,3,4,5,6,7,8,9}".repeat(3_u64)
+    expect(Glob.parse(many)!.matches("905")).to(eq(true))
+    expect({ => Glob.parse(`${many}{a,b}`)!! }).to(raise_error_with_message(`invalid glob pattern "${many}{a,b}": more than 1000 alternatives`))
+  }
+}
+
+describe("able.io.glob walking") { suite =>
+  ## Expected lists: bash 5 with globstar, directories removed.
+  suite.it("finds the files bash finds") { _ctx =>
+    root := make_tree()!
+    cases: Array (Array String) := [
+      ["*", "README.md"],
+      ["**", "README.md|docs/[x].md|docs/alias.md|docs/guide.md|src/a/b/z.able|src/a/b/z.md|src/a/x.able|src/a/y.txt|src/c/1.log|src/c/12.log|src/c/a-b.log|src/main.able|src/main.md|src/util.able"],
+      ["**/*", "README.md|docs/[x].md|docs/alias.md|docs/guide.md|src/a/b/z.able|src/a/b/z.md|src/a/x.able|src/a/y.txt|src/c/1.log|src/c/12.log|src/c/a-b.log|src/main.able|src/main.md|src/util.able"],
+      ["**/*.able", "src/a/b/z.able|src/a/x.able|src/main.able|src/util.able"],
+      ["src/**/*.able", "src/a/b/z.able|src/a/x.able|src/main.able|src/util.able"],
+      ["src/*/*", "src/a/x.able|src/a/y.txt|src/c/1.log|src/c/12.log|src/c/a-b.log"],
+      ["src/**/b/**", "src/a/b/z.able|src/a/b/z.md"],
+      ["**/z.*", "src/a/b/z.able|src/a/b/z.md"],
+      [".*", ".env"],
+      [".git/**", ".git/config|.git/objects/o.able"],
+      ["**/.*", ".env|src/a/b/.hid.able"],
+      ["**/.hid.*", "src/a/b/.hid.able"],
+      ["src/c/?.log", "src/c/1.log"],
+      ["src/c/[0-9]*.log", "src/c/1.log|src/c/12.log"],
+      ["src/c/[!0-9]*", "src/c/a-b.log"],
+      ["docs/\\[x\\].md", "docs/[x].md"],
+      ["docs/[[]x].md", "docs/[x].md"],
+      ["docs/*", "docs/[x].md|docs/alias.md|docs/guide.md"],
+      ["docs/link/*.able", "docs/link/x.able"],
+      ["README.md", "README.md"],
+      ["./src//main.*", "src/main.able|src/main.md"],
+      ["src/a**e/x", ""],
+      ["empty/*", ""],
+      ["**/a/**/z.md", "src/a/b/z.md"],
+      ["src", ""],
+      ["src/{main,util}.able", "src/main.able|src/util.able"],
+      ["{src,docs}/**/*.md", "docs/[x].md|docs/alias.md|docs/guide.md|src/a/b/z.md|src/main.md"],
+      ["src/{a/b,c}/*", "src/a/b/z.able|src/a/b/z.md|src/c/1.log|src/c/12.log|src/c/a-b.log"],
+      ["{README,src/main}{.md,.able}", "README.md|src/main.able|src/main.md"],
+      ["src/{main.{able,md},c/{1,12}.log}", "src/c/1.log|src/c/12.log|src/main.able|src/main.md"],
+      ["src/a/{,b/}*.able", "src/a/b/z.able|src/a/x.able"],
+      ["src/c/{1,x}.log", "src/c/1.log"]
+    ]
+    do {
+      for row in cases {
+        pattern := row.read_slot(0)
+        expect(`${pattern}: ${found(Glob.parse(pattern)!!, root)}`).to(eq(`${pattern}: ${row.read_slot(1)}`))
+      }
+    } ensure { fs.remove_all(root)!! }
+  }
+
+  suite.it("walks in order, from any root, with hidden files on request") { _ctx =>
+    root := make_tree()!
+    do {
+      ordered := Glob.parse("{docs,src}/**/{x,z,main}.able")!.walk(path.parse(root))!.map({ file => file.basename() }).to_array()
+      expect(ordered).to(eq(["z.able", "x.able", "main.able"]))
+      expect(found(Glob.parse("b/*.able")!, `${root}/src/a`)).to(eq("b/z.able"))
+      expect(found(Glob.parse(`${root}/src/*.md`)!, root)).to(eq("src/main.md"))
+      expect(found(hidden("**/*.able"), root)).to(eq(".git/objects/o.able|src/a/b/.hid.able|src/a/b/z.able|src/a/x.able|src/main.able|src/util.able"))
+      elsewhere := Glob.parse(`${root}/src/*.md`)!.walk("/nowhere")!.map({ file => file.to_string() }).to_array()
+      expect(elsewhere).to(eq([`${root}/src/main.md`]))
+      closed := Glob.parse("**")!.walk(root)!
+      closed.next()
+      closed.close()
+      expect(closed.next() match { case _: IteratorEnd => true, case _ => false }).to(eq(true))
+    } ensure { fs.remove_all(root)!! }
+  }
+
+  suite.it("reports a missing root but not a missing directory in the pattern") { _ctx =>
+    root := make_tree()!
+    do {
+      expect(found(Glob.parse("missing/*.md")!, root)).to(eq(""))
+      expect(found(Glob.parse("README.md/x")!, root)).to(eq(""))
+      failed := { pattern: String => Glob.parse(pattern)!!.walk(`${root}/missing`) match { case _: IOError => true, case _ => false } }
+      expect(failed("*")).to(eq(true))
+      expect(failed("src/*")).to(eq(true))
+    } ensure { fs.remove_all(root)!! }
+  }
+
+  suite.it("lists only directories that can hold a match") { _ctx =>
+    root := make_tree()!
+    locked := `${root}/src/c`
+    fs.set_permissions(locked, 0o000)!
+    walk_all := { pattern: String => do { found(Glob.parse(pattern)!!, root) } rescue { case problem: IOError => "IOError" } }
+    do {
+      ## src/c cannot be listed, so reaching it raises.
+      expect(walk_all("src/a/**/*.able")).to(eq("src/a/b/z.able|src/a/x.able"))
+      expect(walk_all("src/*.able")).to(eq("src/main.able|src/util.able"))
+      expect(walk_all("{src/a,docs}/*.*")).to(eq("docs/[x].md|docs/alias.md|docs/guide.md|src/a/x.able|src/a/y.txt"))
+      expect(walk_all("*/a/*.txt")).to(eq("src/a/y.txt"))
+      expect(walk_all("src/**/*.txt")).to(eq("IOError"))
+      skipped := Glob.parse("src/**/*.txt")!.walk(root)!.ignore_errors().map({ file => file.basename() }).to_array()
+      expect(skipped).to(eq(["y.txt"]))
+    } ensure {
+      fs.set_permissions(locked, 0o755)!!
+      fs.remove_all(root)!!
+    }
+  }
+}

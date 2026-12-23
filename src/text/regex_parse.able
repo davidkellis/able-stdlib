@@ -489,7 +489,7 @@ fn parse_regex_alternation(
   }
 }
 
-fn parse_regex_expression(pattern: String, options: RegexOptions) -> RegexParsedExpression | Error {
+fn parse_regex_expression(pattern: String, options: RegexOptions) -> !RegexParsedExpression {
   chars := regex_codepoints(pattern)
   capture_infos: Array RegexCaptureInfo := Array.new()
   flags := RegexParseFlags {

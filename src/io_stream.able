@@ -33,7 +33,7 @@ methods Stream {
   fn stderr() -> Stream { Stream { handle: io_stderr() } }
 
   ## Closes the handle. A second close returns a Closed error.
-  fn close(self: Self) -> IOError | void { io_close(self.handle) }
+  fn close(self: Self) -> !void { io_close(self.handle) }
 }
 
 impl Reader for Stream {

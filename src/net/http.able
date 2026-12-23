@@ -11,7 +11,7 @@ import able.core.interfaces.{Error}
 import able.core.iteration.{Iterable, Iterator}
 import able.text.string.{String}
 import able.net.{SocketAddr}
-import able.net.url.{Url, UrlError}
+import able.net.url.{Url}
 
 struct InvalidUrl {}
 struct ConnectionFailed {}
@@ -180,7 +180,7 @@ methods Request {
     if bytes_start_with(bytes, "http://") || bytes_start_with(bytes, "https://") {
       Url.parse(self.target) match {
         case url: Url => { return if url.path == "" { "/" } else { url.path } },
-        case _: UrlError => { return "/" }
+        case _: Error => { return "/" }
       }
     }
     end := bytes.len()
@@ -197,7 +197,7 @@ methods Request {
   fn query(self: Self) -> ?String {
     Url.parse(self.target) match {
       case url: Url => url.query,
-      case _: UrlError => nil
+      case _: Error => nil
     }
   }
 
@@ -205,12 +205,12 @@ methods Request {
   fn query_param(self: Self, name: String) -> ?String {
     Url.parse(self.target) match {
       case url: Url => url.query_param(name),
-      case _: UrlError => nil
+      case _: Error => nil
     }
   }
 
   ## The body as UTF-8 text.
-  fn body_text(self: Self) -> HttpError | String { utf8_text(self.body) }
+  fn body_text(self: Self) -> !String { utf8_text(self.body) }
 }
 
 ## An HTTP response. Mutable: `header` adds a field and returns the
@@ -252,7 +252,7 @@ methods Response {
   fn is_success(self: Self) -> bool { self.status >= 200 && self.status < 300 }
 
   ## The body as UTF-8 text.
-  fn body_text(self: Self) -> HttpError | String { utf8_text(self.body) }
+  fn body_text(self: Self) -> !String { utf8_text(self.body) }
 }
 
 ## The standard reason phrase for `status` ("Not Found"), or "" when

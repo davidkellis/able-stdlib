@@ -1,0 +1,65 @@
+package parse
+
+## `Type.parse` for the primitive numbers: `i32.parse("42")`. Each accepts
+## exactly the text of the matching `parse_<type>` function and returns its
+## NumberParseError. Import `able.numbers.parse` to use them. O(n).
+
+methods i8 {
+  ## Parses a decimal i8.
+  fn parse(text: String) -> !i8 { parse_i8(text) }
+}
+
+methods i16 {
+  ## Parses a decimal i16.
+  fn parse(text: String) -> !i16 { parse_i16(text) }
+}
+
+methods i32 {
+  ## Parses a decimal i32.
+  fn parse(text: String) -> !i32 { parse_i32(text) }
+}
+
+methods i64 {
+  ## Parses a decimal i64.
+  fn parse(text: String) -> !i64 { parse_i64(text) }
+}
+
+methods i128 {
+  ## Parses a decimal i128.
+  fn parse(text: String) -> !i128 { parse_i128(text) }
+}
+
+methods u8 {
+  ## Parses a decimal u8.
+  fn parse(text: String) -> !u8 { parse_u8(text) }
+}
+
+methods u16 {
+  ## Parses a decimal u16.
+  fn parse(text: String) -> !u16 { parse_u16(text) }
+}
+
+methods u32 {
+  ## Parses a decimal u32.
+  fn parse(text: String) -> !u32 { parse_u32(text) }
+}
+
+methods u64 {
+  ## Parses a decimal u64.
+  fn parse(text: String) -> !u64 { parse_u64(text) }
+}
+
+methods u128 {
+  ## Parses a decimal u128.
+  fn parse(text: String) -> !u128 { parse_u128(text) }
+}
+
+methods f32 {
+  ## Parses the nearest f32 to a decimal float.
+  fn parse(text: String) -> !f32 { parse_f32(text) }
+}
+
+methods f64 {
+  ## Parses the nearest f64 to a decimal float.
+  fn parse(text: String) -> !f64 { parse_f64(text) }
+}

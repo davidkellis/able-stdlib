@@ -61,7 +61,7 @@ methods Url {
   ## or a relative reference ("/path?q", "page.html"). Rejects spaces and
   ## control characters (encode them first), a bad port and unbalanced
   ## IPv6 brackets.
-  fn parse(text: String) -> UrlError | Url {
+  fn parse(text: String) -> !Url {
     bytes := __able_String_from_builtin(text)
     for byte in bytes {
       if byte <= 32_u8 || byte == 127_u8 { return UrlError { message: `invalid character in URL: ${text}` } }
@@ -145,7 +145,7 @@ methods Url {
   }
 
   ## The path with %XX escapes decoded.
-  fn decoded_path(self: Self) -> UrlError | String { decode_part(self.path) }
+  fn decoded_path(self: Self) -> !String { decode_part(self.path) }
 
   ## The path ("/" when empty) and query, as an HTTP request line names
   ## them ("/search?q=able").

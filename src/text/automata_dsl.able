@@ -241,7 +241,7 @@ methods AutomataExpr {
 struct AutomataDSL {}
 
 methods AutomataDSL {
-  fn literal(value: String) -> AutomataExpr | Error {
+  fn literal(value: String) -> !AutomataExpr {
     String.from_builtin(value) match {
       case err: Error => err,
       case string_value: String => AutomataDSL.literal_string(string_value)

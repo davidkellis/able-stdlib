@@ -4,7 +4,7 @@ package net
 ## `TcpStream`, in net_tcp.able) and UDP (`UdpSocket`, in net_udp.able).
 ## HTTP lives in `able.net.http` and URLs in `able.net.url`.
 ##
-## Every fallible operation returns `NetError | T`; use `!` to propagate,
+## Fallible operations return a `NetError` in a `NetError | T` or `!T`; use `!` to propagate,
 ## `!!` to raise, or `or { err => ... }` to handle it. Blocking calls
 ## (connect, accept, read, recv_from, DNS) suspend only the calling task:
 ## tasks are virtual threads on the JVM, goroutines under
@@ -232,7 +232,7 @@ impl Display for SocketAddr {
 ## The addresses `host` names: an IP literal parses without a lookup;
 ## otherwise the host's resolver (DNS, /etc/hosts) answers, IPv4 first.
 ## Blocks the calling task. Fails with `HostNotFound` when nothing matches.
-fn lookup_host(host: String) -> NetError | Array IpAddr {
+fn lookup_host(host: String) -> !Array IpAddr {
   IpAddr.parse(host) match {
     case ip: IpAddr => { return [ip] },
     case _: NetError => {}
@@ -250,7 +250,7 @@ fn lookup_host(host: String) -> NetError | Array IpAddr {
 }
 
 ## The socket addresses for `host`:`port` (see `lookup_host`).
-fn resolve(host: String, port: i32) -> NetError | Array SocketAddr {
+fn resolve(host: String, port: i32) -> !Array SocketAddr {
   if port < 0 || port > 65535 { return invalid_input(`port out of range: ${port}`) }
   ips := lookup_host(host)!
   out: Array SocketAddr := Array.with_capacity(ips.len())

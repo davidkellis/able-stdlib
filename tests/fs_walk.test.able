@@ -27,13 +27,6 @@ fn kind_name(err: IOError) -> String {
   }
 }
 
-fn rel_glob(root: String, pattern: String) -> String {
-  fs.glob(`${root}/${pattern}`) match {
-    case err: IOError => `error ${err.message}`,
-    case paths: Array String => joined(paths.map({ p => relative(root, p) }))
-  }
-}
-
 fn kind_of(result: IOError | void) -> String {
   result match { case err: IOError => kind_name(err), case _ => "ok" }
 }
@@ -54,7 +47,7 @@ fn make_tree() -> !String {
   root
 }
 
-describe("able.fs walk, glob and metadata") { suite =>
+describe("able.fs walk and metadata") { suite =>
   suite.it("walks depth-first in sorted pre-order") { _ctx =>
     root := make_tree()!
     do {
@@ -121,46 +114,6 @@ describe("able.fs walk, glob and metadata") { suite =>
     } ensure {
       fs.remove_all(root)!!
     }
-  }
-
-  suite.it("globs with *, ?, classes and **") { _ctx =>
-    root := make_tree()!
-    do {
-      expect(rel_glob(root, "*.txt")).to(eq("a.txt"))
-      expect(rel_glob(root, "*")).to(eq("a.txt|b.log|empty|sub"))
-      expect(rel_glob(root, ".*")).to(eq(".hidden"))
-      expect(rel_glob(root, "?.log")).to(eq("b.log"))
-      expect(rel_glob(root, "[ab].*")).to(eq("a.txt|b.log"))
-      expect(rel_glob(root, "[!a].*")).to(eq("b.log"))
-      expect(rel_glob(root, "sub/*/*.log")).to(eq("sub/deep/e.log"))
-      expect(rel_glob(root, "**/*.txt")).to(eq("a.txt|sub/c.txt|sub/deep/d.txt"))
-      expect(rel_glob(root, "sub/**")).to(eq("sub|sub/deep"))
-      expect(rel_glob(root, "nothing*")).to(eq(""))
-      expect(rel_glob(root, "sub/c.txt")).to(eq("sub/c.txt"))
-      expect(rel_glob(root, "sub/missing.txt")).to(eq(""))
-      bad := fs.glob(`${root}/[ab`) match { case err: IOError => kind_name(err), case _ => "ok" }
-      expect(bad).to(eq("InvalidInput"))
-    } ensure {
-      fs.remove_all(root)!!
-    }
-  }
-
-  suite.it("matches single glob segments") { _ctx =>
-    expect(fs.glob_match("*.able", "main.able")).to(be_truthy())
-    expect(fs.glob_match("*.able", "main.able.bak")).to(be_false())
-    expect(fs.glob_match("m??n.*", "main.c")).to(be_truthy())
-    expect(fs.glob_match("[a-c]x", "bx")).to(be_truthy())
-    expect(fs.glob_match("[a-c]x", "dx")).to(be_false())
-    expect(fs.glob_match("[^a-c]x", "dx")).to(be_truthy())
-    expect(fs.glob_match("[]]", "]")).to(be_truthy())
-    expect(fs.glob_match("a\\*", "a*")).to(be_truthy())
-    expect(fs.glob_match("a\\*", "ab")).to(be_false())
-    expect(fs.glob_match("*", "")).to(be_truthy())
-    expect(fs.glob_match("", "")).to(be_truthy())
-    expect(fs.glob_match("*", ".profile")).to(be_false())
-    expect(fs.glob_match(".*", ".profile")).to(be_truthy())
-    expect(fs.glob_match("*a*b*c", "xaybzc")).to(be_truthy())
-    expect(fs.glob_match("*a*b*c", "xaybz")).to(be_false())
   }
 
   suite.it("reports metadata, symlinks and permissions") { _ctx =>
