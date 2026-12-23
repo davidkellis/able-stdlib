@@ -202,7 +202,7 @@ methods JsonFlattener {
 ## Writes `value` as JSON text, putting `indent` before each nested line
 ## ("" writes everything on one line with no spaces). Returns `JsonError`
 ## for a NaN or infinite number. O(n) in the size of the output.
-fn stringify_indent(value: JsonValue, indent: String) -> JsonError | String {
+fn stringify_indent(value: JsonValue, indent: String) -> !String {
   flat := JsonFlattener {
     codes: Array.new(),
     texts: Array.new(),
@@ -222,9 +222,9 @@ fn stringify_indent(value: JsonValue, indent: String) -> JsonError | String {
 ## layout (`0.1`, `1e+21`, `1e-7`), except that integral floats keep a
 ## `.0` (`100.0`, `-0.0`) so that they parse back as `JsonNumber`. Returns
 ## `JsonError` for a NaN or infinite number. O(n).
-fn stringify(value: JsonValue) -> JsonError | String { stringify_indent(value, "") }
+fn stringify(value: JsonValue) -> !String { stringify_indent(value, "") }
 
 ## Writes `value` as JSON with two-space indentation, one element or entry
 ## per line, and a space after each `:`; empty arrays and objects stay `[]`
 ## and `{}`. Otherwise as `stringify`. O(n).
-fn stringify_pretty(value: JsonValue) -> JsonError | String { stringify_indent(value, "  ") }
+fn stringify_pretty(value: JsonValue) -> !String { stringify_indent(value, "  ") }

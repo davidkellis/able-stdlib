@@ -61,18 +61,16 @@ describe("able.json") { suite =>
   }
 }
 
-fn text_of(result: JsonError | String) -> String {
+fn text_of(result: !String) -> String {
   result match {
     case error: JsonError => `error: ${error.message}`,
+    case other: Error => `not a JsonError: ${other.message()}`,
     case text: String => text
   }
 }
 
 fn reparsed(text: String) -> JsonValue {
-  parse(text) match {
-    case error: JsonError => { raise error },
-    case value: JsonValue => value
-  }
+  parse(text)!!
 }
 
 fn entry(key: String, value: JsonValue) -> JsonObjectEntry {
@@ -133,13 +131,13 @@ describe("able.json output") { suite =>
   suite.it("keeps 64-bit integers exact when parsing") { _ctx =>
     parse("{\"big\":9007199254740993,\"min\":-9223372036854775808,\"over\":9223372036854775808,\"f\":2.0,\"e\":1e2}") match {
       case obj: JsonObject => {
-        expect(obj.integer("big") match { case n: i64 => n, case _: JsonError => 0_i64 }).to(eq(9007199254740993_i64))
-        expect(obj.integer("min") match { case n: i64 => n, case _: JsonError => 0_i64 }).to(eq((-9223372036854775807_i64) - 1))
+        expect(obj.integer("big")!!).to(eq(9007199254740993_i64))
+        expect(obj.integer("min")!!).to(eq((-9223372036854775807_i64) - 1))
         expect(obj.get("over") match { case JsonNumber { number_value } => number_value, case _ => 0.0 }).to(eq(9223372036854775808.0))
-        expect(obj.integer("over") match { case _: i64 => "int", case _: JsonError => "error" }).to(eq("error"))
-        expect(obj.integer("f") match { case n: i64 => n, case _: JsonError => 0_i64 }).to(eq(2_i64))
-        expect(obj.integer("e") match { case n: i64 => n, case _: JsonError => 0_i64 }).to(eq(100_i64))
-        expect(obj.number("big") match { case n: f64 => n, case _: JsonError => 0.0 }).to(eq(9007199254740992.0))
+        expect(obj.integer("over") match { case _: JsonError => "error", case _ => "int" }).to(eq("error"))
+        expect(obj.integer("f")!!).to(eq(2_i64))
+        expect(obj.integer("e")!!).to(eq(100_i64))
+        expect(obj.number("big")!!).to(eq(9007199254740992.0))
         expect(obj.get("f") match { case _: JsonNumber => "float", case _ => "other" }).to(eq("float"))
         expect(obj.get("big") match { case _: JsonInteger => "integer", case _ => "other" }).to(eq("integer"))
       },
@@ -154,13 +152,13 @@ describe("able.json output") { suite =>
   suite.it("reads array elements by type") { _ctx =>
     parse("[\"s\",true,[1],{\"k\":2},7]") match {
       case items: JsonArray => {
-        expect(items.string(0) match { case s: String => s, case _: JsonError => "" }).to(eq("s"))
-        expect(items.bool(1) match { case b: bool => b, case _: JsonError => false }).to(eq(true))
-        expect(items.array(2) match { case a: JsonArray => a.len(), case _: JsonError => -1 }).to(eq(1))
-        expect(items.object(3) match { case o: JsonObject => o.len(), case _: JsonError => -1 }).to(eq(1))
-        expect(items.integer(4) match { case n: i64 => n, case _: JsonError => 0_i64 }).to(eq(7_i64))
-        expect(items.string(1) match { case _: String => "string", case _: JsonError => "error" }).to(eq("error"))
-        expect(items.integer(9) match { case _: i64 => "int", case _: JsonError => "error" }).to(eq("error"))
+        expect(items.string(0)!!).to(eq("s"))
+        expect(items.bool(1)!!).to(eq(true))
+        expect(items.array(2)!!.len()).to(eq(1))
+        expect(items.object(3)!!.len()).to(eq(1))
+        expect(items.integer(4)!!).to(eq(7_i64))
+        expect(items.string(1) match { case _: JsonError => "error", case _ => "string" }).to(eq("error"))
+        expect(items.integer(9) match { case _: JsonError => "error", case _ => "int" }).to(eq("error"))
       },
       case _ => { raise RaisedText { message: "expected a JSON array" } }
     }

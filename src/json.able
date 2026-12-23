@@ -688,7 +688,9 @@ fn missing_key_error(key: String, expected: String) -> JsonError {
 ## `JsonInteger`; other numbers become `JsonNumber`; a number beyond the f64
 ## range is an error. Object keys come back sorted, and a repeated key keeps
 ## its last value. Returns `JsonError` for malformed text. O(n).
-extern typescript fn parse(text: String) -> JsonError | JsonValue {
+fn parse(text: String) -> !JsonValue { host_parse(text) }
+
+extern typescript fn host_parse(text: String) -> JsonError | JsonValue {
   try {
     return ableJsonDomValue(JSON.parse(text ?? ""));
   } catch (err) {
@@ -696,11 +698,19 @@ extern typescript fn parse(text: String) -> JsonError | JsonValue {
   }
 }
 
-extern go fn parse(text: String) -> JsonError | JsonValue {
+extern go fn host_parse(text: String) -> JsonError | JsonValue {
   return ableJsonParse(text)
 }
 
-extern typescript fn f64_field_means(text: String, array_key: String, field_names: Array String) -> JsonError | Array f64 {
+## The mean of each named number field over the objects of the top-level
+## array `array_key`, in the order of `field_names`, without building the
+## document. Returns `JsonError` when the text is malformed, the array is
+## missing or empty, or a field is not a number. O(n).
+fn f64_field_means(text: String, array_key: String, field_names: Array String) -> !Array f64 {
+  host_f64_field_means(text, array_key, field_names)
+}
+
+extern typescript fn host_f64_field_means(text: String, array_key: String, field_names: Array String) -> JsonError | Array f64 {
   try {
     const root = JSON.parse(text ?? "");
     const arr = root == null ? undefined : root[array_key];
@@ -730,6 +740,6 @@ extern typescript fn f64_field_means(text: String, array_key: String, field_name
   }
 }
 
-extern go fn f64_field_means(text: String, array_key: String, field_names: Array String) -> JsonError | Array f64 {
+extern go fn host_f64_field_means(text: String, array_key: String, field_names: Array String) -> JsonError | Array f64 {
   return ableJsonF64FieldMeans(text, array_key, field_names)
 }

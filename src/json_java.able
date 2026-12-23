@@ -1,12 +1,12 @@
 package json
 
-## The JVM implementation of parse and f64_field_means. On other targets
+## The JVM side of `parse` and `f64_field_means`. On other targets
 ## their extern bodies in json.able are used instead.
 
 import able.core.interfaces.{Error}
 import able.kernel.{Array}
 
-## JVM: a strict JSON parser. `parse` and `f64_field_means` below have Able
+## JVM: a strict JSON parser. `host_parse` and `host_f64_field_means` below have Able
 ## bodies, used where no extern is given, that call it through the
 ## java_json_* externs.
 prelude java {
@@ -495,9 +495,9 @@ methods JsonDomReader {
   }
 }
 
-## JVM body of `parse` (see json.able): the Java parser above, rebuilt
+## JVM body of `host_parse` (see json.able): the Java parser above, rebuilt
 ## into a JsonValue tree in Able. O(n).
-fn parse(text: String) -> JsonError | JsonValue {
+private fn host_parse(text: String) -> JsonError | JsonValue {
   codes := java_json_codes(text) match {
     case error: Error => { return JsonError { message: error.message() } },
     case found: Array i32 => found
@@ -515,7 +515,7 @@ fn parse(text: String) -> JsonError | JsonValue {
   reader.next()
 }
 
-fn f64_field_means(text: String, array_key: String, field_names: Array String) -> JsonError | Array f64 {
+private fn host_f64_field_means(text: String, array_key: String, field_names: Array String) -> JsonError | Array f64 {
   java_f64_field_means(text, array_key, field_names) match {
     case error: Error => JsonError { message: error.message() },
     case means: Array f64 => means

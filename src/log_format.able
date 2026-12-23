@@ -4,7 +4,7 @@ package log
 
 import able.kernel.{Array}
 import able.collections.array
-import able.json.{JsonArray, JsonError, JsonObject, JsonObjectEntry, JsonString, JsonValue, stringify}
+import able.json.{JsonArray, JsonObject, JsonObjectEntry, JsonString, JsonValue, stringify}
 import able.text.string.{String}
 import able.time.{SystemTime, zero_pad}
 
@@ -32,7 +32,7 @@ private fn json_record(time: ?SystemTime, level: LogLevel, message: String, fiel
   for field in fields { entries.push(field) }
   stringify(JsonObject { object_entries: entries }) match {
     case line: String => line,
-    case _: JsonError => {
+    case _: Error => {
       ## Some field holds a NaN or infinity inside an array or object. Log
       ## what is wrong with it rather than lose the record.
       safe := entries.map { entry => JsonObjectEntry { key: entry.key, entry_value: writable(entry.entry_value) } }
@@ -47,7 +47,7 @@ private fn text_entry(key: String, value: String) -> JsonObjectEntry {
 
 private fn writable(value: JsonValue) -> JsonValue {
   stringify(value) match {
-    case problem: JsonError => JsonString { string_value: problem.message },
+    case problem: Error => JsonString { string_value: problem.message() },
     case _: String => value
   }
 }
