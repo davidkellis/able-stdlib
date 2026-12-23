@@ -26,7 +26,7 @@ methods Output {
 ## its exit status and everything it wrote. Its stdin is empty. A command
 ## that cannot be started is an IOError (NotFound for a missing program); a
 ## non-zero exit is not an error: check `success()`.
-fn run(command: String, args: Array String) -> IOError | Output {
+fn run(command: String, args: Array String) -> !Output {
   output(ProcessSpec.new(command, args), nil)
 }
 
@@ -37,7 +37,7 @@ fn run(command: String, args: Array String) -> IOError | Output {
 ## when that is set, and an empty stdin otherwise. Stdin, stdout and stderr
 ## are serviced concurrently by host threads, so a child that writes a lot
 ## while reading cannot deadlock. Memory: O(output size).
-fn output(spec: ProcessSpec, input: ?Array u8) -> IOError | Output {
+fn output(spec: ProcessSpec, input: ?Array u8) -> !Output {
   owns_stdin := input match { case nil => spec.stdin == nil, case _ => true }
   bytes: Array u8 := input match { case nil => Array.new(), case data: Array u8 => data }
   stdin_handle: ?IoHandle := if owns_stdin { nil } else { spec.stdin }

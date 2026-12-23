@@ -269,7 +269,7 @@ union IOErrorKind =
 
 ## The error of every host-backed file, stream and process operation.
 ## `path` names the file the operation was about, when there is one.
-## Fallible operations return `IOError | T`, which `!`, `!!` and `or` treat
+## Fallible operations return it in an `IOError | T` or `!T`, which `!`, `!!` and `or` treat
 ## like `!T`.
 struct IOError {
   kind: IOErrorKind,
@@ -605,7 +605,7 @@ fn decode_utf8(bytes: Array u8) -> !String {
   text.to_builtin()
 }
 
-fn try_flush(handle: IoHandle) -> IOError | void { io_flush(handle) }
+fn try_flush(handle: IoHandle) -> !void { io_flush(handle) }
 fn flush(handle: IoHandle) -> void { unwrap_void(io_flush(handle)) }
 fn try_close(handle: IoHandle) -> IOError | void { io_close(handle) }
 fn close(handle: IoHandle) -> void { unwrap_void(io_close(handle)) }

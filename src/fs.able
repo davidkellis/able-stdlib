@@ -163,7 +163,7 @@ fn remove(path: Path | String, recursive: bool) -> IOError | void {
 fn remove_file(path: Path | String) -> IOError | void { remove(path, false) }
 
 ## Removes a directory; with `recursive` (default false) its contents too.
-fn remove_dir(path: Path | String, recursive: ?bool) -> IOError | void {
+fn remove_dir(path: Path | String, recursive: ?bool) -> !void {
   remove(path, recursive match { case nil => false, case value: bool => value })
 }
 
@@ -177,7 +177,7 @@ fn remove_all(path: Path | String) -> IOError | void {
 }
 
 ## Moves `src` to `dst`, replacing an existing file at `dst`.
-fn rename(src: Path | String, dst: Path | String) -> IOError | void {
+fn rename(src: Path | String, dst: Path | String) -> !void {
   fs_rename(fs_path(src), fs_path(dst))
 }
 
@@ -207,28 +207,28 @@ fn is_symlink(path: Path | String) -> bool {
 
 ## Creates a symbolic link at `link` pointing to `target`. `target` is stored
 ## as written, so a relative target is relative to the link's directory.
-fn symlink(target: Path | String, link: Path | String) -> IOError | void {
+fn symlink(target: Path | String, link: Path | String) -> !void {
   fs_symlink(fs_path(target), fs_path(link))
 }
 
 ## The target stored in the symbolic link at `path`.
-fn read_link(path: Path | String) -> IOError | String {
+fn read_link(path: Path | String) -> !String {
   fs_read_link(fs_path(path))
 }
 
 ## Sets the Unix permission bits of `path` (for example 0o644).
-fn set_permissions(path: Path | String, bits: i32) -> IOError | void {
+fn set_permissions(path: Path | String, bits: i32) -> !void {
   fs_set_permissions(fs_path(path), bits)
 }
 
 ## The whole file as bytes. O(size).
-fn read_bytes(path: Path | String) -> IOError | Array u8 {
+fn read_bytes(path: Path | String) -> !Array u8 {
   fs_read_bytes_fast(fs_path(path))
 }
 
 ## Replaces the file's contents with `bytes`, creating it if needed. With
 ## `create_dirs`, missing parent directories are created first.
-fn write_bytes(target: Path | String, bytes: Array u8, create_dirs: bool) -> IOError | void {
+fn write_bytes(target: Path | String, bytes: Array u8, create_dirs: bool) -> !void {
   if create_dirs {
     parent := target match {
       case value: Path => value.parent(),
@@ -240,7 +240,7 @@ fn write_bytes(target: Path | String, bytes: Array u8, create_dirs: bool) -> IOE
 }
 
 ## Appends `bytes` to the file, creating it if needed.
-fn append_bytes(target: Path | String, bytes: Array u8) -> IOError | void {
+fn append_bytes(target: Path | String, bytes: Array u8) -> !void {
   write_handle(open(target, append_only(true), nil)!, bytes)
 }
 
@@ -260,12 +260,12 @@ fn read_text(path: Path | String) -> IOError | String {
 }
 
 ## Replaces the file's contents with `contents` as UTF-8.
-fn write_text(path: Path | String, contents: String, create_dirs: bool) -> IOError | void {
+fn write_text(path: Path | String, contents: String, create_dirs: bool) -> !void {
   write_bytes(path, string_to_bytes(contents), create_dirs)
 }
 
 ## Appends `contents` as UTF-8, creating the file if needed.
-fn append_text(path: Path | String, contents: String) -> IOError | void {
+fn append_text(path: Path | String, contents: String) -> !void {
   append_bytes(path, string_to_bytes(contents))
 }
 
@@ -290,7 +290,7 @@ fn join_lines(lines: Array String, separator: String) -> String {
 }
 
 ## Every line of the file, eagerly, with the same line rules as `lines`.
-fn read_lines(path: Path | String) -> IOError | Array String {
+fn read_lines(path: Path | String) -> !Array String {
   fs_read_lines_fast(fs_path(path))
 }
 
@@ -303,7 +303,7 @@ fn read_lines_prefix(path: Path | String, count: i32) -> Array String {
 
 ## Writes `lines` joined by `newline` (default "\n"), without a final
 ## separator.
-fn write_lines(path: Path | String, lines: Array String, newline: ?String) -> IOError | void {
+fn write_lines(path: Path | String, lines: Array String, newline: ?String) -> !void {
   separator := newline match {
     case nil => "\n",
     case value: String => value,
@@ -313,7 +313,7 @@ fn write_lines(path: Path | String, lines: Array String, newline: ?String) -> IO
 
 ## Copies one file. `dst`'s parent directories are created. Without
 ## `overwrite` (default false) an existing `dst` is AlreadyExists.
-fn copy_file(src: Path | String, dst: Path | String, overwrite: ?bool) -> IOError | void {
+fn copy_file(src: Path | String, dst: Path | String, overwrite: ?bool) -> !void {
   allow_overwrite := overwrite match {
     case nil => false,
     case value: bool => value,
@@ -327,7 +327,7 @@ fn copy_file(src: Path | String, dst: Path | String, overwrite: ?bool) -> IOErro
 
 ## Copies a directory tree. Without `overwrite` (default false) an existing
 ## `dst` is AlreadyExists; with it, `dst` is emptied first.
-fn copy_dir(src: Path | String, dst: Path | String, overwrite: ?bool) -> IOError | void {
+fn copy_dir(src: Path | String, dst: Path | String, overwrite: ?bool) -> !void {
   allow_overwrite := overwrite match {
     case nil => false,
     case value: bool => value,
@@ -343,7 +343,7 @@ fn copy_dir(src: Path | String, dst: Path | String, overwrite: ?bool) -> IOError
 }
 
 ## Creates an empty file or updates its modification time.
-fn touch(path: Path | String) -> IOError | void {
+fn touch(path: Path | String) -> !void {
   fs_touch(fs_path(path))
 }
 
@@ -364,7 +364,7 @@ methods Path {
 
   fn read_text(self: Self) -> IOError | String { fs_read_text_fast(fs_path(self)) }
 
-  fn write_text(self: Self, contents: String, create_dirs: ?bool) -> IOError | void {
+  fn write_text(self: Self, contents: String, create_dirs: ?bool) -> !void {
     flag := create_dirs match {
       case nil => false,
       case value: bool => value,

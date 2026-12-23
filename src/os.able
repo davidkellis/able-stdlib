@@ -102,7 +102,7 @@ fn env(name: String) -> ?String {
   os_env(name)
 }
 
-fn try_set_env(name: String, value: String) -> IOError | void {
+fn try_set_env(name: String, value: String) -> !void {
   os_set_env(name, value)
 }
 
@@ -119,7 +119,7 @@ struct EnvVar {
 ## Removes an environment variable for this process and the children it
 ## starts afterwards. Removing an unset variable succeeds. An empty name or one
 ## containing "=" or NUL is InvalidInput.
-fn unset_env(name: String) -> IOError | void {
+fn unset_env(name: String) -> !void {
   os_unset_env(name)
 }
 
@@ -155,7 +155,7 @@ fn cwd() -> String {
   unwrap(os_cwd())
 }
 
-fn try_chdir(path: String) -> IOError | void {
+fn try_chdir(path: String) -> !void {
   os_chdir(path)
 }
 

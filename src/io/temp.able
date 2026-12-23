@@ -163,21 +163,21 @@ extern go fn io_temp_file(prefix: String) -> IOError | TempFile {
 ## Creates a new, empty directory under the system temp directory (TMPDIR)
 ## named `prefix` (default "able-temp-") plus a random suffix, readable only
 ## by the owner. Remove it with `cleanup`.
-fn dir(prefix: ?String) -> IOError | TempDir {
+fn dir(prefix: ?String) -> !TempDir {
   TempDir { path: io_temp_dir(temp_prefix(prefix))! }
 }
 
 ## Creates and opens (read-write) a new file under the system temp
 ## directory, named `prefix` plus a random suffix, readable only by the
 ## owner. Close and remove it with `cleanup`.
-fn file(prefix: ?String) -> IOError | TempFile {
+fn file(prefix: ?String) -> !TempFile {
   io_temp_file(temp_prefix(prefix))
 }
 
 ## Closes a TempFile's handle (ignoring an already-closed handle) and removes
 ## its path; removes a TempDir or path recursively. A missing path is not an
 ## error.
-fn cleanup(target: TempFile | TempDir | String) -> IOError | void {
+fn cleanup(target: TempFile | TempDir | String) -> !void {
   target match {
     case value: TempFile => {
       io.try_close(value.handle)

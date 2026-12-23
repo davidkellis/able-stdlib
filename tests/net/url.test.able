@@ -6,14 +6,14 @@ import able.net.url.{Url, UrlError, QueryParam, parse_query, encode_query}
 
 fn parts(text: String) -> String {
   Url.parse(text) match {
-    case error: UrlError => `error: ${error.message}`,
+    case error: Error => `error: ${error.message()}`,
     case url: Url => `${url.scheme}|${url.username}|${url.password}|${url.host}|${url.port}|${url.path}|${url.query}|${url.fragment}`
   }
 }
 
 fn round_trip(text: String) -> String {
   Url.parse(text) match {
-    case error: UrlError => `error: ${error.message}`,
+    case error: Error => `error: ${error.message()}`,
     case url: Url => url.to_string()
   }
 }

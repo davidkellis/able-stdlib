@@ -5,7 +5,7 @@ import able.collections.array
 import able.core.interfaces.{Error}
 import able.text.string.{String}
 import able.time.{Duration}
-import able.net.url.{Url, UrlError}
+import able.net.url.{Url}
 
 ## Settings for `Client`. `ClientOptions.default()`: 30 s per request,
 ## 10 s to connect, redirects followed.
@@ -43,7 +43,7 @@ methods Client {
   fn get(self: Self, url: String) -> HttpError | Response { self.send(Request.get(url)) }
 
   ## POST `body` to `url`, labelled `content_type`.
-  fn post(self: Self, url: String, body: Array u8, content_type: String) -> HttpError | Response {
+  fn post(self: Self, url: String, body: Array u8, content_type: String) -> !Response {
     self.send(Request.post(url, body, content_type))
   }
 
@@ -54,7 +54,7 @@ methods Client {
   ## ignored).
   fn send(self: Self, request: Request) -> HttpError | Response {
     url := Url.parse(request.target) match {
-      case error: UrlError => { return HttpError { kind: InvalidUrl {}, message: error.message } },
+      case error: Error => { return HttpError { kind: InvalidUrl {}, message: error.message() } },
       case value: Url => value
     }
     if (url.scheme != "http" && url.scheme != "https") || url.host == "" {

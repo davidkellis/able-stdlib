@@ -255,7 +255,7 @@ methods RegexBuilder {
     )
   }
 
-  fn repeat(self: Self, min: i32, max: i32) -> RegexBuilder | Error {
+  fn repeat(self: Self, min: i32, max: i32) -> !RegexBuilder {
     if min < 0 { return regex_builder_repeat_error("regex repeat minimum cannot be negative") }
     if max < -1 { return regex_builder_repeat_error("regex repeat maximum must be -1 or nonnegative") }
     if max >= 0 && max < min {
@@ -292,7 +292,7 @@ methods RegexBuilder {
     regex_builder_capture(self, nil)
   }
 
-  fn named_capture(self: Self, name: String) -> RegexBuilder | Error {
+  fn named_capture(self: Self, name: String) -> !RegexBuilder {
     name_chars := regex_codepoints(name)
     if name_chars.len() == 0 || !regex_named_capture_name_start(name_chars.read_slot(0).value) {
       return regex_builder_repeat_error("invalid named capture name")
@@ -311,11 +311,11 @@ methods RegexBuilder {
     regex_builder_capture(self, name)
   }
 
-  fn build(self: Self) -> Regex | Error {
+  fn build(self: Self) -> !Regex {
     Regex.from_builder(self, RegexOptions.default())
   }
 
-  fn build_with_options(self: Self, options: RegexOptions) -> Regex | Error {
+  fn build_with_options(self: Self, options: RegexOptions) -> !Regex {
     Regex.from_builder(self, options)
   }
 }

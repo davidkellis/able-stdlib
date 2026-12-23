@@ -147,7 +147,7 @@ methods RegexProgram {
     regex_program_clone_captures(self.captures)
   }
 
-  fn dfa_snapshot(self: Self) -> DFA | Error {
+  fn dfa_snapshot(self: Self) -> !DFA {
     if !regex_program_dfa_compatible(self.nfa) {
       return AutomataError {
         message: "regex program DFA export supports only literal and epsilon transitions"

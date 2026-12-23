@@ -123,7 +123,8 @@ methods Glob {
         absent := problem.kind match { case NotFound => true, case NotADirectory => true, case _ => false }
         if !absent || !fs.is_dir(top) { return problem }
         nil
-      }
+      },
+      case problem: Error => { return problem }
     }
     GlobWalk { glob: self, files, states: [state] }
   }

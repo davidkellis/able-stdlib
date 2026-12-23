@@ -26,7 +26,7 @@ fn parse_f64(text: String) -> NumberParseError | f64 {
 }
 
 ## Parses a decimal float into the nearest f32.
-fn parse_f32(text: String) -> NumberParseError | f32 {
+fn parse_f32(text: String) -> !f32 {
   parse_float_text(text, "f32", true)! as f32
 }
 

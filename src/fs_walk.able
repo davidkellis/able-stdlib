@@ -38,7 +38,7 @@ private struct WalkFrame {
 
 ## Starts a walk below `root`. Lists `root` at once, so a missing or
 ## unreadable root is returned as an IOError (NotADirectory for a file).
-fn walk(root: Path | String) -> IOError | Walk {
+fn walk(root: Path | String) -> !Walk {
   entries := read_dir(root)!
   frames: Array WalkFrame := Array.new()
   frames.push(WalkFrame { entries, index: 0, depth: 1 })

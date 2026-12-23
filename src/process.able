@@ -608,7 +608,7 @@ extern go fn process_stderr(handle: ProcHandle) -> IoHandle {
   return proc.stderr
 }
 
-fn try_spawn(spec: ProcessSpec) -> IOError | ProcHandle {
+fn try_spawn(spec: ProcessSpec) -> !ProcHandle {
   process_spawn(spec)
 }
 
@@ -616,7 +616,7 @@ fn spawn(spec: ProcessSpec) -> ProcHandle {
   unwrap(process_spawn(spec))
 }
 
-fn try_wait(handle: ProcHandle) -> IOError | ProcessStatus {
+fn try_wait(handle: ProcHandle) -> !ProcessStatus {
   process_wait(handle)
 }
 
@@ -624,7 +624,7 @@ fn wait(handle: ProcHandle) -> ProcessStatus {
   unwrap(process_wait(handle))
 }
 
-fn try_kill(handle: ProcHandle, signal: ProcessSignal) -> IOError | void {
+fn try_kill(handle: ProcHandle, signal: ProcessSignal) -> !void {
   process_kill(handle, signal)
 }
 
