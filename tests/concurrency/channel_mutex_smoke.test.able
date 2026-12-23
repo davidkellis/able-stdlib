@@ -6,7 +6,7 @@ import able.concurrency.{with_lock}
 
 fn assert(condition: bool, message: String) -> void {
   if condition { return }
-  raise message
+  raise RaisedText { message: message }
 }
 
 fn check_channel_iteration() -> void {
@@ -43,3 +43,9 @@ fn main() -> void {
 }
 
 main()
+
+struct RaisedText { message: String }
+impl Error for RaisedText {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { nil }
+}

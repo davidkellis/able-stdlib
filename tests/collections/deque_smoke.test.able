@@ -6,13 +6,13 @@ import able.collections.hash_map.{HashMap}
 
 fn assert(condition: bool, message: String) -> void {
   if condition { return }
-  raise message
+  raise RaisedText { message: message }
 }
 
 fn expect_i32(value: ?i32, expected: i32, message: String) -> void {
   value match {
     case actual: i32 => assert(actual == expected, message),
-    case nil => { raise message }
+    case nil => { raise RaisedText { message: message } }
   }
 }
 
@@ -34,7 +34,7 @@ fn check_push_and_pop() -> void {
 
   deque.pop_front() match {
     case nil => {},
-    case _ => { raise "pop_front on empty deque should return nil" }
+    case _ => { raise RaisedText { message: "pop_front on empty deque should return nil" } }
   }
   assert(deque.is_empty(), "all pops should empty the deque")
 }
@@ -95,3 +95,9 @@ fn main() -> void {
 }
 
 main()
+
+struct RaisedText { message: String }
+impl Error for RaisedText {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { nil }
+}

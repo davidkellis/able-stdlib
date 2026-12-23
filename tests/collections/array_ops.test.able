@@ -212,7 +212,7 @@ describe("Array editing") { suite =>
     expect(xs.join(",")).to(eq("1,2,3"))
     xs.remove_at(3) match {
       case _: IndexError => {},
-      case _ => { raise "remove_at out of range should be an IndexError" }
+      case _ => { raise RaisedText { message: "remove_at out of range should be an IndexError" } }
     }
     empty: Array i32 := []
     empty.insert(0, 5)!!
@@ -270,10 +270,16 @@ describe("Array editing") { suite =>
     expect(ends.second.len()).to(eq(0))
     [1, 2].split_at(3) match {
       case _: IndexError => {},
-      case _ => { raise "split_at out of range should be an IndexError" }
+      case _ => { raise RaisedText { message: "split_at out of range should be an IndexError" } }
     }
     zs := [1, 2, 3]
     zs.fill(0)
     expect(zs.join(",")).to(eq("0,0,0"))
   }
+}
+
+struct RaisedText { message: String }
+impl Error for RaisedText {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { nil }
 }

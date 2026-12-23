@@ -6,7 +6,7 @@ import able.core.iteration.{Indexed}
 
 fn assert(condition: bool, message: String) -> void {
   if condition { return }
-  raise message
+  raise RaisedText { message: message }
 }
 
 fn is_two(value: i32) -> bool { value == 2 }
@@ -37,7 +37,7 @@ fn check_find_take_drop_zip() -> void {
   values.push("ccc")
 
   values.find(is_double_char) match {
-    case nil => { raise "expected to find a two-character string" },
+    case nil => { raise RaisedText { message: "expected to find a two-character string" } },
     case value: String => assert(value == "bb", "find should return the first matching element")
   }
 
@@ -48,7 +48,7 @@ fn check_find_take_drop_zip() -> void {
   assert(dropped.len() == 1, "drop should skip the requested prefix")
   dropped.get(0) match {
     case value: String => assert(value == "ccc", "drop should preserve the tail values"),
-    case nil => { raise "expected a value after dropping prefix" }
+    case nil => { raise RaisedText { message: "expected a value after dropping prefix" } }
   }
 
   zipped := values.enumerate()
@@ -57,14 +57,14 @@ fn check_find_take_drop_zip() -> void {
       assert(entry.value == "a", "enumerate should start at zero")
       assert(entry.index == 0, "enumerate should assign zero-based indices")
     },
-    case nil => { raise "expected first zipped element" }
+    case nil => { raise RaisedText { message: "expected first zipped element" } }
   }
   zipped.get(1) match {
     case entry: Indexed String => {
       assert(entry.value == "bb", "enumerate should increment the index")
       assert(entry.index == 1, "enumerate should increment the index")
     },
-    case nil => { raise "expected second zipped element" }
+    case nil => { raise RaisedText { message: "expected second zipped element" } }
   }
 }
 
@@ -74,3 +74,9 @@ fn main() -> void {
 }
 
 main()
+
+struct RaisedText { message: String }
+impl Error for RaisedText {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { nil }
+}

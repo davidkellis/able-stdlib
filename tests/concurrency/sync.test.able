@@ -81,12 +81,12 @@ describe("WaitGroup") { suite =>
 
   suite.it("calls done when run's work raises") { _ctx =>
     group := WaitGroup.new()
-    failing := group.run(fn() -> i32 { raise "boom" })
+    failing := group.run(fn() -> i32 { raise RaisedText { message: "boom" } })
     group.wait()
     expect(group.count()).to(eq(0_i64))
     failing.value() match {
       case _: Error => {},
-      case _ => { raise "expected the task to fail" }
+      case _ => { raise RaisedText { message: "expected the task to fail" } }
     }
   }
 }
@@ -151,7 +151,7 @@ describe("Semaphore") { suite =>
 
   suite.it("releases the permit when with_permit's work raises") { _ctx =>
     permits := Semaphore.new(1)
-    expect(fn() { permits.with_permit(fn() -> i32 { raise "boom" }) }).to(raise_error())
+    expect(fn() { permits.with_permit(fn() -> i32 { raise RaisedText { message: "boom" } }) }).to(raise_error())
     expect(permits.available()).to(eq(1_i64))
     expect(permits.with_permit(fn() -> i32 { 5 })).to(eq(5))
   }
@@ -262,9 +262,9 @@ describe("Once") { suite =>
 
   suite.it("counts a raising action as done") { _ctx =>
     once := Once.new()
-    expect(fn() { once.call(fn() { raise "boom" }) }).to(raise_error())
+    expect(fn() { once.call(fn() { raise RaisedText { message: "boom" } }) }).to(raise_error())
     expect(once.is_done()).to(be_truthy())
-    once.call(fn() { raise "not run" })
+    once.call(fn() { raise RaisedText { message: "not run" } })
   }
 }
 
@@ -282,7 +282,7 @@ describe("Lazy") { suite =>
   suite.it("retries after init raises") { _ctx =>
     attempts := AtomicI64.new(0)
     value: Lazy i32 := Lazy.new(fn() -> i32 {
-      if attempts.increment() == 1 { raise "first try fails" }
+      if attempts.increment() == 1 { raise RaisedText { message: "first try fails" } }
       7
     })
     expect(fn() { value.get() }).to(raise_error())
@@ -321,4 +321,10 @@ describe("Barrier") { suite =>
     expect(barrier.wait()).to(be_truthy())
     expect(barrier.wait()).to(be_truthy())
   }
+}
+
+struct RaisedText { message: String }
+impl Error for RaisedText {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { nil }
 }

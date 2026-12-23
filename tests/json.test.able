@@ -43,7 +43,7 @@ describe("able.json") { suite =>
         }
       },
       case err: Error => { raise err },
-      case _ => { raise "expected a JSON object" }
+      case _ => { raise RaisedText { message: "expected a JSON object" } }
     }
   }
 
@@ -143,11 +143,11 @@ describe("able.json output") { suite =>
         expect(obj.get("f") match { case _: JsonNumber => "float", case _ => "other" }).to(eq("float"))
         expect(obj.get("big") match { case _: JsonInteger => "integer", case _ => "other" }).to(eq("integer"))
       },
-      case _ => { raise "expected a JSON object" }
+      case _ => { raise RaisedText { message: "expected a JSON object" } }
     }
     parse("[1e400]") match {
       case _: JsonError => expect(true).to(be_truthy()),
-      case _ => { raise "expected an out-of-range error" }
+      case _ => { raise RaisedText { message: "expected an out-of-range error" } }
     }
   }
 
@@ -162,7 +162,7 @@ describe("able.json output") { suite =>
         expect(items.string(1) match { case _: String => "string", case _: JsonError => "error" }).to(eq("error"))
         expect(items.integer(9) match { case _: i64 => "int", case _: JsonError => "error" }).to(eq("error"))
       },
-      case _ => { raise "expected a JSON array" }
+      case _ => { raise RaisedText { message: "expected a JSON array" } }
     }
   }
 
@@ -185,4 +185,10 @@ describe("able.json output") { suite =>
     text := "{\"a\":[1,2.5,\"x\",{\"b\":null}],\"c\":true,\"d\":-0.0}"
     expect(text_of(stringify(reparsed(text)))).to(eq(text))
   }
+}
+
+struct RaisedText { message: String }
+impl Error for RaisedText {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { nil }
 }

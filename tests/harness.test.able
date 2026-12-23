@@ -53,7 +53,7 @@ describe("able.test harness") { suite =>
       case descriptors: Array TestDescriptor => {
         expect(descriptors.len()).to(eq(1))
         descriptors.get(0) match {
-          case nil => { raise "missing descriptor" },
+          case nil => { raise RaisedText { message: "missing descriptor" } },
           case descriptor: TestDescriptor => {
             expect(descriptor.display_name).to(eq("Filtering suite fast test"))
           }
@@ -195,4 +195,10 @@ fn array_with(value: String) -> Array String {
   arr: Array String := Array.new()
   arr.push(value)
   arr
+}
+
+struct RaisedText { message: String }
+impl Error for RaisedText {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { nil }
 }

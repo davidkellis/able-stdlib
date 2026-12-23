@@ -10,7 +10,7 @@ import able.io.temp
 
 fn assert(condition: bool, message: String) -> void {
   if condition { return }
-  raise message
+  raise RaisedText { message: message }
 }
 
 fn cleanup_path(path_value: String) -> void {
@@ -51,3 +51,9 @@ fn main() -> void {
 }
 
 main()
+
+struct RaisedText { message: String }
+impl Error for RaisedText {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { nil }
+}

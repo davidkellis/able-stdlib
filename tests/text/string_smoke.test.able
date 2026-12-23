@@ -5,13 +5,13 @@ import able.text.string.{StringBuilder}
 
 fn check_roundtrip() -> void {
   text := "Able!"
-  if !(text.len_bytes() == 5) { raise "len_bytes should count UTF-8 bytes" }
-  if !(text.len_chars() == 5) { raise "len_chars should count code points" }
-  if !(text.len_graphemes() == 5) { raise "len_graphemes should count graphemes" }
+  if !(text.len_bytes() == 5) { raise RaisedText { message: "len_bytes should count UTF-8 bytes" } }
+  if !(text.len_chars() == 5) { raise RaisedText { message: "len_chars should count code points" } }
+  if !(text.len_graphemes() == 5) { raise RaisedText { message: "len_graphemes should count graphemes" } }
 
   text.substring_chars(0, 4) match {
     case slice: String => {
-      if !(slice == "Able") { raise "substring should slice by Unicode scalars" }
+      if !(slice == "Able") { raise RaisedText { message: "substring should slice by Unicode scalars" } }
     },
     case err => { raise err }
   }
@@ -21,7 +21,7 @@ fn check_roundtrip() -> void {
   builder.push_char('!')
   builder.finish() match {
     case result: String => {
-      if !(result == "Hi!") { raise "StringBuilder should emit a built-in string" }
+      if !(result == "Hi!") { raise RaisedText { message: "StringBuilder should emit a built-in string" } }
     },
     case err => { raise err }
   }
@@ -32,3 +32,9 @@ fn main() -> void {
 }
 
 main()
+
+struct RaisedText { message: String }
+impl Error for RaisedText {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { nil }
+}

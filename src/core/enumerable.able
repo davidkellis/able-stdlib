@@ -148,7 +148,7 @@ interface Enumerable A for C _ : Iterable A {
   ## it. Raises if `step` is not positive.
   fn step_by(self: C A, step: i32) -> C A
     where C A: Default + Extend A {
-    if step <= 0 { raise "step_by: step must be positive" }
+    if step <= 0 { raise RangeError { message: "step_by: step must be positive" } }
     acc: C A := C.default()
     skip := 0
     for value in self {

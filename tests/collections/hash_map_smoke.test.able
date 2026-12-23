@@ -5,13 +5,13 @@ import able.core.errors.{IndexError}
 
 fn assert(condition: bool, message: String) -> void {
   if condition { return }
-  raise message
+  raise RaisedText { message: message }
 }
 
 fn expect_i32(value: ?i32, expected: i32, message: String) -> void {
   value match {
     case actual: i32 => assert(actual == expected, message),
-    case nil => { raise message }
+    case nil => { raise RaisedText { message: message } }
   }
 }
 
@@ -27,7 +27,7 @@ fn check_basic_set_and_get() -> void {
   expect_i32(map.get(1), 10, "get should retrieve the inserted value")
   map.get(99) match {
     case nil => {},
-    case _ => { raise "get should return nil for missing keys" }
+    case _ => { raise RaisedText { message: "get should return nil for missing keys" } }
   }
 }
 
@@ -44,7 +44,7 @@ fn check_overwrite_and_remove() -> void {
 
   map.remove(5) match {
     case nil => {},
-    case _ => { raise "removing a missing key should return nil" }
+    case _ => { raise RaisedText { message: "removing a missing key should return nil" } }
   }
 }
 
@@ -71,7 +71,7 @@ fn check_index_operator_and_clear() -> void {
   expect_i32(map.get(7), 21, "get should return the stored value")
   map.get(99) match {
     case nil => {},
-    case _ => { raise "missing keys should produce nil when fetched" }
+    case _ => { raise RaisedText { message: "missing keys should produce nil when fetched" } }
   }
 
   map.clear()
@@ -115,7 +115,7 @@ fn check_map_values() -> void {
 
 fn check_iterators() -> void {
   empty: HashMap i32 i32 := HashMap.new()
-  for _entry in empty { raise "an empty map has no entries" }
+  for _entry in empty { raise RaisedText { message: "an empty map has no entries" } }
   assert(empty.keys().fold(0) { acc, key => acc + key } == 0, "an empty map has no keys")
 
   one: HashMap String i32 := HashMap.new()
@@ -164,7 +164,7 @@ fn check_iterators() -> void {
   stopped := map.keys()
   stopped.close()
   stopped.next() match {
-    case _: i32 => { raise "a closed iterator is exhausted" },
+    case _: i32 => { raise RaisedText { message: "a closed iterator is exhausted" } },
     case _ => {}
   }
 
@@ -195,3 +195,9 @@ fn main() -> void {
 }
 
 main()
+
+struct RaisedText { message: String }
+impl Error for RaisedText {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { nil }
+}
