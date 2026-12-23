@@ -30,7 +30,7 @@ fn main() -> void {
     assert(fs.read_text(file)!! == "alpha", "write_all should persist bytes")
 
     reader := fs.open(file, fs.read_only(), nil)!!
-    all := io.read_all(reader, nil)
+    all := io.read_all(reader, nil)!!
     io.close(reader)!!
     assert(io.decode_utf8(all)!! == "alpha", "read_all should return full file content")
 

@@ -26,7 +26,7 @@ fn main() -> void {
   }
   assert(saw_cwd, "with_cwd should set a non-nil cwd")
   handle := process.spawn(spec)!!
-  out := io.decode_utf8(io.read_all(process.stdout(handle), 128))!!
+  out := io.decode_utf8(io.read_all(process.stdout(handle), 128)!!)!!
   status := process.wait(handle)!!
   assert(status.code == 0, "spawned process should exit with code 0")
   assert(out == "process-ok", "stdout should contain process output")

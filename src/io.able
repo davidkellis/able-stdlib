@@ -576,14 +576,14 @@ fn flush(handle: IoHandle) -> !void { io_flush(handle) }
 ## Closes the handle. Returns IOError; a second close is `Closed`.
 fn close(handle: IoHandle) -> !void { io_close(handle) }
 
-## Everything up to the end of input. Raises IOError; `Reader.read_to_end`
-## returns it.
-fn read_all(handle: IoHandle, chunk_size: ?i32) -> Array u8 {
+## Everything up to the end of input, read `chunk_size` bytes at a time (4096
+## when nil or not positive). Returns IOError. O(n) time and space.
+fn read_all(handle: IoHandle, chunk_size: ?i32) -> !Array u8 {
   size := chunk_size match { case nil => 4096, case n: i32 => if n <= 0 { 4096 } else { n } }
   out := Array.new()
   loop {
     read(handle, size) match {
-      case err: Error => { raise err },
+      case err: Error => { return err },
       case nil => { break },
       case data: Array u8 => {
         out.push_all(data)
@@ -594,26 +594,27 @@ fn read_all(handle: IoHandle, chunk_size: ?i32) -> Array u8 {
 }
 
 ## Reads one line from `handle` a byte at a time, so nothing past the line
-## is consumed. Raises on read or UTF-8 errors. Use BufferedReader for bulk
-## reading: one host call per byte here.
-fn read_line(handle: IoHandle) -> ?String {
-  BufferedReader.new(handle, 1).read_line() match {
-    case err: Error => { raise err },
-    case line: ?String => line
-  }
+## is consumed. nil at end of input. Returns IOError, or StringEncodingError
+## when the line is not UTF-8. Use BufferedReader for bulk reading: one host
+## call per byte here.
+fn read_line(handle: IoHandle) -> !(?String) {
+  BufferedReader.new(handle, 1).read_line()
 }
 
-## Writes `line` and a newline. Raises IOError.
-fn write_line(handle: IoHandle, line: String) -> void {
-  write_all(handle, string_to_bytes(line))!!
-  write_all(handle, [10_u8])!!
+## Writes `line` and a newline. Returns IOError.
+fn write_line(handle: IoHandle, line: String) -> !void {
+  write_all(handle, string_to_bytes(line))!
+  write_all(handle, [10_u8])
 }
 
-fn gets() -> ?String {
+## Reads one line from standard input, as `read_line` does; nil at end of
+## input.
+fn gets() -> !(?String) {
   read_line(stdin())
 }
 
-fn puts(line: String) -> void {
+## Writes `line` and a newline to standard output. Returns IOError.
+fn puts(line: String) -> !void {
   write_line(stdout(), line)
 }
 

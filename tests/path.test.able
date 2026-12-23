@@ -90,7 +90,7 @@ describe("able.io Path") { suite =>
     do {
       fs.mkdir(root, true)!
       os.chdir(root.to_native())!!
-      expect(path.current().to_string()).to(eq(root.to_string()))
+      expect(path.current()!.to_string()).to(eq(root.to_string()))
     } ensure {
       os.chdir(original)!!
       cleanup_path(root)
@@ -119,7 +119,7 @@ describe("able.io Path") { suite =>
       os.chdir(root.to_native())!!
       relative := path.parse("nested/dir/../file.txt")
       expected := root.join("nested/file.txt")
-      expect(relative.absolute().to_string()).to(eq(expected.to_string()))
+      expect(relative.absolute()!.to_string()).to(eq(expected.to_string()))
     } ensure {
       os.chdir(original)!!
       cleanup_path(root)
@@ -128,7 +128,7 @@ describe("able.io Path") { suite =>
 
   suite.it("keeps absolute paths unchanged") { _ctx =>
     absolute := path.parse(os.temp_dir())
-    expect(absolute.absolute().to_string()).to(eq(absolute.clean().to_string()))
+    expect(absolute.absolute()!.to_string()).to(eq(absolute.clean().to_string()))
   }
 
   suite.it("expands home paths") { _ctx =>

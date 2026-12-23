@@ -5,14 +5,22 @@ import able.collections.array
 import able.core.interfaces.{Error}
 import able.fs
 import able.io
-import able.io.{BufferedReader, BufferedWriter, NotFound}
+import able.io.{BufferedReader, BufferedWriter, Closed, IOError, NotFound}
 import able.io.path
 import able.io.path.{Path}
 import able.io.temp
 import able.kernel.{Array}
 import able.os
+import able.term
 
 IO_TEMP_SEQ := 0
+
+fn is_closed<T>(result: T) -> bool {
+  result match {
+    case error: IOError => error.kind match { case _: Closed => true, case _ => false },
+    case _ => false
+  }
+}
 
 fn next_temp_path(label: String) -> String {
   IO_TEMP_SEQ = IO_TEMP_SEQ + 1
@@ -51,7 +59,7 @@ describe("able.io") { suite =>
       io.close(file.handle)!!
       for size in [1, 7, 4096, 0, -3] {
         reader := fs.open(file.path, fs.read_only(), nil)!
-        actual := io.read_all(reader, size) ensure { io.close(reader)!! }
+        actual := io.read_all(reader, size)! ensure { io.close(reader)!! }
         expect(actual.len()).to(eq(513))
         for index in 0...513 {
           expect(actual.get(index)).to(eq(bytes.get(index)))
@@ -135,7 +143,7 @@ describe("able.io") { suite =>
       io.write_all(handle, io.string_to_bytes("stream"))!!
       io.close(handle)!!
       handle = fs.open(file, fs.read_only(), nil)!
-      bytes := io.read_all(handle, 2)
+      bytes := io.read_all(handle, 2)!
       io.close(handle)!!
       expect(io.decode_utf8(bytes)!!).to(eq("stream"))
     } ensure {
@@ -149,8 +157,8 @@ describe("able.io") { suite =>
     do {
       fs.mkdir(root, true)!
       handle := fs.open(file, fs.write_only(true, true), nil)!
-      io.write_line(handle, "first")
-      io.write_line(handle, "second")
+      io.write_line(handle, "first")!
+      io.write_line(handle, "second")!
       io.close(handle)!!
       handle = fs.open(file, fs.read_only(), nil)!
       line1 := io.read_line(handle)
@@ -159,16 +167,44 @@ describe("able.io") { suite =>
       io.close(handle)!!
       line1 match {
         case value: String => expect(value).to(eq("first")),
-        case nil => expect(false).to(be_truthy())
+        case _ => expect(false).to(be_truthy())
       }
       line2 match {
         case value: String => expect(value).to(eq("second")),
-        case nil => expect(false).to(be_truthy())
+        case _ => expect(false).to(be_truthy())
       }
-      expect(line3 == nil).to(be_truthy())
+      line3 match { case nil => {}, case _ => expect(false).to(be_truthy()) }
     } ensure {
       cleanup_path(root)
     }
+  }
+
+  suite.it("returns the error of reading or writing a closed handle") { _ctx =>
+    dir := temp.dir("able-io-closed-")!
+    do {
+      handle := fs.open(`${dir.path}/file.txt`, fs.write_only(true, true), nil)!
+      io.close(handle)!
+      expect(is_closed(io.write_line(handle, "late"))).to(be_truthy())
+      handle = fs.open(`${dir.path}/file.txt`, fs.read_only(), nil)!
+      io.close(handle)!
+      expect(is_closed(io.read_line(handle))).to(be_truthy())
+      expect(is_closed(io.read_all(handle, nil))).to(be_truthy())
+      expect(is_closed(term.read_line_from(handle, io.stdout()))).to(be_truthy())
+    } ensure { temp.cleanup(dir)!! }
+  }
+
+  suite.it("reads a line that is not from a terminal") { _ctx =>
+    dir := temp.dir("able-io-line-")!
+    do {
+      place := `${dir.path}/file.txt`
+      fs.write_text(place, "only\n", false)!
+      handle := fs.open(place, fs.read_only(), nil)!
+      first := term.read_line_from(handle, io.stdout())
+      second := term.read_line_from(handle, io.stdout())
+      io.close(handle)!
+      first match { case line: String => expect(line).to(eq("only")), case _ => expect(false).to(be_truthy()) }
+      second match { case nil => {}, case _ => expect(false).to(be_truthy()) }
+    } ensure { temp.cleanup(dir)!! }
   }
 
   suite.it("buffered reader handles mixed newlines") { _ctx =>

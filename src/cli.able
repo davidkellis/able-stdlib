@@ -104,9 +104,9 @@ methods CliError {
   ## goes to standard error, with the usage line, and exit code 2.
   fn exit(self: Self) -> void {
     if self.exit_code() == 0 {
-      io.write_line(io.stdout(), self.message)
+      io.write_line(io.stdout(), self.message)!!
     } else {
-      io.write_line(io.stderr(), `${self.command}: ${self.message}\n${self.usage}\nTry '${self.command} --help' for more information.`)
+      io.write_line(io.stderr(), `${self.command}: ${self.message}\n${self.usage}\nTry '${self.command} --help' for more information.`)!!
     }
     os.exit(self.exit_code())
   }

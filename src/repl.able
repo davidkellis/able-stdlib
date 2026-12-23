@@ -66,6 +66,7 @@ fn main() -> void {
   loop {
     print_prompt(out, buffer != "")
     term.read_line_from(input, out) match {
+      case err: Error => { raise err },
       case nil => { repl_write_line(out, ""); break },
       case line: String => {
         if buffer == "" && line == "" { continue }

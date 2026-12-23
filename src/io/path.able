@@ -25,9 +25,9 @@ fn new(parts: Path | String | Array String) -> Path {
   }
 }
 
-## The current directory. Raises IOError when it cannot be determined.
-fn current() -> Path {
-  parse(os.cwd()!!)
+## The current directory. Returns IOError when it cannot be determined.
+fn current() -> !Path {
+  parse(os.cwd()!)
 }
 
 fn home() -> ?Path {
@@ -118,7 +118,7 @@ methods Path {
     if segments.len() == 0 {
       segments.push(if ext == "" { base } else { `${base}.${ext}` })
     } else {
-      segments.set(segments.len() - 1, if ext == "" { base } else { `${base}.${ext}` })
+      segments.set(segments.len() - 1, if ext == "" { base } else { `${base}.${ext}` })!!
     }
     Path { root: self.root, segments }
   }
@@ -131,9 +131,12 @@ methods Path {
     !self.is_absolute()
   }
 
-  fn absolute(self: Self) -> Path {
+  ## The path resolved against the current directory and cleaned. Returns
+  ## IOError when it is relative and the current directory cannot be
+  ## determined.
+  fn absolute(self: Self) -> !Path {
     if self.is_absolute() { return self.clean() }
-    current().join(self).clean()
+    current()!.join(self).clean()
   }
 
   fn expand_home(self: Self) -> Path {

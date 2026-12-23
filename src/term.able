@@ -388,20 +388,19 @@ fn size(handle: IoHandle) -> !TermSize {
   term_get_size(handle)
 }
 
-## Returns the line, raising read and UTF-8 errors.
-private fn read_line_or_raise(reader: BufferedReader) -> ?String {
-  reader.read_line() match {
-    case err: Error => { raise err },
-    case line: ?String => line
-  }
-}
-
-fn read_line() -> ?String {
+## Reads one line from standard input, echoing to standard output; see
+## `read_line_from`.
+fn read_line() -> !(?String) {
   read_line_from(stdin(), stdout())
 }
 
-fn read_line_from(input: IoHandle, output: IoHandle) -> ?String {
-  if !is_tty(input) { return read_line_or_raise(BufferedReader.new(input, nil)) }
+## Reads one line, without its line ending. On a terminal the line is read in
+## raw mode, with backspace handled and typed text echoed to `output`; any
+## other input is read as it is. nil at end of input. Returns IOError, also
+## when the terminal cannot be taken out of raw mode, or StringEncodingError
+## when the line is not UTF-8.
+fn read_line_from(input: IoHandle, output: IoHandle) -> !(?String) {
+  if !is_tty(input) { return BufferedReader.new(input, nil).read_line() }
   raw_enabled := false
   raw_attempted := false
   set_raw_mode(input, true) match {
@@ -413,56 +412,67 @@ fn read_line_from(input: IoHandle, output: IoHandle) -> ?String {
   }
   if !raw_enabled {
     if raw_attempted { set_raw_mode(input, false) or {} }
-    return read_line_or_raise(BufferedReader.new(input, nil))
+    return BufferedReader.new(input, nil).read_line()
   }
-  result := do {
-    buffer := Array.new()
-    eof := false
-    done := false
-    loop {
-      if done { break }
-      read(input, 1) match {
-        case err: Error => { raise err },
-        case nil => { eof = true; break },
-        case data: Array u8 => {
-          if data.len() == 0 { continue }
-          idx := 0
-          loop {
-            if idx >= data.len() { break }
-            data.get(idx) match {
-              case nil => {},
-              case byte: u8 => {
-                if byte == 10_u8 || byte == 13_u8 {
-                  if byte == 13_u8 {
-                    data.get(idx + 1) match {
-                      case next: u8 => { if next == 10_u8 { idx = idx + 1 } },
-                      case nil => {},
-                    }
+  restored := false
+  do {
+    line := edit_line(input, output)
+    restored = true
+    left := set_raw_mode(input, false)
+    line match {
+      case err: Error => err,
+      case text: ?String => { left!; text }
+    }
+  } ensure {
+    if !restored { set_raw_mode(input, false) or {} }
+  }
+}
+
+## The editing loop of `read_line_from`, for a terminal in raw mode.
+private fn edit_line(input: IoHandle, output: IoHandle) -> !(?String) {
+  buffer := Array.new()
+  eof := false
+  done := false
+  loop {
+    if done { break }
+    read(input, 1) match {
+      case err: Error => { return err },
+      case nil => { eof = true; break },
+      case data: Array u8 => {
+        if data.len() == 0 { continue }
+        idx := 0
+        loop {
+          if idx >= data.len() { break }
+          data.get(idx) match {
+            case nil => {},
+            case byte: u8 => {
+              if byte == 10_u8 || byte == 13_u8 {
+                if byte == 13_u8 {
+                  data.get(idx + 1) match {
+                    case next: u8 => { if next == 10_u8 { idx = idx + 1 } },
+                    case nil => {},
                   }
-                  write_all(output, [13_u8, 10_u8])!!
-                  done = true
-                  break
                 }
-                if byte == 8_u8 || byte == 127_u8 {
-                  if buffer.len() > 0 {
-                    pop(buffer)
-                    write_all(output, string_to_bytes("\b \b"))!!
-                  }
-                  idx = idx + 1
-                  continue
-                }
-                buffer.push(byte)
-                write_all(output, [byte])!!
+                write_all(output, [13_u8, 10_u8])!
+                done = true
+                break
               }
+              if byte == 8_u8 || byte == 127_u8 {
+                if buffer.len() > 0 {
+                  pop(buffer)
+                  write_all(output, string_to_bytes("\b \b"))!
+                }
+                idx = idx + 1
+                continue
+              }
+              buffer.push(byte)
+              write_all(output, [byte])!
             }
-            idx = idx + 1
           }
+          idx = idx + 1
         }
       }
     }
-    if eof && buffer.len() == 0 { nil } else { decode_utf8(buffer)!! }
-  } ensure {
-    if raw_enabled { set_raw_mode(input, false)!! }
   }
-  result
+  if eof && buffer.len() == 0 { nil } else { decode_utf8(buffer) }
 }
