@@ -147,10 +147,7 @@ extern java fn encode(value: String) -> String { return AbleUrl.encode(value, fa
 extern go fn encode_query(value: String) -> String { return ableUrlEncode(value, true) }
 extern java fn encode_query(value: String) -> String { return AbleUrl.encode(value, true); }
 
-## Reverses `encode`: each %XX (either case) becomes its byte; `+` stays `+`.
-## Returns `DecodeError` for a malformed escape ("invalid percent escape at
-## offset 4", counting UTF-8 bytes) or bytes that are not UTF-8.
-extern go fn decode(value: String) -> DecodeError | String {
+extern go fn host_decode(value: String) -> DecodeError | String {
   decoded, err := ableUrlDecode(value, false)
   if err != nil {
     return map[string]any{"message": err.Error()}
@@ -158,8 +155,7 @@ extern go fn decode(value: String) -> DecodeError | String {
   return decoded
 }
 
-## Reverses `encode_query`: as `decode`, and `+` becomes a space.
-extern go fn decode_query(value: String) -> DecodeError | String {
+extern go fn host_decode_query(value: String) -> DecodeError | String {
   decoded, err := ableUrlDecode(value, true)
   if err != nil {
     return map[string]any{"message": err.Error()}
@@ -174,13 +170,21 @@ extern java fn java_decode(value: String, plus_for_space: bool) -> !String {
   return AbleUrl.decode(value, plus_for_space);
 }
 
-fn decode_with(value: String, plus_for_space: bool) -> DecodeError | String {
+private fn decode_with(value: String, plus_for_space: bool) -> DecodeError | String {
   java_decode(value, plus_for_space) match {
     case error: Error => DecodeError { message: error.message() },
     case text: String => text
   }
 }
 
-fn decode(value: String) -> DecodeError | String { decode_with(value, false) }
+private fn host_decode(value: String) -> DecodeError | String { decode_with(value, false) }
 
-fn decode_query(value: String) -> DecodeError | String { decode_with(value, true) }
+private fn host_decode_query(value: String) -> DecodeError | String { decode_with(value, true) }
+
+## Reverses `encode`: each %XX (either case) becomes its byte; `+` stays `+`.
+## Returns `DecodeError` for a malformed escape ("invalid percent escape at
+## offset 4", counting UTF-8 bytes) or bytes that are not UTF-8.
+fn decode(value: String) -> !String { host_decode(value) }
+
+## Reverses `encode_query`: as `decode`, and `+` becomes a space.
+fn decode_query(value: String) -> !String { host_decode_query(value) }

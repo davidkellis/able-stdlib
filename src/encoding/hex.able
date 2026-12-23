@@ -98,11 +98,7 @@ extern java fn encode_string(value: String) -> String {
   return java.util.HexFormat.of().formatHex(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
 }
 
-## The bytes written as hex in `text` (either case, no separators).
-## Returns `DecodeError` for an odd length ("odd length hex string") or a
-## non-hex character ("invalid hex digit at offset 3", counting UTF-8
-## bytes).
-extern go fn decode(text: String) -> DecodeError | Array u8 {
+extern go fn host_decode(text: String) -> DecodeError | Array u8 {
   decoded, err := ableHexDecode(text)
   if err != nil {
     return map[string]any{"message": err.Error()}
@@ -117,9 +113,15 @@ extern java fn java_decode(text: String) -> !Array u8 {
   return AbleHex.decode(text);
 }
 
-fn decode(text: String) -> DecodeError | Array u8 {
+private fn host_decode(text: String) -> DecodeError | Array u8 {
   java_decode(text) match {
     case error: Error => DecodeError { message: error.message() },
     case bytes: Array u8 => bytes
   }
 }
+
+## The bytes written as hex in `text` (either case, no separators).
+## Returns `DecodeError` for an odd length ("odd length hex string") or a
+## non-hex character ("invalid hex digit at offset 3", counting UTF-8
+## bytes).
+fn decode(text: String) -> !Array u8 { host_decode(text) }

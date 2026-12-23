@@ -80,9 +80,10 @@ describe("able.encoding.base64") { suite =>
   }
 }
 
-fn url_shown(result: DecodeError | Array u8) -> String {
+fn url_shown(result: !Array u8) -> String {
   result match {
     case error: DecodeError => `error: ${error.message}`,
+    case other: Error => `not a DecodeError: ${other.message()}`,
     case bytes: Array u8 => base64.encode(bytes)
   }
 }

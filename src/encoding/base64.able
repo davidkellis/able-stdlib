@@ -134,7 +134,7 @@ extern java fn encode_string(value: String) -> String {
   return java.util.Base64.getEncoder().encodeToString(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
 }
 
-extern typescript fn decode(value: String) -> DecodeError | Array u8 {
+extern typescript fn host_decode(value: String) -> DecodeError | Array u8 {
   try {
     return Array.from(Buffer.from(value ?? "", "base64"));
   } catch (err) {
@@ -142,7 +142,7 @@ extern typescript fn decode(value: String) -> DecodeError | Array u8 {
   }
 }
 
-extern go fn decode(value: String) -> DecodeError | Array u8 {
+extern go fn host_decode(value: String) -> DecodeError | Array u8 {
   decoded, err := base64.StdEncoding.DecodeString(value)
   if err != nil {
     return map[string]any{"message": err.Error()}
@@ -150,7 +150,7 @@ extern go fn decode(value: String) -> DecodeError | Array u8 {
   return decoded
 }
 
-extern typescript fn decode_bytes(value: Array u8) -> DecodeError | Array u8 {
+extern typescript fn host_decode_bytes(value: Array u8) -> DecodeError | Array u8 {
   try {
     const encoded = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(value ?? []));
     return Array.from(Buffer.from(encoded, "base64"));
@@ -159,7 +159,7 @@ extern typescript fn decode_bytes(value: Array u8) -> DecodeError | Array u8 {
   }
 }
 
-extern go fn decode_bytes(value: Array u8) -> DecodeError | Array u8 {
+extern go fn host_decode_bytes(value: Array u8) -> DecodeError | Array u8 {
   value = able_borrowed_bytes(value)
   decoded := make([]byte, base64.StdEncoding.DecodedLen(len(value)))
   n, err := base64.StdEncoding.Decode(decoded, value)
@@ -169,7 +169,7 @@ extern go fn decode_bytes(value: Array u8) -> DecodeError | Array u8 {
   return decoded[:n]
 }
 
-extern typescript fn decode_string(value: String) -> DecodeError | String {
+extern typescript fn host_decode_string(value: String) -> DecodeError | String {
   try {
     const buffer = Buffer.from(value ?? "", "base64");
     return new TextDecoder("utf-8", { fatal: true }).decode(buffer);
@@ -178,7 +178,7 @@ extern typescript fn decode_string(value: String) -> DecodeError | String {
   }
 }
 
-extern go fn decode_string(value: String) -> DecodeError | String {
+extern go fn host_decode_string(value: String) -> DecodeError | String {
   decoded, err := base64.StdEncoding.DecodeString(value)
   if err != nil {
     return map[string]any{"message": err.Error()}
@@ -189,7 +189,9 @@ extern go fn decode_string(value: String) -> DecodeError | String {
   return string(decoded)
 }
 
-## JVM: the decoders return `!T` from Java and map failures to DecodeError.
+## JVM: Java throws and Able maps the failure to DecodeError. (A Go `!T`
+## extern raises its error instead of returning it, so Go returns the
+## DecodeError shape directly.)
 extern java fn java_decode(value: String) -> !Array u8 {
   return AbleBase64.decode(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
 }
@@ -202,26 +204,37 @@ extern java fn java_decode_string(value: String) -> !String {
   return AbleBase64.utf8(AbleBase64.decode(value.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
 }
 
-fn decode(value: String) -> DecodeError | Array u8 {
+private fn host_decode(value: String) -> DecodeError | Array u8 {
   java_decode(value) match {
     case error: Error => DecodeError { message: error.message() },
     case bytes: Array u8 => bytes
   }
 }
 
-fn decode_bytes(value: Array u8) -> DecodeError | Array u8 {
+private fn host_decode_bytes(value: Array u8) -> DecodeError | Array u8 {
   java_decode_bytes(value) match {
     case error: Error => DecodeError { message: error.message() },
     case bytes: Array u8 => bytes
   }
 }
 
-fn decode_string(value: String) -> DecodeError | String {
+private fn host_decode_string(value: String) -> DecodeError | String {
   java_decode_string(value) match {
     case error: Error => DecodeError { message: error.message() },
     case text: String => text
   }
 }
+
+## The bytes that padded standard base64 (RFC 4648 §4) encodes. Returns
+## `DecodeError` for malformed text. O(n).
+fn decode(value: String) -> !Array u8 { host_decode(value) }
+
+## As `decode`, from the ASCII bytes of the base64 text. O(n).
+fn decode_bytes(value: Array u8) -> !Array u8 { host_decode_bytes(value) }
+
+## As `decode`, with the decoded bytes read as UTF-8 text; bytes that are
+## not UTF-8 are a `DecodeError` too. O(n).
+fn decode_string(value: String) -> !String { host_decode_string(value) }
 
 ## `bytes` in the URL-safe base64 alphabet (RFC 4648 §5: `-` and `_` in
 ## place of `+` and `/`), with `=` padding. O(n).
@@ -248,7 +261,7 @@ extern java fn encode_url_unpadded(bytes: Array u8) -> String {
 ## Decodes URL-safe base64, with or without `=` padding. Returns
 ## `DecodeError` for characters outside the alphabet (including `+` and `/`)
 ## or a bad length, with the offset of the problem. O(n).
-fn decode_url(value: String) -> DecodeError | Array u8 {
+fn decode_url(value: String) -> !Array u8 {
   bytes := __able_String_from_builtin(value)
   count := bytes.len()
   standard: Array u8 := Array.with_capacity(count + 3)

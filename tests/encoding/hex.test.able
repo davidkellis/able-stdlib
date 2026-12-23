@@ -5,9 +5,10 @@ import able.encoding.hex
 import able.encoding.base64.{DecodeError}
 import able.kernel.{Array, __able_String_from_builtin}
 
-fn shown(result: DecodeError | Array u8) -> String {
+fn shown(result: !Array u8) -> String {
   result match {
     case error: DecodeError => `error: ${error.message}`,
+    case other: Error => `not a DecodeError: ${other.message()}`,
     case bytes: Array u8 => hex.encode(bytes)
   }
 }

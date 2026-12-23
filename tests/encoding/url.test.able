@@ -4,9 +4,10 @@ import able.spec.*
 import able.encoding.url
 import able.encoding.base64.{DecodeError}
 
-fn shown(result: DecodeError | String) -> String {
+fn shown(result: !String) -> String {
   result match {
     case error: DecodeError => `error: ${error.message}`,
+    case other: Error => `not a DecodeError: ${other.message()}`,
     case text: String => text
   }
 }

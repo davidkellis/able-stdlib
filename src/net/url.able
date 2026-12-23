@@ -14,7 +14,6 @@ import able.collections.array
 import able.core.interfaces.{Error}
 import able.text.string.{String}
 import able.encoding.url.{encode::percent_encode, encode_query::percent_encode_query, decode::percent_decode, decode_query::percent_decode_query}
-import able.encoding.base64.{DecodeError}
 
 ## Why a URL or query string could not be parsed or decoded.
 struct UrlError {
@@ -158,7 +157,8 @@ methods Url {
   }
 
   ## The decoded query parameters in order; empty without a query.
-  fn query_params(self: Self) -> UrlError | Array QueryParam {
+  ## Returns `UrlError` for a malformed escape.
+  fn query_params(self: Self) -> !Array QueryParam {
     self.query match {
       case nil => {
         empty: Array QueryParam := Array.new()
@@ -171,10 +171,7 @@ methods Url {
   ## The first value of query parameter `name`, or nil when absent or
   ## undecodable.
   fn query_param(self: Self, name: String) -> ?String {
-    params := self.query_params() match {
-      case _: UrlError => { return nil },
-      case list: Array QueryParam => list
-    }
+    params := self.query_params() or { return nil }
     for param in params {
       if param.name == name { return param.value }
     }
@@ -231,8 +228,8 @@ impl Display for Url {
 
 ## Decodes an "a=1&b=x+y" query string into pairs, in order: `+` is a
 ## space, %XX escapes are decoded, a part without "=" has an empty value,
-## and empty parts are skipped. Fails on a malformed escape.
-fn parse_query(text: String) -> UrlError | Array QueryParam {
+## and empty parts are skipped. Returns `UrlError` for a malformed escape.
+fn parse_query(text: String) -> !Array QueryParam {
   bytes := __able_String_from_builtin(text)
   out: Array QueryParam := Array.new()
   start := 0
@@ -261,16 +258,16 @@ fn encode_query(params: Array QueryParam) -> String {
   String.join(parts, "&")
 }
 
-private fn decode_part(text: String) -> UrlError | String {
+private fn decode_part(text: String) -> !String {
   percent_decode(text) match {
-    case error: DecodeError => UrlError { message: error.message },
+    case error: Error => UrlError { message: error.message() },
     case value: String => value
   }
 }
 
-private fn decode_form(text: String) -> UrlError | String {
+private fn decode_form(text: String) -> !String {
   percent_decode_query(text) match {
-    case error: DecodeError => UrlError { message: error.message },
+    case error: Error => UrlError { message: error.message() },
     case value: String => value
   }
 }
