@@ -1,0 +1,682 @@
+package toml
+
+import able.collections.hash_map.{HashMap}
+import able.kernel.{Array, __able_String_from_builtin, __able_char_from_codepoint}
+import able.numbers.parse.{NumberParseError, parse_f64, parse_i64, parse_i64_radix}
+import able.text.string.{String, StringBuilder}
+import able.time.{DateTime, TimeError}
+
+private TOML_MAX_DEPTH := 500
+private TOML_END := -1
+private TOML_TAB := 9
+private TOML_LF := 10
+private TOML_CR := 13
+private TOML_SPACE := 32
+private TOML_QUOTE := 34
+private TOML_APOSTROPHE := 39
+private TOML_COMMA := 44
+private TOML_DOT := 46
+private TOML_EQUALS := 61
+private TOML_OPEN := 91
+private TOML_BACKSLASH := 92
+private TOML_CLOSE := 93
+private TOML_OPEN_BRACE := 123
+private TOML_CLOSE_BRACE := 125
+
+## How a table came to be, which decides who may still add to it: as a parent
+## in a header (`[a.b]` makes `a`), by its own header, or by a dotted key.
+private TOML_IMPLICIT := 0
+private TOML_HEADER := 1
+private TOML_DOTTED := 2
+
+## Parses a TOML 1.0 document. Returns TomlError for malformed text.
+##
+## Fractions of a second keep nine digits. Implementation limits: no leap
+## seconds (`23:59:60`), and at most 500 levels of nested tables and arrays.
+## O(n) for text of n bytes.
+fn parse(text: String) -> !TomlTable {
+  root := new_scope(TOML_HEADER)
+  parser := TomlParser { bytes: __able_String_from_builtin(text), at: 0, root, current: root, depth: 0 }
+  parser.document()!
+  root.table
+}
+
+## A table under construction and what its keys hold.
+private struct TomlScope {
+  table: TomlTable,
+  slots: HashMap String TomlSlot,
+  origin: i32
+}
+
+## What a key holds: with `scope`, a table that is still open (the last one of
+## `tables` for an array of tables); otherwise a finished value.
+private struct TomlSlot {
+  scope: ?TomlScope,
+  tables: ?TomlArray
+}
+
+private fn new_scope(origin: i32) -> TomlScope {
+  TomlScope { table: TomlTable.new(), slots: HashMap.new(), origin }
+}
+
+methods TomlScope {
+  private fn add_value(self: Self, key: String, value: TomlValue) -> void {
+    self.slots.set(key, TomlSlot { scope: nil, tables: nil })
+    self.table.table_entries.push(TomlEntry { key, entry_value: value })
+  }
+
+  private fn add_scope(self: Self, key: String, origin: i32) -> TomlScope {
+    scope := new_scope(origin)
+    self.slots.set(key, TomlSlot { scope, tables: nil })
+    self.table.table_entries.push(TomlEntry { key, entry_value: scope.table })
+    scope
+  }
+}
+
+## A cursor over the UTF-8 bytes of the text.
+private struct TomlParser {
+  bytes: Array u8,
+  at: i32,
+  root: TomlScope,
+  current: TomlScope,
+  ## Tables and arrays around the cursor.
+  depth: i32
+}
+
+methods TomlParser {
+  private fn document(self: Self) -> !void {
+    if self.byte_at(0) == 0xef && self.byte_at(1) == 0xbb && self.byte_at(2) == 0xbf { self.at = 3 }
+    loop {
+      self.skip_blanks()
+      byte := self.peek()
+      if byte == TOML_END { return void }
+      if byte == TOML_OPEN {
+        self.header()!
+      } elsif byte != 35 && !self.at_line_end() {
+        self.key_value(self.current)!
+      }
+      self.end_line()!
+    }
+  }
+
+  ## `[a.b]` or `[[a.b]]`.
+  private fn header(self: Self) -> !void {
+    self.at = self.at + 1
+    is_array := self.take(TOML_OPEN)
+    self.skip_blanks()
+    start := self.at
+    path := self.key_path()!
+    if !self.take(TOML_CLOSE) || (is_array && !self.take(TOML_CLOSE)) {
+      return self.fail(`expected "${if is_array { "]]" } else { "]" }}" after the table name`)
+    }
+    self.descend(path.len())!
+    parent := self.root
+    last := path.len() - 1
+    for index in 0...last {
+      key := path.read_slot(index)
+      parent = parent.slots.get(key) match {
+        case nil => parent.add_scope(key, TOML_IMPLICIT),
+        case slot: TomlSlot => slot.scope or { return self.fail_at(start, `"${key}" already has a value that is not an open table`) }
+      }
+    }
+    key := path.read_slot(last)
+    self.current = (if is_array { self.open_array(parent, key, start) } else { self.open_table(parent, key, start) })!
+    void
+  }
+
+  private fn open_table(self: Self, parent: TomlScope, key: String, start: i32) -> !TomlScope {
+    slot := parent.slots.get(key) or { return parent.add_scope(key, TOML_HEADER) }
+    if slot.tables == nil {
+      if scope: TomlScope = slot.scope {
+        if scope.origin == TOML_IMPLICIT {
+          scope.origin = TOML_HEADER
+          return scope
+        }
+      }
+    }
+    self.fail_at(start, `"${key}" is already defined`)
+  }
+
+  private fn open_array(self: Self, parent: TomlScope, key: String, start: i32) -> !TomlScope {
+    scope := new_scope(TOML_HEADER)
+    parent.slots.get(key) match {
+      case nil => {
+        tables := TomlArray { array_values: [scope.table] }
+        parent.add_value(key, tables)
+        parent.slots.set(key, TomlSlot { scope, tables })
+      },
+      case slot: TomlSlot => {
+        tables := slot.tables or { return self.fail_at(start, `"${key}" is already defined and is not an array of tables`) }
+        tables.array_values.push(scope.table)
+        slot.scope = scope
+      }
+    }
+    scope
+  }
+
+  ## `a.b = value`, added to `scope`, whose depth is `self.depth`.
+  private fn key_value(self: Self, scope: TomlScope) -> !void {
+    start := self.at
+    path := self.key_path()!
+    if !self.take(TOML_EQUALS) { return self.fail("expected \"=\" after the key") }
+    last := path.len() - 1
+    for index in 0...last {
+      key := path.read_slot(index)
+      scope = scope.slots.get(key) match {
+        case nil => scope.add_scope(key, TOML_DOTTED),
+        case slot: TomlSlot => {
+          open := slot.scope or { return self.fail_at(start, `"${key}" already has a value that is not an open table`) }
+          if open.origin != TOML_DOTTED { return self.fail_at(start, `the table "${key}" is defined elsewhere`) }
+          open
+        }
+      }
+    }
+    key := path.read_slot(last)
+    if scope.slots.contains(key) { return self.fail_at(start, `"${key}" is already defined`) }
+    self.skip_blanks()
+    outer := self.depth
+    self.descend(outer + path.len())!
+    scope.add_value(key, self.value()!)
+    self.depth = outer
+    void
+  }
+
+  ## The parts of a bare, quoted or dotted key, and the blanks after it.
+  private fn key_path(self: Self) -> !Array String {
+    path: Array String := Array.new()
+    loop {
+      self.skip_blanks()
+      path.push(self.key_part()!)
+      self.skip_blanks()
+      if !self.take(TOML_DOT) { return path }
+    }
+  }
+
+  private fn key_part(self: Self) -> !String {
+    first := self.peek()
+    if first == TOML_QUOTE { return self.basic_string() }
+    if first == TOML_APOSTROPHE { return self.literal_string() }
+    start := self.at
+    while is_bare_key_byte(self.peek()) { self.at = self.at + 1 }
+    if self.at == start { return self.fail("expected a key") }
+    self.text_from(start)
+  }
+
+  private fn value(self: Self) -> !TomlValue {
+    byte := self.peek()
+    if byte == TOML_QUOTE {
+      return TomlString { string_value: (if self.at_triple(byte) { self.multiline_basic() } else { self.basic_string() })! }
+    }
+    if byte == TOML_APOSTROPHE {
+      return TomlString { string_value: (if self.at_triple(byte) { self.multiline_literal() } else { self.literal_string() })! }
+    }
+    if byte != TOML_OPEN && byte != TOML_OPEN_BRACE { return self.scalar() }
+    if byte == TOML_OPEN_BRACE { return self.inline_table() }
+    outer := self.depth
+    self.descend(outer + 1)!
+    array := self.array()!
+    self.depth = outer
+    array
+  }
+
+  private fn descend(self: Self, depth: i32) -> !void {
+    if depth > TOML_MAX_DEPTH { return self.fail("nested too deeply") }
+    self.depth = depth
+    void
+  }
+
+  private fn array(self: Self) -> !TomlArray {
+    values: Array TomlValue := Array.new()
+    self.at = self.at + 1
+    loop {
+      self.skip_lines()!
+      if self.take(TOML_CLOSE) { return TomlArray { array_values: values } }
+      values.push(self.value()!)
+      self.skip_lines()!
+      if self.take(TOML_COMMA) { continue }
+      if !self.take(TOML_CLOSE) { return self.fail("expected \",\" or \"]\" in the array") }
+      return TomlArray { array_values: values }
+    }
+  }
+
+  private fn inline_table(self: Self) -> !TomlTable {
+    scope := new_scope(TOML_HEADER)
+    self.at = self.at + 1
+    self.skip_blanks()
+    if self.take(TOML_CLOSE_BRACE) { return scope.table }
+    loop {
+      self.skip_blanks()
+      self.key_value(scope)!
+      self.skip_blanks()
+      if self.take(TOML_COMMA) { continue }
+      if !self.take(TOML_CLOSE_BRACE) { return self.fail("expected \",\" or \"}\" in the inline table") }
+      return scope.table
+    }
+  }
+
+  ## ---- Strings ----
+
+  private fn basic_string(self: Self) -> !String {
+    start := self.at
+    self.at = self.at + 1
+    out := StringBuilder.new()
+    loop {
+      byte := self.peek()
+      if byte == TOML_END || byte == TOML_LF || byte == TOML_CR { return self.fail_at(start, "the string is not closed") }
+      if is_control(byte) { return self.fail("control characters must be escaped") }
+      self.at = self.at + 1
+      if byte == TOML_QUOTE { return out.finish() }
+      if byte == TOML_BACKSLASH { self.escape(out)! } else { out.push_byte(byte as u8) }
+    }
+  }
+
+  private fn literal_string(self: Self) -> !String {
+    start := self.at
+    self.at = self.at + 1
+    loop {
+      byte := self.peek()
+      if byte == TOML_END || byte == TOML_LF || byte == TOML_CR { return self.fail_at(start, "the string is not closed") }
+      if is_control(byte) { return self.fail("control characters are not allowed in a literal string") }
+      if byte == TOML_APOSTROPHE {
+        text := self.text_from(start + 1)
+        self.at = self.at + 1
+        return text
+      }
+      self.at = self.at + 1
+    }
+  }
+
+  private fn multiline_basic(self: Self) -> !String {
+    start := self.open_multiline()
+    out := StringBuilder.new()
+    loop {
+      if self.close_multiline(TOML_QUOTE, out) { return out.finish() }
+      byte := self.multiline_byte(start)!
+      if byte != TOML_BACKSLASH {
+        out.push_byte(byte as u8)
+        continue
+      }
+      if !self.skip_line_continuation() { self.escape(out)! }
+    }
+  }
+
+  private fn multiline_literal(self: Self) -> !String {
+    start := self.open_multiline()
+    out := StringBuilder.new()
+    loop {
+      if self.close_multiline(TOML_APOSTROPHE, out) { return out.finish() }
+      out.push_byte(self.multiline_byte(start)! as u8)
+    }
+  }
+
+  ## Skips the opening quotes and a line end right after them; returns where
+  ## the string starts.
+  private fn open_multiline(self: Self) -> i32 {
+    start := self.at
+    self.at = self.at + 3
+    if self.at_line_end() { self.skip_line_end() }
+    start
+  }
+
+  ## At a run of quotes: takes it, adds those that are text (up to two may
+  ## stand before the closing three) and returns true if it closes the string.
+  private fn close_multiline(self: Self, quote: i32, out: StringBuilder) -> bool {
+    count := 0
+    while count < 5 && self.peek() == quote {
+      count = count + 1
+      self.at = self.at + 1
+    }
+    closes := count >= 3
+    literal := if closes { count - 3 } else { count }
+    for _ in 0...literal { out.push_byte(quote as u8) }
+    closes
+  }
+
+  ## The next byte of a multi-line string. Line ends are kept as written.
+  private fn multiline_byte(self: Self, start: i32) -> !i32 {
+    byte := self.peek()
+    if byte == TOML_END { return self.fail_at(start, "the string is not closed") }
+    if is_control(byte) && !self.at_line_end() { return self.fail("control characters are not allowed in a string") }
+    self.at = self.at + 1
+    byte
+  }
+
+  ## After a backslash: if only blanks follow on this line, skips to the next
+  ## text and returns true.
+  private fn skip_line_continuation(self: Self) -> bool {
+    start := self.at
+    self.skip_blanks()
+    if !self.at_line_end() {
+      self.at = start
+      return false
+    }
+    while self.at_line_end() {
+      self.skip_line_end()
+      self.skip_blanks()
+    }
+    true
+  }
+
+  ## Adds the character of the escape whose backslash was just taken.
+  private fn escape(self: Self, out: StringBuilder) -> !void {
+    start := self.at - 1
+    byte := self.peek()
+    self.at = self.at + 1
+    simple := byte match {
+      case 98 => 8,
+      case 116 => 9,
+      case 110 => 10,
+      case 102 => 12,
+      case 114 => 13,
+      case 34 => 34,
+      case 92 => 92,
+      case _ => 0
+    }
+    if simple != 0 {
+      out.push_byte(simple as u8)
+      return void
+    }
+    if byte != 117 && byte != 85 { return self.fail_at(start, "unknown escape sequence") }
+    digits := if byte == 117 { 4 } else { 8 }
+    code := 0_i64
+    for _ in 0...digits {
+      digit := hex_digit(self.peek())
+      if digit < 0 { return self.fail_at(start, `the escape needs ${digits} hexadecimal digits`) }
+      code = code * 16 + (digit as i64)
+      self.at = self.at + 1
+    }
+    if code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) {
+      return self.fail_at(start, "the escape is not a Unicode scalar value")
+    }
+    out.push_char(__able_char_from_codepoint(code as i32))
+    void
+  }
+
+  ## ---- Bools, numbers, dates and times ----
+
+  private fn scalar(self: Self) -> !TomlValue {
+    start := self.at
+    while is_scalar_byte(self.peek()) { self.at = self.at + 1 }
+    if self.at == start { return self.fail("expected a value") }
+    if self.is_digit_run(start, 4) && self.byte_at(start + 4) == 45 { return self.date_or_datetime(start) }
+    if self.is_digit_run(start, 2) && self.byte_at(start + 2) == 58 {
+      time := self.clock(start, start)!
+      self.end_scalar(start)!
+      return TomlLocalTime { hour: time.hour, minute: time.minute, second: time.second, nanosecond: time.nanosecond }
+    }
+    text := self.text_from(start)
+    text match {
+      case "true" => TomlBool { bool_value: true },
+      case "false" => TomlBool { bool_value: false },
+      case "inf" => TomlFloat { float_value: 1.0 / 0.0 },
+      case "+inf" => TomlFloat { float_value: 1.0 / 0.0 },
+      case "-inf" => TomlFloat { float_value: -1.0 / 0.0 },
+      case "nan" => TomlFloat { float_value: 0.0 / 0.0 },
+      case "+nan" => TomlFloat { float_value: 0.0 / 0.0 },
+      case "-nan" => TomlFloat { float_value: 0.0 / 0.0 },
+      case _ => self.number(start, text)
+    }
+  }
+
+  private fn number(self: Self, start: i32, text: String) -> !TomlValue {
+    stop := self.at
+    digits := StringBuilder.new()
+    radix := if self.byte_at(start) != 48 { 10 } else {
+      self.byte_at(start + 1) match { case 120 => 16, case 111 => 8, case 98 => 2, case _ => 10 }
+    }
+    if radix != 10 {
+      self.at = start + 2
+      if !self.digits(digits, radix) || self.at != stop { return self.fail_at(start, `invalid value "${text}"`) }
+      return self.integer_from(start, text, parse_i64_radix(digits.finish()!, radix as u32))
+    }
+    self.at = start
+    if self.peek() == 45 || self.peek() == 43 {
+      digits.push_byte(self.peek() as u8)
+      self.at = self.at + 1
+    }
+    leading_zero := self.peek() == 48 && (self.is_digit_run(self.at + 1, 1) || self.byte_at(self.at + 1) == 95)
+    valid := self.digits(digits, 10)
+    is_float := false
+    if valid && self.take(TOML_DOT) {
+      is_float = true
+      digits.push_byte(46_u8)
+      valid = self.digits(digits, 10)
+    }
+    if valid && (self.peek() == 101 || self.peek() == 69) {
+      is_float = true
+      digits.push_byte(101_u8)
+      self.at = self.at + 1
+      if self.peek() == 45 || self.peek() == 43 {
+        digits.push_byte(self.peek() as u8)
+        self.at = self.at + 1
+      }
+      valid = self.digits(digits, 10)
+    }
+    if !valid || self.at != stop { return self.fail_at(start, `invalid value "${text}"`) }
+    if leading_zero { return self.fail_at(start, `"${text}" has a leading zero`) }
+    if !is_float { return self.integer_from(start, text, parse_i64(digits.finish()!)) }
+    parse_f64(digits.finish()!) match {
+      case float_value: f64 => TomlFloat { float_value },
+      case _: NumberParseError => self.fail_at(start, `the float "${text}" is out of range`)
+    }
+  }
+
+  private fn integer_from(self: Self, start: i32, text: String, parsed: NumberParseError | i64) -> !TomlValue {
+    parsed match {
+      case integer_value: i64 => TomlInteger { integer_value },
+      case _: NumberParseError => self.fail_at(start, `the integer "${text}" does not fit in 64 bits`)
+    }
+  }
+
+  ## Takes digits with single underscores between them, adding the digits to
+  ## `out`; false if there are none or an underscore is misplaced.
+  private fn digits(self: Self, out: StringBuilder, radix: i32) -> bool {
+    loop {
+      digit := hex_digit(self.peek())
+      if digit < 0 || digit >= radix { return false }
+      out.push_byte(self.peek() as u8)
+      self.at = self.at + 1
+      next := hex_digit(self.peek())
+      if next >= 0 && next < radix { continue }
+      if !self.take(95) { return true }
+    }
+  }
+
+  private fn date_or_datetime(self: Self, start: i32) -> !TomlValue {
+    self.at = start
+    year := self.fixed_digits(4)
+    if !self.take(45) { return self.bad_date(start) }
+    month := self.fixed_digits(2)
+    if month < 0 || !self.take(45) { return self.bad_date(start) }
+    day := self.fixed_digits(2)
+    if day < 0 { return self.bad_date(start) }
+    date := DateTime.date(year, month, day) match {
+      case error: TimeError => { return self.fail_at(start, error.message) },
+      case valid: DateTime => valid
+    }
+    separator := self.peek()
+    has_time := separator == 84 || separator == 116 || (separator == TOML_SPACE && self.is_digit_run(self.at + 1, 1))
+    if !has_time {
+      self.end_scalar(start)!
+      return TomlLocalDate { year, month, day }
+    }
+    time := self.clock(start, self.at + 1)!
+    local := DateTime { ...time, year: date.year, month: date.month, day: date.day }
+    sign := self.peek()
+    offset := 0
+    if sign == 43 || sign == 45 {
+      self.at = self.at + 1
+      hours := self.fixed_digits(2)
+      if hours < 0 || !self.take(58) { return self.bad_date(start) }
+      minutes := self.fixed_digits(2)
+      if minutes < 0 { return self.bad_date(start) }
+      if hours > 23 || minutes > 59 { return self.fail_at(start, "the offset is out of range") }
+      offset = (hours * 60 + minutes) * (if sign == 45 { -1 } else { 1 })
+    } elsif !self.take(90) && !self.take(122) {
+      self.end_scalar(start)!
+      return TomlLocalDateTime { local }
+    }
+    self.end_scalar(start)!
+    TomlOffsetDateTime { instant: shift_minutes(local, -offset), offset_minutes: offset }
+  }
+
+  ## The time of day at `from`, on an arbitrary date.
+  private fn clock(self: Self, start: i32, from: i32) -> !DateTime {
+    self.at = from
+    hour := self.fixed_digits(2)
+    if hour < 0 || !self.take(58) { return self.bad_date(start) }
+    minute := self.fixed_digits(2)
+    if minute < 0 || !self.take(58) { return self.bad_date(start) }
+    second := self.fixed_digits(2)
+    if second < 0 { return self.bad_date(start) }
+    nanosecond := 0
+    if self.take(TOML_DOT) {
+      if !self.is_digit_run(self.at, 1) { return self.bad_date(start) }
+      unit := 100_000_000
+      while self.is_digit_run(self.at, 1) {
+        nanosecond = nanosecond + (self.peek() - 48) * unit
+        unit = unit // 10
+        self.at = self.at + 1
+      }
+    }
+    DateTime.new(2000, 1, 1, hour, minute, second, nanosecond) match {
+      case error: TimeError => self.fail_at(start, error.message),
+      case valid: DateTime => valid
+    }
+  }
+
+  private fn bad_date(self: Self, start: i32) -> TomlError { self.fail_at(start, "malformed date or time") }
+
+  ## The value must stop here, not run on.
+  private fn end_scalar(self: Self, start: i32) -> !void {
+    if is_scalar_byte(self.peek()) { return self.bad_date(start) }
+    void
+  }
+
+  ## The number made of exactly `count` digits here, or -1.
+  private fn fixed_digits(self: Self, count: i32) -> i32 {
+    if !self.is_digit_run(self.at, count) { return -1 }
+    value := 0
+    for _ in 0...count {
+      value = value * 10 + (self.peek() - 48)
+      self.at = self.at + 1
+    }
+    value
+  }
+
+  private fn is_digit_run(self: Self, from: i32, count: i32) -> bool {
+    for index in 0...count {
+      byte := self.byte_at(from + index)
+      if byte < 48 || byte > 57 { return false }
+    }
+    true
+  }
+
+  ## ---- The cursor ----
+
+  private fn byte_at(self: Self, index: i32) -> i32 {
+    if index < self.bytes.len() { self.bytes.read_slot(index) as i32 } else { TOML_END }
+  }
+
+  private fn peek(self: Self) -> i32 { self.byte_at(self.at) }
+
+  private fn take(self: Self, byte: i32) -> bool {
+    if self.peek() != byte { return false }
+    self.at = self.at + 1
+    true
+  }
+
+  private fn at_triple(self: Self, quote: i32) -> bool {
+    self.byte_at(self.at + 1) == quote && self.byte_at(self.at + 2) == quote
+  }
+
+  private fn at_line_end(self: Self) -> bool {
+    byte := self.peek()
+    byte == TOML_LF || (byte == TOML_CR && self.byte_at(self.at + 1) == TOML_LF)
+  }
+
+  private fn skip_line_end(self: Self) -> void {
+    self.at = self.at + (if self.peek() == TOML_CR { 2 } else { 1 })
+  }
+
+  private fn skip_blanks(self: Self) -> void {
+    while self.peek() == TOML_SPACE || self.peek() == TOML_TAB { self.at = self.at + 1 }
+  }
+
+  private fn skip_comment(self: Self) -> !void {
+    if !self.take(35) { return void }
+    while self.peek() != TOML_END && !self.at_line_end() {
+      if is_control(self.peek()) { return self.fail("control characters are not allowed in a comment") }
+      self.at = self.at + 1
+    }
+    void
+  }
+
+  ## Blanks, an optional comment, then a line end or the end of the text.
+  private fn end_line(self: Self) -> !void {
+    self.skip_blanks()
+    self.skip_comment()!
+    if self.at_line_end() {
+      self.skip_line_end()
+      return void
+    }
+    if self.peek() != TOML_END { return self.fail("expected the end of the line") }
+    void
+  }
+
+  ## Blanks, comments and line ends between the elements of an array.
+  private fn skip_lines(self: Self) -> !void {
+    loop {
+      self.skip_blanks()
+      self.skip_comment()!
+      if !self.at_line_end() { return void }
+      self.skip_line_end()
+    }
+  }
+
+  private fn text_from(self: Self, start: i32) -> String {
+    String.from_bytes_unchecked(self.bytes.slice(start, self.at)!!)
+  }
+
+  private fn fail(self: Self, reason: String) -> TomlError { self.fail_at(self.at, reason) }
+
+  ## An error at a byte offset; counts its line and column. O(offset).
+  private fn fail_at(self: Self, offset: i32, reason: String) -> TomlError {
+    line := 1
+    column := 1
+    index := 0
+    while index < offset && index < self.bytes.len() {
+      byte := self.bytes.read_slot(index)
+      if byte == 10_u8 {
+        line = line + 1
+        column = 1
+      } elsif (byte .& 0xc0_u8) != 0x80_u8 {
+        column = column + 1
+      }
+      index = index + 1
+    }
+    TomlError { reason, line, column }
+  }
+}
+
+private fn shift_minutes(time: DateTime, minutes: i32) -> DateTime {
+  if minutes == 0 { return time }
+  moved := DateTime.from_unix_secs(time.unix_secs() + (minutes as i64) * 60)
+  DateTime { ...moved, nanosecond: time.nanosecond }
+}
+
+private fn is_control(byte: i32) -> bool { (byte >= 0 && byte < 32 && byte != TOML_TAB) || byte == 127 }
+
+private fn is_letter_or_digit(byte: i32) -> bool {
+  (byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90) || (byte >= 48 && byte <= 57)
+}
+
+private fn is_bare_key_byte(byte: i32) -> bool { is_letter_or_digit(byte) || byte == 45 || byte == 95 }
+
+private fn is_scalar_byte(byte: i32) -> bool { is_bare_key_byte(byte) || byte == 43 || byte == 46 || byte == 58 }
+
+private fn hex_digit(byte: i32) -> i32 {
+  if byte >= 48 && byte <= 57 { return byte - 48 }
+  if byte >= 97 && byte <= 102 { return byte - 87 }
+  if byte >= 65 && byte <= 70 { byte - 55 } else { -1 }
+}

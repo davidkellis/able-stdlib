@@ -1,0 +1,233 @@
+package toml
+
+## TOML 1.0 documents: `parse` text into a TomlTable, read it with the typed
+## accessors (`doc.table("server")!.integer("port")!`), build tables with
+## `TomlTable.new` and `set`, and write them with `stringify`.
+##
+## This file has the values and their accessors, toml_parse.able the parser
+## and toml_write.able the writer.
+
+import able.collections.array
+import able.core.interfaces.{Error}
+import able.kernel.{Array}
+import able.time.{DateTime}
+
+## Malformed TOML, a value that TOML cannot hold, or a missing or mistyped
+## value met by an accessor. `line` and `column` count from 1, columns in
+## chars; both are 0 unless the error comes from `parse`.
+struct TomlError {
+  reason: String,
+  line: i32,
+  column: i32
+}
+
+impl Error for TomlError {
+  fn message(self: Self) -> String {
+    if self.line == 0 { return `TOML: ${self.reason}` }
+    `TOML line ${self.line}, column ${self.column}: ${self.reason}`
+  }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+struct TomlString { string_value: String }
+## An integer; TOML's range is that of i64.
+struct TomlInteger { integer_value: i64 }
+## A float, including the infinities and NaN.
+struct TomlFloat { float_value: f64 }
+struct TomlBool { bool_value: bool }
+## An instant (`1979-05-27T00:32:00-07:00`), held in UTC, and the offset it
+## was written with (-420 here), which `stringify` restores.
+struct TomlOffsetDateTime { instant: DateTime, offset_minutes: i32 }
+## A date and time of no particular zone (`1979-05-27T07:32:00`). The fields
+## of `local` are the written ones; do not read them as UTC.
+struct TomlLocalDateTime { local: DateTime }
+## A calendar date (`1979-05-27`).
+struct TomlLocalDate { year: i32, month: i32, day: i32 }
+## A time of day (`07:32:00.5`).
+struct TomlLocalTime { hour: i32, minute: i32, second: i32, nanosecond: i32 }
+## An array; elements may have different types.
+struct TomlArray { array_values: Array TomlValue }
+## One key of a table and its value.
+struct TomlEntry { key: String, entry_value: TomlValue }
+## A table, or a whole document; entries in the order their keys first appear.
+struct TomlTable { table_entries: Array TomlEntry }
+
+## Any TOML value. Values compare with `==`: structurally, tables entry by
+## entry in order, and an integer is never equal to a float.
+union TomlValue =
+  TomlString |
+  TomlInteger |
+  TomlFloat |
+  TomlBool |
+  TomlOffsetDateTime |
+  TomlLocalDateTime |
+  TomlLocalDate |
+  TomlLocalTime |
+  TomlArray |
+  TomlTable
+
+derive Eq, Hash for TomlString
+derive Eq, Hash for TomlInteger
+derive PartialEq for TomlFloat
+derive Eq, Hash for TomlBool
+derive Eq, Hash for TomlOffsetDateTime
+derive Eq, Hash for TomlLocalDateTime
+derive Eq, Ord, Hash for TomlLocalDate
+derive Eq, Ord, Hash for TomlLocalTime
+derive PartialEq for TomlArray
+derive PartialEq for TomlEntry
+derive PartialEq for TomlTable
+
+methods TomlTable {
+  ## An empty table.
+  fn new() -> TomlTable { TomlTable { table_entries: [] } }
+
+  ## The number of entries. O(1).
+  fn len(self: Self) -> i32 { self.table_entries.len() }
+
+  ## The value for `key`, or nil. A dot in `key` is part of the name, not a
+  ## path. O(n) in the number of entries.
+  fn get(self: Self, key: String) -> ?TomlValue {
+    for entry in self.table_entries {
+      if entry.key == key { return entry.entry_value }
+    }
+    nil
+  }
+
+  ## Sets the value for `key`, keeping the place of a key that exists. O(n).
+  fn set(self: Self, key: String, value: TomlValue) -> void {
+    for entry in self.table_entries {
+      if entry.key == key {
+        entry.entry_value = value
+        return
+      }
+    }
+    self.table_entries.push(TomlEntry { key, entry_value: value })
+  }
+
+  ## The string for `key`. This and the accessors below return TomlError
+  ## when the key is missing or has another type. O(n).
+  fn string(self: Self, key: String) -> !String { as_string(self.get(key), key_place(key)) }
+
+  ## The integer for `key`. O(n).
+  fn integer(self: Self, key: String) -> !i64 { as_integer(self.get(key), key_place(key)) }
+
+  ## The float for `key`; an integer converts, with rounding. O(n).
+  fn number(self: Self, key: String) -> !f64 { as_number(self.get(key), key_place(key)) }
+
+  ## The bool for `key`. O(n).
+  fn bool(self: Self, key: String) -> !bool { as_bool(self.get(key), key_place(key)) }
+
+  ## The instant for `key`, in UTC, from a date-time with an offset. The
+  ## local dates and times are not instants: match on `get`. O(n).
+  fn datetime(self: Self, key: String) -> !DateTime { as_datetime(self.get(key), key_place(key)) }
+
+  ## The array for `key`. O(n).
+  fn array(self: Self, key: String) -> !TomlArray { as_array(self.get(key), key_place(key)) }
+
+  ## The table for `key`. O(n).
+  fn table(self: Self, key: String) -> !TomlTable { as_table(self.get(key), key_place(key)) }
+}
+
+methods TomlArray {
+  ## The number of elements. O(1).
+  fn len(self: Self) -> i32 { self.array_values.len() }
+
+  ## The element at `index`, or nil. O(1).
+  fn get(self: Self, index: i32) -> ?TomlValue { self.array_values.get(index) }
+
+  ## The string at `index`. This and the accessors below return TomlError
+  ## when there is no such element or it has another type. O(1).
+  fn string(self: Self, index: i32) -> !String { as_string(self.get(index), index_place(index)) }
+
+  ## The integer at `index`. O(1).
+  fn integer(self: Self, index: i32) -> !i64 { as_integer(self.get(index), index_place(index)) }
+
+  ## The float at `index`; an integer converts, with rounding. O(1).
+  fn number(self: Self, index: i32) -> !f64 { as_number(self.get(index), index_place(index)) }
+
+  ## The bool at `index`. O(1).
+  fn bool(self: Self, index: i32) -> !bool { as_bool(self.get(index), index_place(index)) }
+
+  ## The instant at `index`, in UTC, from a date-time with an offset. O(1).
+  fn datetime(self: Self, index: i32) -> !DateTime { as_datetime(self.get(index), index_place(index)) }
+
+  ## The array at `index`. O(1).
+  fn array(self: Self, index: i32) -> !TomlArray { as_array(self.get(index), index_place(index)) }
+
+  ## The table at `index`. O(1).
+  fn table(self: Self, index: i32) -> !TomlTable { as_table(self.get(index), index_place(index)) }
+}
+
+private fn key_place(key: String) -> String { `key "${key}"` }
+
+private fn index_place(index: i32) -> String { `index ${index}` }
+
+private fn as_string(value: ?TomlValue, place: String) -> !String {
+  value match {
+    case TomlString { string_value } => string_value,
+    case _ => mismatch(value, "a string", place)
+  }
+}
+
+private fn as_integer(value: ?TomlValue, place: String) -> !i64 {
+  value match {
+    case TomlInteger { integer_value } => integer_value,
+    case _ => mismatch(value, "an integer", place)
+  }
+}
+
+private fn as_number(value: ?TomlValue, place: String) -> !f64 {
+  value match {
+    case TomlFloat { float_value } => float_value,
+    case TomlInteger { integer_value } => integer_value as f64,
+    case _ => mismatch(value, "a number", place)
+  }
+}
+
+private fn as_bool(value: ?TomlValue, place: String) -> !bool {
+  value match {
+    case TomlBool { bool_value } => bool_value,
+    case _ => mismatch(value, "a bool", place)
+  }
+}
+
+private fn as_datetime(value: ?TomlValue, place: String) -> !DateTime {
+  value match {
+    case TomlOffsetDateTime { instant } => instant,
+    case _ => mismatch(value, "a date-time with an offset", place)
+  }
+}
+
+private fn as_array(value: ?TomlValue, place: String) -> !TomlArray {
+  value match {
+    case found: TomlArray => found,
+    case _ => mismatch(value, "an array", place)
+  }
+}
+
+private fn as_table(value: ?TomlValue, place: String) -> !TomlTable {
+  value match {
+    case found: TomlTable => found,
+    case _ => mismatch(value, "a table", place)
+  }
+}
+
+private fn mismatch(value: ?TomlValue, expected: String, place: String) -> TomlError {
+  found := value match {
+    case nil => { return value_error(`missing ${place}, expected ${expected}`) },
+    case _: TomlString => "a string",
+    case _: TomlInteger => "an integer",
+    case _: TomlFloat => "a float",
+    case _: TomlBool => "a bool",
+    case _: TomlOffsetDateTime => "a date-time with an offset",
+    case _: TomlLocalDateTime => "a local date-time",
+    case _: TomlLocalDate => "a local date",
+    case _: TomlLocalTime => "a local time",
+    case _: TomlArray => "an array",
+    case _: TomlTable => "a table"
+  }
+  value_error(`${place} is ${found}, expected ${expected}`)
+}
+
+private fn value_error(reason: String) -> TomlError { TomlError { reason, line: 0, column: 0 } }

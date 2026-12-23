@@ -1,0 +1,277 @@
+package toml_specs
+
+import able.spec.*
+import able.collections.array
+import able.core.interfaces.{Error}
+import able.encoding.toml
+import able.encoding.toml.{
+  TomlArray, TomlBool, TomlEntry, TomlError, TomlFloat, TomlInteger, TomlLocalDate, TomlLocalDateTime,
+  TomlLocalTime, TomlOffsetDateTime, TomlString, TomlTable, TomlValue
+}
+import able.kernel.{Array}
+import able.time.{DateTime}
+
+## The examples come from the TOML 1.0.0 specification (toml.io/en/v1.0.0).
+## The parser and the writer were also checked against the 415 files of
+## toml-test 1.4.0 for TOML 1.0.
+
+## A value in JSON notation, with dates and times as bare text.
+fn shown(value: TomlValue) -> String {
+  value match {
+    case TomlString { string_value } => `"${string_value}"`,
+    case TomlInteger { integer_value } => `${integer_value}`,
+    case TomlFloat { float_value } => `${float_value}`,
+    case TomlBool { bool_value } => `${bool_value}`,
+    case TomlOffsetDateTime { instant, offset_minutes } => `${instant} at ${offset_minutes}`,
+    case TomlLocalDateTime { local } => `local ${local}`,
+    case TomlLocalDate { year, month, day } => `${year}/${month}/${day}`,
+    case TomlLocalTime { hour, minute, second, nanosecond } => `${hour}h${minute}m${second}s${nanosecond}`,
+    case TomlArray { array_values } => `[${array_values.map({ v => shown(v) }).join(",")}]`,
+    case TomlTable { table_entries } => {
+      parts := table_entries.map { e => `"${e.key}":${shown(e.entry_value)}` }
+      `{${parts.join(",")}}`
+    }
+  }
+}
+
+fn parsed(text: String) -> String {
+  toml.parse(text) match {
+    case error: Error => error.message(),
+    case table: TomlTable => shown(table)
+  }
+}
+
+## The value of `x` in `x = text`, or the error.
+fn value(text: String) -> String {
+  toml.parse(`x = ${text}`) match {
+    case error: Error => error.message(),
+    case table: TomlTable => table.get("x") match { case found: TomlValue => shown(found), case nil => "missing" }
+  }
+}
+
+fn is_rejected(text: String) -> bool {
+  toml.parse(text) match { case _: TomlError => true, case _ => false }
+}
+
+fn message<T>(result: !T) -> String {
+  result match { case error: Error => error.message(), case _ => "no error" }
+}
+
+describe("able.encoding.toml parsing") { suite =>
+  suite.it("reads the overview document of the specification") { _ctx =>
+    doc := toml.parse("# This is a TOML document\n\ntitle = \"TOML Example\"\n\n[owner]\nname = \"Tom Preston-Werner\"\ndob = 1979-05-27T07:32:00-08:00 # First class dates\n\n[database]\nenabled = true\nports = [ 8000, 8001, 8002 ]\ndata = [ [\"delta\", \"phi\"], [3.14] ]\ntemp_targets = { cpu = 79.5, case = 72.0 }\n\n[servers]\n\n[servers.alpha]\nip = \"10.0.0.1\"\nrole = \"frontend\"\n\n[servers.beta]\nip = \"10.0.0.2\"\nrole = \"backend\"\n")!
+    expect(doc.string("title")!).to(eq("TOML Example"))
+    expect(`${doc.table("owner")!.datetime("dob")!}`).to(eq("1979-05-27T15:32:00Z"))
+    database := doc.table("database")!
+    expect(database.bool("enabled")!).to(be_truthy())
+    expect(database.array("ports")!.integer(2)!).to(eq(8002_i64))
+    expect(database.array("data")!.array(1)!.number(0)!).to(eq(3.14))
+    expect(database.table("temp_targets")!.number("case")!).to(eq(72.0))
+    expect(doc.table("servers")!.table("beta")!.string("role")!).to(eq("backend"))
+  }
+
+  suite.it("reads comments, blank documents and both line ends") { _ctx =>
+    expect(parsed("")).to(eq("{}"))
+    expect(parsed(" \t\r\n# only a comment")).to(eq("{}"))
+    expect(parsed("\u{feff}# full line\r\nkey = \"value\" # at the end\r\nanother = \"# not a comment\"")).to(eq("{\"key\":\"value\",\"another\":\"# not a comment\"}"))
+  }
+
+  suite.it("reads bare, quoted and dotted keys") { _ctx =>
+    expect(parsed("key = 1\nbare_key = 2\nbare-key = 3\n1234 = 4")).to(eq("{\"key\":1,\"bare_key\":2,\"bare-key\":3,\"1234\":4}"))
+    expect(parsed("\"127.0.0.1\" = 1\n\"ʎǝʞ\" = 2\n'quoted \"value\"' = 3\n\"\" = 4")).to(eq("{\"127.0.0.1\":1,\"ʎǝʞ\":2,\"quoted \"value\"\":3,\"\":4}"))
+    expect(parsed("name = \"Orange\"\nphysical.color = \"orange\"\nphysical.shape = \"round\"\nsite.\"google.com\" = true")).to(eq("{\"name\":\"Orange\",\"physical\":{\"color\":\"orange\",\"shape\":\"round\"},\"site\":{\"google.com\":true}}"))
+    expect(parsed("fruit.name = 1\nfruit. color = 2\nfruit . flavor = 3")).to(eq("{\"fruit\":{\"name\":1,\"color\":2,\"flavor\":3}}"))
+    expect(parsed("3.14159 = \"pi\"")).to(eq("{\"3\":{\"14159\":\"pi\"}}"))
+    expect(parsed("apple.type = 1\norange.type = 2\napple.skin = 3")).to(eq("{\"apple\":{\"type\":1,\"skin\":3},\"orange\":{\"type\":2}}"))
+  }
+
+  suite.it("reads the four kinds of string") { _ctx =>
+    expect(value("\"I'm a string. \\\"You can quote me\\\". Name\\tJos\\u00E9\\nLocation\\tSF.\"")).to(eq("\"I'm a string. \"You can quote me\". Name\tJosé\nLocation\tSF.\""))
+    expect(value("\"\\b\\f\\r\\\\\\U0001F600\"")).to(eq("\"\u{8}\u{c}\r\\😀\""))
+    expect(value("\"\"\"\nRoses are red\nViolets are blue\"\"\"")).to(eq("\"Roses are red\nViolets are blue\""))
+    fox := "\"The quick brown fox jumps over the lazy dog.\""
+    expect(value("\"\"\"\nThe quick brown \\\n\n\n  fox jumps over \\\n    the lazy dog.\"\"\"")).to(eq(fox))
+    expect(value("\"\"\"\\\n       The quick brown \\\n       fox jumps over \\\n       the lazy dog.\\\n       \"\"\"")).to(eq(fox))
+    expect(value("\"\"\"Two: \"\". Simple enough.\"\"\"")).to(eq("\"Two: \"\". Simple enough.\""))
+    expect(value("\"\"\"\"This,\" she said, \"is just a pointless statement.\"\"\"\"")).to(eq("\"\"This,\" she said, \"is just a pointless statement.\"\""))
+    expect(value("'C:\\Users\\nodejs\\templates'")).to(eq("\"C:\\Users\\nodejs\\templates\""))
+    expect(value("'''\nThe first newline is\ntrimmed in raw strings.\n'''")).to(eq("\"The first newline is\ntrimmed in raw strings.\n\""))
+    expect(value("''''That,' she said, 'is still pointless.''''")).to(eq("\"'That,' she said, 'is still pointless.'\""))
+    expect(value("\"\"")).to(eq("\"\""))
+    expect(value("''''''")).to(eq("\"\""))
+  }
+
+  suite.it("reads integers in every base, exactly") { _ctx =>
+    expect(value("[+99, 42, 0, -17, +0, -0]")).to(eq("[99,42,0,-17,0,0]"))
+    expect(value("[1_000, 5_349_221, 53_49_221, 1_2_3_4_5]")).to(eq("[1000,5349221,5349221,12345]"))
+    expect(value("[0xDEADBEEF, 0xdeadbeef, 0xdead_beef, 0o01234567, 0o755, 0b11010110]")).to(eq("[3735928559,3735928559,3735928559,342391,493,214]"))
+    expect(value("[9223372036854775807, -9223372036854775808]")).to(eq("[9223372036854775807,-9223372036854775808]"))
+    expect(value("9223372036854775808")).to(eq("TOML line 1, column 5: the integer \"9223372036854775808\" does not fit in 64 bits"))
+  }
+
+  suite.it("reads floats") { _ctx =>
+    expect(value("[+1.0, 3.1415, -0.01, 5e+22, 1e06, -2E-2, 6.626e-34, 224_617.445_991_228, -0.0, 0e0]")).to(eq("[1.0,3.1415,-0.01,5e22,1000000.0,-0.02,6.626e-34,224617.445991228,-0.0,0.0]"))
+    expect(value("[inf, +inf, -inf]")).to(eq("[inf,inf,-inf]"))
+    for text in ["nan", "+nan", "-nan"] {
+      number := toml.parse(`x = ${text}`)!.number("x")!
+      expect(number != number).to(be_truthy())
+    }
+  }
+
+  suite.it("reads dates and times") { _ctx =>
+    expect(value("1979-05-27T07:32:00Z")).to(eq("1979-05-27T07:32:00Z at 0"))
+    expect(value("1979-05-27T00:32:00-07:00")).to(eq("1979-05-27T07:32:00Z at -420"))
+    expect(value("1979-05-27T00:32:00.999999-07:00")).to(eq("1979-05-27T07:32:00.999999Z at -420"))
+    expect(value("1979-05-27 07:32:00z")).to(eq("1979-05-27T07:32:00Z at 0"))
+    expect(value("2000-01-01T00:30:00+05:45")).to(eq("1999-12-31T18:45:00Z at 345"))
+    expect(value("1979-05-27t07:32:00")).to(eq("local 1979-05-27T07:32:00Z"))
+    expect(value("1979-05-27")).to(eq("1979/5/27"))
+    expect(value("1979-05-27 # a comment")).to(eq("1979/5/27"))
+    expect(value("07:32:00")).to(eq("7h32m0s0"))
+    ## Digits past the ninth are cut off, not rounded.
+    expect(value("00:32:00.9999999999")).to(eq("0h32m0s999999999"))
+  }
+
+  suite.it("reads arrays and inline tables") { _ctx =>
+    expect(value("[ [ 1, 2 ], [\"a\", 'b', \"\"\"c\"\"\"] ]")).to(eq("[[1,2],[\"a\",\"b\",\"c\"]]"))
+    expect(value("[\n  1, # one\n\n  2, # this is ok\n]")).to(eq("[1,2]"))
+    expect(value("[ 0.1, 1, { name = \"Baz Qux\" } ]")).to(eq("[0.1,1,{\"name\":\"Baz Qux\"}]"))
+    expect(value("[]")).to(eq("[]"))
+    expect(value("{ first = \"Tom\", last = \"Preston-Werner\" }")).to(eq("{\"first\":\"Tom\",\"last\":\"Preston-Werner\"}"))
+    expect(value("{ type.name = \"pug\", type.age = 2 }")).to(eq("{\"type\":{\"name\":\"pug\",\"age\":2}}"))
+    expect(value("{}")).to(eq("{}"))
+  }
+
+  suite.it("reads tables, with their parents before or after them") { _ctx =>
+    expect(parsed("[dog.\"tater.man\"]\ntype.name = \"pug\"")).to(eq("{\"dog\":{\"tater.man\":{\"type\":{\"name\":\"pug\"}}}}"))
+    expect(parsed("[a.b.c]\n[ d.e.f ]\n[ g .  h  . i ]\n[ j . \"ʞ\" . 'l' ]")).to(eq("{\"a\":{\"b\":{\"c\":{}}},\"d\":{\"e\":{\"f\":{}}},\"g\":{\"h\":{\"i\":{}}},\"j\":{\"ʞ\":{\"l\":{}}}}"))
+    expect(parsed("[x.y.z.w]\n[x]\na = 1")).to(eq("{\"x\":{\"y\":{\"z\":{\"w\":{}}},\"a\":1}}"))
+    expect(parsed("[fruit.apple]\n[animal]\n[fruit.orange]")).to(eq("{\"fruit\":{\"apple\":{},\"orange\":{}},\"animal\":{}}"))
+    expect(parsed("[fruit]\napple.color = \"red\"\napple.taste.sweet = true\n[fruit.apple.texture]\nsmooth = true")).to(eq("{\"fruit\":{\"apple\":{\"color\":\"red\",\"taste\":{\"sweet\":true},\"texture\":{\"smooth\":true}}}}"))
+  }
+
+  suite.it("reads arrays of tables") { _ctx =>
+    expect(parsed("[[products]]\nname = \"Hammer\"\n\n[[products]]  # empty table within the array\n\n[[products]]\nname = \"Nail\"\n\ncolor = \"gray\"")).to(eq("{\"products\":[{\"name\":\"Hammer\"},{},{\"name\":\"Nail\",\"color\":\"gray\"}]}"))
+    expect(parsed("[[fruits]]\nname = \"apple\"\n[fruits.physical]\ncolor = \"red\"\n[[fruits.varieties]]\nname = \"red delicious\"\n[[fruits.varieties]]\nname = \"granny smith\"\n[[fruits]]\nname = \"banana\"\n[[fruits.varieties]]\nname = \"plantain\"")).to(eq("{\"fruits\":[{\"name\":\"apple\",\"physical\":{\"color\":\"red\"},\"varieties\":[{\"name\":\"red delicious\"},{\"name\":\"granny smith\"}]},{\"name\":\"banana\",\"varieties\":[{\"name\":\"plantain\"}]}]}"))
+  }
+
+  suite.it("rejects what the specification calls invalid") { _ctx =>
+    documents := [
+      "key = # INVALID",
+      "first = \"Tom\" last = \"Preston-Werner\" # INVALID",
+      "= \"no key name\"",
+      "name = \"Tom\"\nname = \"Pradyun\"",
+      "spelling = \"favorite\"\n\"spelling\" = \"favourite\"",
+      "fruit.apple = 1\nfruit.apple.smooth = true",
+      "str5 = \"\"\"Here are three quotation marks: \"\"\".\"\"\"",
+      "apos15 = '''Here are fifteen apostrophes: ''''''''''''''''''",
+      "invalid_float_1 = .7",
+      "invalid_float_2 = 7.",
+      "invalid_float_3 = 3.e+20",
+      "[fruit]\napple = \"red\"\n\n[fruit]\norange = \"orange\"",
+      "[fruit]\napple = \"red\"\n\n[fruit.apple]\ntexture = \"smooth\"",
+      "[fruit]\napple.color = \"red\"\napple.taste.sweet = true\n[fruit.apple]",
+      "[fruit]\napple.color = \"red\"\napple.taste.sweet = true\n[fruit.apple.taste]",
+      "[product]\ntype = { name = \"Nail\" }\ntype.edible = false",
+      "[product]\ntype.name = \"Nail\"\ntype = { edible = false }",
+      "[fruit.physical]\ncolor = \"red\"\n[[fruit]]\nname = \"apple\"",
+      "fruits = []\n\n[[fruits]]",
+      "[[fruits]]\nname = \"apple\"\n[[fruits.varieties]]\nname = \"red delicious\"\n[fruits.varieties]\nname = \"granny smith\"",
+      "[[fruits]]\nname = \"apple\"\n[fruits.physical]\ncolor = \"red\"\n[[fruits.physical]]\ncolor = \"green\"",
+      "[a.b.c]\nz = 9\n[a]\nb.c.t = 1"
+    ]
+    for text in documents { expect(`${is_rejected(text)}: ${text}`).to(eq(`true: ${text}`)) }
+    values := [
+      "01", "-01", "1__0", "_1", "1_", "0x", "+0x1", "0xG", "0b2", "1e", "1_.0", "1._0", "True", "Inf", "+true",
+      "1979-02-29", "1979-13-01", "1979-05-27T", "1979-05-27T25:00:00Z", "1979-05-27T07:32Z", "1979-05-27T07:32:00.Z",
+      "1979-05-27T07:32:00+24:00", "7:32:00", "07:32:60", "07:32:00Z",
+      "\"\\x41\"", "\"\\uD800\"", "\"\\u12\"", "\"\\U00110000\"", "\"a\nb\"", "'a\nb'", "\"a\u{1}\"", "\"open", "'''open''", "\"\"\"a\rb\"\"\"",
+      "[1 2]", "[1,,2]", "[,]", "[1", "{ a = 1, }", "{ a = 1\n}", "{ a = 1 b = 2 }", "{ a = 1, a = 2 }", "{", "1 # \u{7f}"
+    ]
+    for text in values { expect(`${is_rejected(`x = ${text}`)}: ${text}`).to(eq(`true: ${text}`)) }
+  }
+
+  suite.it("reports the line and column in chars") { _ctx =>
+    expect(parsed("a = 1\r\n\"é\" = tru\n")).to(eq("TOML line 2, column 7: invalid value \"tru\""))
+    expect(parsed("[t]\na = 1\n  a = 2")).to(eq("TOML line 3, column 3: \"a\" is already defined"))
+    expect(parsed("a = \"one\\q\"")).to(eq("TOML line 1, column 9: unknown escape sequence"))
+    toml.parse("a = [1,\n2") match {
+      case TomlError { reason, line, column } => {
+        expect(reason).to(eq("expected \",\" or \"]\" in the array"))
+        expect(line).to(eq(2))
+        expect(column).to(eq(2))
+      },
+      case _ => expect("no error").to(eq("a TomlError"))
+    }
+  }
+
+  suite.it("limits nesting instead of exhausting the stack") { _ctx =>
+    expect(is_rejected(`x = ${"[".repeat(499)}${"]".repeat(499)}`)).to(be_false())
+    expect(is_rejected(`x = ${"[".repeat(100000)}`)).to(be_truthy())
+    expect(is_rejected(`x = ${"{a=".repeat(100000)}`)).to(be_truthy())
+    expect(is_rejected(`${"a.".repeat(100000)}a = 1`)).to(be_truthy())
+  }
+}
+
+describe("able.encoding.toml access") { suite =>
+  suite.it("reports missing and mistyped values") { _ctx =>
+    doc := toml.parse("port = \"80\"\nlist = [1, 2.5]\nday = 1979-05-27")!
+    expect(message(doc.integer("port"))).to(eq("TOML: key \"port\" is a string, expected an integer"))
+    expect(message(doc.string("host"))).to(eq("TOML: missing key \"host\", expected a string"))
+    expect(message(doc.datetime("day"))).to(eq("TOML: key \"day\" is a local date, expected a date-time with an offset"))
+    list := doc.array("list")!
+    expect(message(list.integer(1))).to(eq("TOML: index 1 is a float, expected an integer"))
+    expect(message(list.table(2))).to(eq("TOML: missing index 2, expected a table"))
+    expect(list.number(0)!).to(eq(1.0))
+    expect(list.len()).to(eq(2))
+    expect(doc.get("host") == nil).to(be_truthy())
+  }
+
+  suite.it("compares values structurally") { _ctx =>
+    text := "a = [1, {b = 1979-05-27}]\nc.d = 'x'"
+    expect(toml.parse(text)! == toml.parse(text)!).to(be_truthy())
+    expect(toml.parse("a = 1")! == toml.parse("a = 1.0")!).to(be_false())
+  }
+}
+
+describe("able.encoding.toml writing") { suite =>
+  suite.it("writes values, then tables, then arrays of tables") { _ctx =>
+    server := TomlTable.new()
+    server.set("port", TomlInteger { integer_value: 8080 })
+    server.set("hosts", TomlArray { array_values: [TomlString { string_value: "a" }, TomlString { string_value: "b" }] })
+    doc := TomlTable.new()
+    doc.set("server", server)
+    doc.set("title", TomlString { string_value: "x" })
+    doc.set("title", TomlString { string_value: "Demo" })
+    doc.set("empty", TomlTable.new())
+    doc.set("jobs", TomlArray { array_values: [server, TomlTable.new()] })
+    expected := "title = \"Demo\"\n\n[server]\nport = 8080\nhosts = [\"a\", \"b\"]\n\n[empty]\n\n[[jobs]]\nport = 8080\nhosts = [\"a\", \"b\"]\n\n[[jobs]]\n"
+    expect(toml.stringify(doc)!).to(eq(expected))
+    expect(toml.stringify(TomlTable.new())!).to(eq(""))
+  }
+
+  suite.it("writes keys, strings, numbers and nested values") { _ctx =>
+    text := "\"a b\".\"\" = [1, { x = [], \"y.z\" = {} }]\ns = \"\\\"\\\\\\b\\t\\n\\f\\r\\u0001\\u001F\\u007Fé😀\"\nf = [1.0, 1e21, -0.0, inf, -inf, nan]\n"
+    expect(toml.stringify(toml.parse(text)!)!).to(eq("s = \"\\\"\\\\\\b\\t\\n\\f\\r\\u0001\\u001F\\u007Fé😀\"\nf = [1.0, 1e21, -0.0, inf, -inf, nan]\n\n[\"a b\"]\n\"\" = [1, { x = [], \"y.z\" = {} }]\n"))
+  }
+
+  suite.it("writes dates and times as they were read") { _ctx =>
+    text := "a = 1979-05-27T00:32:00.5-07:00\nb = 1979-05-27T07:32:00Z\nc = 1979-05-27T07:32:00\nd = 0033-05-27\ne = 07:32:00.000001\nf = 2000-01-01T00:30:00+05:45\n"
+    expect(toml.stringify(toml.parse(text)!)!).to(eq(text))
+  }
+
+  suite.it("refuses what TOML cannot hold") { _ctx =>
+    twice := TomlTable { table_entries: [
+      TomlEntry { key: "a", entry_value: TomlBool { bool_value: true } },
+      TomlEntry { key: "a", entry_value: TomlFloat { float_value: 1.0 } }
+    ] }
+    expect(message(toml.stringify(twice))).to(eq("TOML: the key \"a\" occurs twice in a table"))
+    doc := TomlTable.new()
+    doc.set("d", TomlLocalDate { year: 2023, month: 2, day: 29 })
+    expect(message(toml.stringify(doc))).to(eq("TOML: day 29 is out of range for 2023-02"))
+    doc.set("d", TomlOffsetDateTime { instant: DateTime.date(10000, 1, 1)!, offset_minutes: 0 })
+    expect(message(toml.stringify(doc))).to(eq("TOML: it has no way to write the year 10000"))
+    doc.set("d", TomlLocalTime { hour: 24, minute: 0, second: 0, nanosecond: 0 })
+    expect(message(toml.stringify(doc))).to(eq("TOML: hour 24 is out of range 0-23"))
+  }
+}

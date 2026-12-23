@@ -1,0 +1,160 @@
+package toml
+
+import able.collections.hash_set.{HashSet}
+import able.kernel.{Array, __able_String_from_builtin}
+import able.text.string.{String, StringBuilder}
+import able.time.{DateTime, TimeError, zero_pad}
+
+## Writes `document` as TOML. In each table the plain values come first, then
+## its tables as `[a.b]` and its non-empty arrays of tables as `[[a.b]]`;
+## otherwise entries keep their order. Tables inside other arrays are written
+## inline. Strings are basic strings, and floats their shortest form that
+## parses back. Returns TomlError for a repeated key or a date or time that
+## TOML cannot write (an invalid one, or a year outside 0-9999). O(n) in the
+## output size.
+fn stringify(document: TomlTable) -> !String {
+  out := StringBuilder.new()
+  write_table(out, document, "")!
+  out.finish()
+}
+
+## Writes the entries of the table called `path` ("" for the document).
+private fn write_table(out: StringBuilder, table: TomlTable, path: String) -> !void {
+  check_keys(table)!
+  for entry in table.table_entries {
+    if !has_header(entry.entry_value) {
+      out.push_string(`${key_text(entry.key)} = `)
+      write_value(out, entry.entry_value)!
+      out.push_string("\n")
+    }
+  }
+  for entry in table.table_entries {
+    if !has_header(entry.entry_value) { continue }
+    name := if path == "" { key_text(entry.key) } else { `${path}.${key_text(entry.key)}` }
+    entry.entry_value match? {
+      case child: TomlTable => {
+        ## A table that only holds tables is implied by their headers.
+        if child.len() == 0 || child.table_entries.any({ e => !has_header(e.entry_value) }) { write_header(out, `[${name}]`) }
+        write_table(out, child, name)!
+      },
+      case tables: TomlArray => {
+        for element in tables.array_values {
+          write_header(out, `[[${name}]]`)
+          write_table(out, element as TomlTable, name)!
+        }
+      }
+    }
+  }
+  void
+}
+
+private fn write_header(out: StringBuilder, header: String) -> void {
+  if out.len_bytes() > 0_u64 { out.push_string("\n") }
+  out.push_string(`${header}\n`)
+}
+
+private fn has_header(value: TomlValue) -> bool {
+  value match {
+    case _: TomlTable => true,
+    case TomlArray { array_values } => array_values.len() > 0 && array_values.all { v => v match { case _: TomlTable => true, case _ => false } },
+    case _ => false
+  }
+}
+
+private fn check_keys(table: TomlTable) -> !void {
+  seen: HashSet String := HashSet.new()
+  for entry in table.table_entries {
+    if !seen.add(entry.key) { return value_error(`the key "${entry.key}" occurs twice in a table`) }
+  }
+  void
+}
+
+private fn write_value(out: StringBuilder, value: TomlValue) -> !void {
+  value match {
+    case TomlString { string_value } => write_string(out, string_value),
+    case TomlInteger { integer_value } => out.push_string(`${integer_value}`),
+    case TomlFloat { float_value } => out.push_string(if float_value == float_value { `${float_value}` } else { "nan" }),
+    case TomlBool { bool_value } => out.push_string(`${bool_value}`),
+    case TomlOffsetDateTime { instant, offset_minutes } => {
+      if offset_minutes <= -1440 || offset_minutes >= 1440 { return value_error(`the offset ${offset_minutes} is a day or more`) }
+      out.push_string(datetime_text(shift_minutes(instant, offset_minutes))!)
+      out.push_string(offset_text(offset_minutes))
+    },
+    case TomlLocalDateTime { local } => out.push_string(datetime_text(local)!),
+    case TomlLocalDate { year, month, day } => {
+      out.push_string(datetime_text(DateTime { year, month, day, hour: 0, minute: 0, second: 0, nanosecond: 0 })!.split("T").read_slot(0))
+    },
+    case TomlLocalTime { hour, minute, second, nanosecond } => {
+      out.push_string(datetime_text(DateTime { year: 2000, month: 1, day: 1, hour, minute, second, nanosecond })!.split("T").read_slot(1))
+    },
+    case TomlArray { array_values } => {
+      out.push_string("[")
+      separator := ""
+      for element in array_values {
+        out.push_string(separator)
+        write_value(out, element)!
+        separator = ", "
+      }
+      out.push_string("]")
+    },
+    case table: TomlTable => {
+      check_keys(table)!
+      out.push_string("{")
+      separator := " "
+      for entry in table.table_entries {
+        out.push_string(`${separator}${key_text(entry.key)} = `)
+        write_value(out, entry.entry_value)!
+        separator = ", "
+      }
+      out.push_string(if table.len() == 0 { "}" } else { " }" })
+    }
+  }
+  void
+}
+
+## "1979-05-27T07:32:00.5", without an offset.
+private fn datetime_text(time: DateTime) -> !String {
+  if time.year < 0 || time.year > 9999 { return value_error(`it has no way to write the year ${time.year}`) }
+  DateTime.new(time.year, time.month, time.day, time.hour, time.minute, time.second, time.nanosecond) match {
+    case error: TimeError => value_error(error.message),
+    case valid: DateTime => valid.to_iso8601().replace("Z", "")
+  }
+}
+
+private fn offset_text(minutes: i32) -> String {
+  if minutes == 0 { return "Z" }
+  size := (if minutes < 0 { -minutes } else { minutes }) as i64
+  `${if minutes < 0 { "-" } else { "+" }}${zero_pad(size // 60, 2)}:${zero_pad(size % 60, 2)}`
+}
+
+private fn key_text(key: String) -> String {
+  if key != "" && __able_String_from_builtin(key).all({ byte => is_bare_key_byte(byte as i32) }) { return key }
+  out := StringBuilder.new()
+  write_string(out, key)
+  out.finish()!!
+}
+
+private fn write_string(out: StringBuilder, text: String) -> void {
+  out.push_byte(34_u8)
+  for byte in __able_String_from_builtin(text) {
+    code := byte as i32
+    escaped := code match {
+      case 8 => "\\b",
+      case 9 => "\\t",
+      case 10 => "\\n",
+      case 12 => "\\f",
+      case 13 => "\\r",
+      case 34 => "\\\"",
+      case 92 => "\\\\",
+      case _ => ""
+    }
+    if escaped != "" {
+      out.push_string(escaped)
+    } elsif is_control(code) {
+      out.push_string(`\\u${zero_pad((code // 16) as i64, 3)}${"0123456789ABCDEF".substring_bytes((code % 16) as u64, 1_u64)!!}`)
+    } else {
+      out.push_byte(byte)
+    }
+  }
+  out.push_byte(34_u8)
+}
