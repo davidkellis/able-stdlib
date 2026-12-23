@@ -30,7 +30,7 @@ Files that do not fit in memory are read a row at a time, from any
 ```able
 import able.encoding.csv.{CsvOptions, CsvReader, CsvWriter}
 import able.io.{BytesReader, BytesWriter}
-import able.numbers.parse.{parse_i32}
+import able.numbers.parse
 
 fn main() -> !void {
   source := BytesReader.from_string("item;price\npen;3\ninkwell;12\n")
@@ -41,7 +41,7 @@ fn main() -> !void {
   writer := CsvWriter.new(sink)
   writer.write_row(["item", "cents"])!
   for row in reader.rows() {
-    cents := parse_i32(row.field("price")!)! * 100
+    cents := i32.parse(row.field("price")!)! * 100
     writer.write_row([row.field("item")!, `${cents}`])!
   }
   writer.flush()!
