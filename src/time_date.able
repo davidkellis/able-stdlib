@@ -112,7 +112,7 @@ methods DateTime {
   ## The same moment as a SystemTime. Raises `OverflowError` outside
   ## 1677-09-21..2262-04-11.
   fn to_system_time(self: Self) -> SystemTime {
-    SystemTime { unix_nanos: self.unix_secs() * NANOS_PER_SECOND + (self.nanosecond as i64) }
+    SystemTime { nanos: self.unix_secs() * NANOS_PER_SECOND + (self.nanosecond as i64) }
   }
 
   ## ISO 8601 day of the week: 1 is Monday, 7 is Sunday.
@@ -163,8 +163,8 @@ impl Display for DateTime {
 methods SystemTime {
   ## The UTC calendar breakdown of this time.
   fn to_datetime(self: Self) -> DateTime {
-    secs := self.unix_nanos // NANOS_PER_SECOND
-    civil_from_unix(secs, self.unix_nanos - secs * NANOS_PER_SECOND)
+    secs := self.nanos // NANOS_PER_SECOND
+    civil_from_unix(secs, self.nanos - secs * NANOS_PER_SECOND)
   }
 
   ## RFC 3339 text in UTC, as `DateTime.to_iso8601`.

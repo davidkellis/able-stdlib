@@ -63,7 +63,7 @@ fn rational_build(numerator: i128, denominator: i128) -> Rational {
     raise OverflowError { operation: "rational denominator overflow" }
   }
 
-  Rational { numerator: num as i64, denominator: den as i64 }
+  Rational { num: num as i64, den: den as i64 }
 }
 
 fn rational_normalize(numerator: i64, denominator: i64) -> Rational {
@@ -81,8 +81,8 @@ fn rational_whole_result(value: i128) -> Rational {
 ## Rational type -------------------------------------------------------------
 
 struct Rational {
-  numerator: i64,
-  denominator: i64
+  num: i64,
+  den: i64
 }
 
 methods Rational {
@@ -91,29 +91,29 @@ methods Rational {
   }
 
   fn from_i64(value: i64) -> Rational {
-    Rational { numerator: value, denominator: 1 }
+    Rational { num: value, den: 1 }
   }
 
-  fn numerator(self: Self) -> i64 { self.numerator }
-  fn denominator(self: Self) -> i64 { self.denominator }
+  fn numerator(self: Self) -> i64 { self.num }
+  fn denominator(self: Self) -> i64 { self.den }
 
-  fn is_zero(self: Self) -> bool { self.numerator == 0 }
-  fn is_positive(self: Self) -> bool { self.numerator > 0 }
-  fn is_negative(self: Self) -> bool { self.numerator < 0 }
+  fn is_zero(self: Self) -> bool { self.num == 0 }
+  fn is_positive(self: Self) -> bool { self.num > 0 }
+  fn is_negative(self: Self) -> bool { self.num < 0 }
 
   fn negate(self: Self) -> Rational {
-    Rational { numerator: -self.numerator, denominator: self.denominator }
+    Rational { num: -self.num, den: self.den }
   }
 
   fn reciprocal(self: Self) -> Rational {
     if self.is_zero() { raise DivisionByZeroError {} }
-    rational_from_i128(self.denominator as i128, self.numerator as i128)
+    rational_from_i128(self.den as i128, self.num as i128)
   }
 
   fn add(self: Self, other: Self) -> Rational {
-    numerator := (self.numerator as i128) * (other.denominator as i128) +
-      (other.numerator as i128) * (self.denominator as i128)
-    denominator := (self.denominator as i128) * (other.denominator as i128)
+    numerator := (self.num as i128) * (other.den as i128) +
+      (other.num as i128) * (self.den as i128)
+    denominator := (self.den as i128) * (other.den as i128)
     rational_from_i128(numerator, denominator)
   }
 
@@ -122,25 +122,25 @@ methods Rational {
   }
 
   fn mul(self: Self, other: Self) -> Rational {
-    numerator := (self.numerator as i128) * (other.numerator as i128)
-    denominator := (self.denominator as i128) * (other.denominator as i128)
+    numerator := (self.num as i128) * (other.num as i128)
+    denominator := (self.den as i128) * (other.den as i128)
     rational_from_i128(numerator, denominator)
   }
 
   fn div(self: Self, other: Self) -> Rational {
     if other.is_zero() { raise DivisionByZeroError {} }
-    numerator := (self.numerator as i128) * (other.denominator as i128)
-    denominator := (self.denominator as i128) * (other.numerator as i128)
+    numerator := (self.num as i128) * (other.den as i128)
+    denominator := (self.den as i128) * (other.num as i128)
     rational_from_i128(numerator, denominator)
   }
 
   fn abs(self: Self) -> Rational {
-    if self.numerator < 0 { self.negate() } else { self }
+    if self.num < 0 { self.negate() } else { self }
   }
 
   fn compare(self: Self, other: Rational) -> Ordering {
-    left := (self.numerator as i128) * (other.denominator as i128)
-    right := (other.numerator as i128) * (self.denominator as i128)
+    left := (self.num as i128) * (other.den as i128)
+    right := (other.num as i128) * (self.den as i128)
     if left < right { Less }
     elsif left > right { Greater }
     else { Equal }
@@ -164,15 +164,15 @@ methods Rational {
   }
 
   fn floor(self: Self) -> Rational {
-    if self.denominator == 1 { return self }
-    quotient := self.numerator // self.denominator
+    if self.den == 1 { return self }
+    quotient := self.num // self.den
     Rational.from_i64(quotient)
   }
 
   fn ceil(self: Self) -> Rational {
-    if self.denominator == 1 { return self }
-    quotient := self.numerator // self.denominator
-    remainder := self.numerator % self.denominator
+    if self.den == 1 { return self }
+    quotient := self.num // self.den
+    remainder := self.num % self.den
     adjust := if remainder != 0 { 1_i64 } else { 0_i64 }
     Rational.from_i64(quotient + adjust)
   }
@@ -187,9 +187,9 @@ methods Rational {
   }
 
   fn trunc(self: Self) -> Rational {
-    quotient := self.numerator // self.denominator
-    remainder := self.numerator % self.denominator
-    adjust := if self.numerator < 0 && remainder != 0 { 1_i64 } else { 0_i64 }
+    quotient := self.num // self.den
+    remainder := self.num % self.den
+    adjust := if self.num < 0 && remainder != 0 { 1_i64 } else { 0_i64 }
     Rational.from_i64(quotient + adjust)
   }
 
@@ -198,11 +198,11 @@ methods Rational {
   }
 
   fn to_f64(self: Self) -> f64 {
-    (self.numerator as f64) / (self.denominator as f64)
+    (self.num as f64) / (self.den as f64)
   }
 
   fn to_string(self: Self) -> String {
-    if self.denominator == 1 { `${self.numerator}` } else { `${self.numerator}/${self.denominator}` }
+    if self.den == 1 { `${self.num}` } else { `${self.num}/${self.den}` }
   }
 }
 
@@ -214,7 +214,7 @@ impl Display for Rational {
 
 impl Eq for Rational {
   fn eq(self: Self, other: Rational) -> bool {
-    self.numerator == other.numerator && self.denominator == other.denominator
+    self.num == other.num && self.den == other.den
   }
 }
 
@@ -284,40 +284,40 @@ impl Fractional for Rational {
 
 impl NumericConversions for Rational {
   fn to_i32(self: Self) -> !i32 {
-    if self.denominator != 1 {
+    if self.den != 1 {
       rational_conversion_error("cannot convert non-integer Rational to i32")
-    } elsif self.numerator < -2147483648_i64 || self.numerator > 2147483647_i64 {
+    } elsif self.num < -2147483648_i64 || self.num > 2147483647_i64 {
       rational_conversion_error("value out of range for i32")
     } else {
-      self.numerator as i32
+      self.num as i32
     }
   }
 
   fn to_u32(self: Self) -> !u32 {
-    if self.denominator != 1 {
+    if self.den != 1 {
       rational_conversion_error("cannot convert non-integer Rational to u32")
-    } elsif self.numerator < 0 || self.numerator > 4294967295_i64 {
+    } elsif self.num < 0 || self.num > 4294967295_i64 {
       rational_conversion_error("value out of range for u32")
     } else {
-      self.numerator as u32
+      self.num as u32
     }
   }
 
   fn to_i64(self: Self) -> !i64 {
-    if self.denominator != 1 {
+    if self.den != 1 {
       rational_conversion_error("cannot convert non-integer Rational to i64")
     } else {
-      self.numerator
+      self.num
     }
   }
 
   fn to_u64(self: Self) -> !u64 {
-    if self.denominator != 1 {
+    if self.den != 1 {
       rational_conversion_error("cannot convert non-integer Rational to u64")
-    } elsif self.numerator < 0 {
+    } elsif self.num < 0 {
       rational_conversion_error("cannot convert negative Rational to u64")
     } else {
-      self.numerator as u64
+      self.num as u64
     }
   }
 

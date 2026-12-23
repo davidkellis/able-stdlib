@@ -303,49 +303,49 @@ impl Sub Duration Instant for Instant {
 ## seconds. Covers 1677-09-21 to 2262-04-11. Display prints ISO 8601 UTC
 ## ("2026-12-10T08:30:00.25Z").
 struct SystemTime {
-  unix_nanos: i64
+  nanos: i64
 }
 
 derive Eq, Ord, Hash for SystemTime
 
 methods SystemTime {
   ## The current wall-clock time. O(1); a host clock read.
-  fn now() -> SystemTime { SystemTime { unix_nanos: host_wall_nanos() } }
+  fn now() -> SystemTime { SystemTime { nanos: host_wall_nanos() } }
 
   ## 1970-01-01T00:00:00Z.
-  fn unix_epoch() -> SystemTime { SystemTime { unix_nanos: 0 } }
+  fn unix_epoch() -> SystemTime { SystemTime { nanos: 0 } }
 
   ## `secs` seconds after the epoch. Raises `OverflowError` outside the range.
-  fn from_unix_secs(secs: i64) -> SystemTime { SystemTime { unix_nanos: secs * NANOS_PER_SECOND } }
+  fn from_unix_secs(secs: i64) -> SystemTime { SystemTime { nanos: secs * NANOS_PER_SECOND } }
   ## `millis` milliseconds after the epoch. Raises `OverflowError` outside
   ## the range.
-  fn from_unix_millis(millis: i64) -> SystemTime { SystemTime { unix_nanos: millis * NANOS_PER_MILLI } }
+  fn from_unix_millis(millis: i64) -> SystemTime { SystemTime { nanos: millis * NANOS_PER_MILLI } }
   ## `nanos` nanoseconds after the epoch.
-  fn from_unix_nanos(nanos: i64) -> SystemTime { SystemTime { unix_nanos: nanos } }
+  fn from_unix_nanos(nanos: i64) -> SystemTime { SystemTime { nanos } }
 
   ## Whole seconds since the epoch, rounded toward -∞ (so the time 0.5 s
   ## before the epoch is -1).
-  fn unix_secs(self: Self) -> i64 { self.unix_nanos // NANOS_PER_SECOND }
+  fn unix_secs(self: Self) -> i64 { self.nanos // NANOS_PER_SECOND }
   ## Whole milliseconds since the epoch, rounded toward -∞.
-  fn unix_millis(self: Self) -> i64 { self.unix_nanos // NANOS_PER_MILLI }
+  fn unix_millis(self: Self) -> i64 { self.nanos // NANOS_PER_MILLI }
   ## Nanoseconds since the epoch.
-  fn unix_nanos(self: Self) -> i64 { self.unix_nanos }
+  fn unix_nanos(self: Self) -> i64 { self.nanos }
 
   ## Time from `earlier` to this time; negative when `earlier` is later.
   fn duration_since(self: Self, earlier: SystemTime) -> Duration {
-    Duration { nanos: self.unix_nanos - earlier.unix_nanos }
+    Duration { nanos: self.nanos - earlier.nanos }
   }
 
   ## Wall-clock time since this time; negative if the clock moved back.
-  fn elapsed(self: Self) -> Duration { Duration { nanos: host_wall_nanos() - self.unix_nanos } }
+  fn elapsed(self: Self) -> Duration { Duration { nanos: host_wall_nanos() - self.nanos } }
 }
 
 impl Add Duration SystemTime for SystemTime {
-  fn add(self: Self, rhs: Duration) -> SystemTime { SystemTime { unix_nanos: self.unix_nanos + rhs.nanos } }
+  fn add(self: Self, rhs: Duration) -> SystemTime { SystemTime { nanos: self.nanos + rhs.nanos } }
 }
 
 impl Sub Duration SystemTime for SystemTime {
-  fn sub(self: Self, rhs: Duration) -> SystemTime { SystemTime { unix_nanos: self.unix_nanos - rhs.nanos } }
+  fn sub(self: Self, rhs: Duration) -> SystemTime { SystemTime { nanos: self.nanos - rhs.nanos } }
 }
 
 ## Blocks the calling task for at least `duration`; returns at once for zero

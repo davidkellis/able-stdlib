@@ -12,13 +12,13 @@ import able.kernel.{__able_String_from_builtin, __able_String_to_builtin, __able
 ## takes or returns a position, count or length names its unit: `_bytes`
 ## (UTF-8 bytes), `_chars` (Unicode scalar values) or `_graphemes`.
 struct String {
-  bytes: Array u8,
-  len_bytes: i32
+  utf8: Array u8,
+  utf8_len: i32
 }
 
 ## One extended grapheme cluster (a user-perceived character).
 struct Grapheme {
-  bytes: Array u8
+  utf8: Array u8
 }
 
 ## Mutable UTF-8 buffer for building a String piece by piece. Appends are
@@ -324,14 +324,14 @@ impl Extend char for String {
 
 impl Clone for Grapheme {
   fn clone(self: Self) -> Grapheme {
-    Grapheme { bytes: self.bytes.clone() }
+    Grapheme { utf8: self.utf8.clone() }
   }
 }
 
 methods Grapheme {
-  fn len_bytes(self: Self) -> u64 { to_u64(self.bytes.len()) }
-  fn bytes(self: Self) -> Array u8 { self.bytes.clone() }
-  fn as_string(self: Self) -> String { __able_String_to_builtin(self.bytes.clone()) }
+  fn len_bytes(self: Self) -> u64 { to_u64(self.utf8.len()) }
+  fn bytes(self: Self) -> Array u8 { self.utf8.clone() }
+  fn as_string(self: Self) -> String { __able_String_to_builtin(self.utf8.clone()) }
 }
 
 methods StringBuilder {
@@ -527,7 +527,7 @@ impl SizedIterator Grapheme for RawStringGraphemesIter {
     start := self.offset
     end := next_grapheme_boundary(self.bytes, start, self.len_bytes)
     self.offset = end
-    Grapheme { bytes: slice_bytes(self.bytes, start, end) }
+    Grapheme { utf8: slice_bytes(self.bytes, start, end) }
   }
   fn size(self: Self) -> u64 { remaining_graphemes(self.bytes, self.offset, self.len_bytes) }
   fn close(self: Self) -> void { self.offset = self.len_bytes }
@@ -550,7 +550,7 @@ impl SizedIterator Grapheme for StringGraphemesIter {
     start := self.offset
     end := next_grapheme_boundary(self.bytes, start, self.len_bytes)
     self.offset = end
-    Grapheme { bytes: slice_bytes(self.bytes, start, end) }
+    Grapheme { utf8: slice_bytes(self.bytes, start, end) }
   }
   fn size(self: Self) -> u64 { remaining_graphemes(self.bytes, self.offset, self.len_bytes) }
   fn close(self: Self) -> void { self.offset = self.len_bytes }

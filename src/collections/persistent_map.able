@@ -317,7 +317,7 @@ methods PersistentMapBuilder K V where K: Hash + Eq {
 ## Values need `Hash` and `Eq`. The set operations walk both tries together
 ## and share subtrees (see PersistentMap).
 struct PersistentSet T where T: Hash + Eq {
-  map: PersistentMap T nil
+  entries: PersistentMap T nil
 }
 
 ## Builds a PersistentSet in place, like PersistentMapBuilder.
@@ -328,7 +328,7 @@ struct PersistentSetBuilder T where T: Hash + Eq {
 methods PersistentSet T where T: Hash + Eq {
   ## An empty set. O(1).
   fn new() -> PersistentSet T {
-    PersistentSet { map: PersistentMap.new() }
+    PersistentSet { entries: PersistentMap.new() }
   }
 
   ## A set of the distinct `items`. O(n log32 n), built in place.
@@ -339,44 +339,44 @@ methods PersistentSet T where T: Hash + Eq {
   }
 
   ## O(1).
-  fn len(self: Self) -> i32 { self.map.len() }
+  fn len(self: Self) -> i32 { self.entries.len() }
 
   ## O(1).
-  fn is_empty(self: Self) -> bool { self.map.is_empty() }
+  fn is_empty(self: Self) -> bool { self.entries.is_empty() }
 
   ## O(log32 n).
-  fn contains(self: Self, value: T) -> bool { self.map.contains(value) }
+  fn contains(self: Self, value: T) -> bool { self.entries.contains(value) }
 
   ## A new set that also holds `value`. O(log32 n).
   fn add(self: Self, value: T) -> PersistentSet T {
-    PersistentSet { map: self.map.set(value, nil) }
+    PersistentSet { entries: self.entries.set(value, nil) }
   }
 
   ## A new set without `value`; this set when it is absent. O(log32 n).
   fn remove(self: Self, value: T) -> PersistentSet T {
-    PersistentSet { map: self.map.remove(value) }
+    PersistentSet { entries: self.entries.remove(value) }
   }
 
   ## Values in either set. Walks both tries together and reuses subtrees
   ## only one side has: O(n + m) at worst, O(1) for a subtree both share.
   ## Returns this set when `other` adds nothing.
   fn union(self: Self, other: PersistentSet T) -> PersistentSet T {
-    if !self.map.hashes_like(other.map) {
-      builder := self.map.builder()
+    if !self.entries.hashes_like(other.entries) {
+      builder := self.entries.builder()
       for value in other { builder.set(value, nil) }
-      return PersistentSet { map: builder.finish() }
+      return PersistentSet { entries: builder.finish() }
     }
-    PersistentSet { map: persistent_map_of(hamt_union(self.map.root, other.map.root, 0, fn(mine: nil, _theirs: nil) -> nil { mine }, true)) }
+    PersistentSet { entries: persistent_map_of(hamt_union(self.entries.root, other.entries.root, 0, fn(mine: nil, _theirs: nil) -> nil { mine }, true)) }
   }
 
   ## Values in both sets, structurally like `union`.
   fn intersection(self: Self, other: PersistentSet T) -> PersistentSet T {
-    PersistentSet { map: self.map.intersection(other.map) }
+    PersistentSet { entries: self.entries.intersection(other.entries) }
   }
 
   ## Values in this set but not in `other`, structurally like `union`.
   fn difference(self: Self, other: PersistentSet T) -> PersistentSet T {
-    PersistentSet { map: self.map.difference(other.map) }
+    PersistentSet { entries: self.entries.difference(other.entries) }
   }
 
   ## Values in exactly one of the sets: the union of both differences.
@@ -407,22 +407,22 @@ methods PersistentSet T where T: Hash + Eq {
   ## hashing; unchanged subtrees are shared, and the set itself is returned
   ## when nothing is dropped.
   fn filter(self: Self, predicate: T -> bool) -> PersistentSet T {
-    root := hamt_filter(self.map.root, 0, fn(value: T, _unit: nil) -> bool { predicate(value) })
-    if same(root, self.map.root) { return self }
-    PersistentSet { map: persistent_map_of(root) }
+    root := hamt_filter(self.entries.root, 0, fn(value: T, _unit: nil) -> bool { predicate(value) })
+    if same(root, self.entries.root) { return self }
+    PersistentSet { entries: persistent_map_of(root) }
   }
 
   ## A new set of `f` applied to each value; equal results merge. O(n
   ## log32 n), built in place.
   fn map<B>(self: Self, f: T -> B) -> PersistentSet B where B: Hash + Eq {
     builder: PersistentSetBuilder B := PersistentSetBuilder.new()
-    hamt_each_key(self.map.root, fn(value: T) -> void { builder.add(f(value)) })
+    hamt_each_key(self.entries.root, fn(value: T) -> void { builder.add(f(value)) })
     builder.finish()
   }
 
   ## A builder that starts from this set. O(1).
   fn builder(self: Self) -> PersistentSetBuilder T {
-    PersistentSetBuilder { builder: self.map.builder() }
+    PersistentSetBuilder { builder: self.entries.builder() }
   }
 }
 
@@ -442,10 +442,10 @@ impl Clone for PersistentSet T where T: Hash + Eq {
 
 impl Iterable T for PersistentSet T where T: Hash + Eq {
   ## O(n).
-  fn each(self: Self, visit: T -> void) -> void { hamt_each_key(self.map.root, visit) }
+  fn each(self: Self, visit: T -> void) -> void { hamt_each_key(self.entries.root, visit) }
 
   ## O(1) amortized per value.
-  fn iterator(self: Self) -> (Iterator T) { HamtKeys { cursor: hamt_cursor(self.map.root) } }
+  fn iterator(self: Self) -> (Iterator T) { HamtKeys { cursor: hamt_cursor(self.entries.root) } }
 }
 
 impl Enumerable A for PersistentSet where A: Hash + Eq {}
@@ -455,7 +455,7 @@ impl Enumerable A for PersistentSet where A: Hash + Eq {}
 impl Eq for PersistentSet T where T: Hash + Eq {
   fn eq(self: Self, other: Self) -> bool {
     if self.len() != other.len() { return false }
-    if self.map.hashes_like(other.map) { return hamt_keys_equal(self.map.root, other.map.root, 0) }
+    if self.entries.hashes_like(other.entries) { return hamt_keys_equal(self.entries.root, other.entries.root, 0) }
     self.all { value => other.contains(value) }
   }
 }
@@ -465,7 +465,7 @@ impl Eq for PersistentSet T where T: Hash + Eq {
 impl Hash for PersistentSet T where T: Hash + Eq {
   fn hash(self: Self, hasher: Hasher) -> void {
     combined: u64 := 0_u64
-    hamt_each_key(self.map.root, fn(value: T) -> void {
+    hamt_each_key(self.entries.root, fn(value: T) -> void {
       element := KernelHasher.new()
       value.hash(element)
       combined = combined .^ element.finish()
@@ -480,7 +480,7 @@ impl Display for PersistentSet T where T: Hash + Eq + Display {
   fn to_string(self: Self) -> String {
     text := "{"
     first := true
-    hamt_each_key(self.map.root, fn(value: T) -> void {
+    hamt_each_key(self.entries.root, fn(value: T) -> void {
       if !first { text = text + ", " }
       first = false
       text = text + value.to_string()
@@ -514,6 +514,6 @@ methods PersistentSetBuilder T where T: Hash + Eq {
 
   ## The set built so far. O(1).
   fn finish(self: Self) -> PersistentSet T {
-    PersistentSet { map: self.builder.finish() }
+    PersistentSet { entries: self.builder.finish() }
   }
 }

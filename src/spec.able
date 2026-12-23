@@ -112,16 +112,16 @@ EXAMPLES: Array ExampleDefinition := Array.new()
 ## after a test has cleared the registry.
 EXAMPLES_ARCHIVE: Array ExampleDefinition := Array.new()
 struct ExampleOptions {
-  tags: Array String,
-  skip: bool,
-  focus: bool
+  tag_names: Array String,
+  skipped: bool,
+  focused: bool
 }
 fn example_options() -> ExampleOptions {
-  ExampleOptions { tags: Array.new(), skip: false, focus: false }
+  ExampleOptions { tag_names: Array.new(), skipped: false, focused: false }
 }
 methods ExampleOptions {
   fn tag(self: ExampleOptions, tag: String) -> ExampleOptions {
-    self.tags.push(tag)
+    self.tag_names.push(tag)
     self
   }
   fn tags(self: ExampleOptions, tags: Array String) -> ExampleOptions {
@@ -130,18 +130,18 @@ methods ExampleOptions {
       if idx >= tags.len() { break }
       tags.get(idx) match {
         case nil => {},
-        case value: String => self.tags.push(value)
+        case value: String => self.tag_names.push(value)
       }
       idx = idx + 1
     }
     self
   }
   fn skip(self: ExampleOptions) -> ExampleOptions {
-    self.skip = true
+    self.skipped = true
     self
   }
   fn focus(self: ExampleOptions) -> ExampleOptions {
-    self.focus = true
+    self.focused = true
     self
   }
 }
@@ -239,7 +239,7 @@ methods SuiteBuilder {
     self.register_example(name, [], body, false, true)
   }
   fn it_opts(self: Self, name: String, options: ExampleOptions, body: ExampleContext -> !void) -> void {
-    self.register_example(name, options.tags, body, options.skip, options.focus)
+    self.register_example(name, options.tag_names, body, options.skipped, options.focused)
   }
   fn describe(self: Self, name: String, body: SuiteBuilder -> void) -> void {
     describe(name, body)

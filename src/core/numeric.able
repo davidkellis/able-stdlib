@@ -14,11 +14,6 @@ impl Error for NumericConversionError {
   fn cause(self: Self) -> ?Error { nil }
 }
 
-methods NumericConversionError {
-  fn message(self: Self) -> String { self.message }
-  fn cause(self: Self) -> ?Error { nil }
-}
-
 fn numeric_conversion_error(message: String) -> NumericConversionError {
   NumericConversionError { message }
 }

@@ -259,7 +259,7 @@ describe("PersistentSet operations") { suite =>
     expect(left.is_subset(right)).to(be_false())
     expect(PersistentSet.from(ints(2000, 2010)).is_disjoint(left)).to(be_truthy())
     grown := left.add(5000)
-    expect(same(left.union(left).map.root, left.map.root)).to(be_truthy())
+    expect(same(left.union(left).entries.root, left.entries.root)).to(be_truthy())
     expect(grown.difference(left) == PersistentSet.new().add(5000)).to(be_truthy())
     expect(HashSet.from(left.union(right)).len()).to(eq(1500))
     expect(PersistentSet.new().add(3).to_string()).to(eq("{3}"))
@@ -270,7 +270,7 @@ describe("PersistentSet operations") { suite =>
     odd := values.filter { n => n % 2 == 1 }
     expect(odd.len()).to(eq(500))
     expect(odd.contains(999)).to(be_truthy())
-    expect(same(values.filter { _n => true }.map.root, values.map.root)).to(be_truthy())
+    expect(same(values.filter { _n => true }.entries.root, values.entries.root)).to(be_truthy())
     halves := values.map { n => n // 2 }
     expect(halves.len()).to(eq(500))
     expect(halves.contains(499)).to(be_truthy())

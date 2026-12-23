@@ -8,8 +8,8 @@ import able.text.string
 
 ## Immutable, normalized representation of filesystem paths.
 struct Path {
-  root: String,
-  segments: Array String
+  prefix: String,
+  parts: Array String
 }
 
 private struct PathSplit {
@@ -42,38 +42,38 @@ fn parse(input: String) -> Path {
 }
 
 fn from_segments(segments: Array String) -> Path {
-  Path { root: "", segments: normalize_segments(segments, false) }
+  Path { prefix: "", parts: normalize_segments(segments, false) }
 }
 
 methods Path {
-  fn root(self: Self) -> String { self.root }
-  fn segments(self: Self) -> Array String { clone_segments(self.segments) }
+  fn root(self: Self) -> String { self.prefix }
+  fn segments(self: Self) -> Array String { clone_segments(self.parts) }
 
   fn join(self: Self, other: Path | String) -> Path {
     rhs := new(other)
-    if rhs.root != "" {
+    if rhs.prefix != "" {
       rhs
     } else {
       Path {
-        root: self.root,
-        segments: normalize_segments(concat_segments(self.segments, rhs.segments), self.is_absolute())
+        prefix: self.prefix,
+        parts: normalize_segments(concat_segments(self.parts, rhs.parts), self.is_absolute())
       }
     }
   }
 
   fn parent(self: Self) -> Path {
-    if self.segments.len() == 0 { return self }
-    segments := clone_segments(self.segments)
+    if self.parts.len() == 0 { return self }
+    segments := clone_segments(self.parts)
     segments.pop();
-    return Path { root: self.root, segments }
+    return Path { prefix: self.prefix, parts: segments }
   }
 
   fn basename(self: Self) -> String {
-    if self.segments.len() == 0 {
-      if self.root == "" { return "" }
-      return trim_trailing_separator(self.root)
+    if self.parts.len() == 0 {
+      if self.prefix == "" { return "" }
+      return trim_trailing_separator(self.prefix)
     }
-    self.segments.get(self.segments.len() - 1) match {
+    self.parts.get(self.parts.len() - 1) match {
       case nil => "",
       case value: String => value,
     }
@@ -113,18 +113,18 @@ methods Path {
   }
 
   fn with_extension(self: Self, ext: String) -> Path {
-    segments := clone_segments(self.segments)
+    segments := clone_segments(self.parts)
     base := self.basename_without_extension()
     if segments.len() == 0 {
       segments.push(if ext == "" { base } else { `${base}.${ext}` })
     } else {
       segments.set(segments.len() - 1, if ext == "" { base } else { `${base}.${ext}` })!!
     }
-    Path { root: self.root, segments }
+    Path { prefix: self.prefix, parts: segments }
   }
 
   fn is_absolute(self: Self) -> bool {
-    self.root != ""
+    self.prefix != ""
   }
 
   fn is_relative(self: Self) -> bool {
@@ -140,14 +140,14 @@ methods Path {
   }
 
   fn expand_home(self: Self) -> Path {
-    if self.root != "" { return self }
-    if self.segments.len() == 0 { return self }
-    self.segments.get(0) match {
+    if self.prefix != "" { return self }
+    if self.parts.len() == 0 { return self }
+    self.parts.get(0) match {
       case "~" => {
         home() match {
           case nil => self,
           case home: Path => {
-            suffix := slice_segments(self.segments, 1)
+            suffix := slice_segments(self.parts, 1)
             if suffix.len() == 0 { home } else { home.join(from_segments(suffix)) }
           }
         }
@@ -157,7 +157,7 @@ methods Path {
   }
 
   fn to_string(self: Self) -> String {
-    build_unix_string(self.root, self.segments)
+    build_unix_string(self.prefix, self.parts)
   }
 
   fn to_native(self: Self) -> String {
@@ -172,7 +172,7 @@ methods Path {
   fn normalize(self: Self) -> Path { self.clean() }
 
   fn clean(self: Self) -> Path {
-    Path { root: self.root, segments: normalize_segments(self.segments, self.is_absolute()) }
+    Path { prefix: self.prefix, parts: normalize_segments(self.parts, self.is_absolute()) }
   }
 
 }
@@ -203,12 +203,12 @@ fn substring_unchecked(value: String, start: i32, length: i32) -> String {
 }
 
 fn normalize_path(input: String) -> Path {
-  if input == "" { return Path { root: "", segments: Array.new() } }
+  if input == "" { return Path { prefix: "", parts: Array.new() } }
   cleaned := input.replace("\\", "/")
   split := split_root(cleaned)
   raw_segments := split.remainder.split("/")
   segments := normalize_segments(raw_segments, split.root != "")
-  Path { root: split.root, segments }
+  Path { prefix: split.root, parts: segments }
 }
 
 fn split_root(path: String) -> PathSplit {
@@ -381,17 +381,17 @@ fn build_unix_string(root: String, segments: Array String) -> String {
 }
 
 fn relative_components(target: Path, base: Path) -> Path {
-  if target.root != base.root {
+  if target.prefix != base.prefix {
     return target
   }
   shared := 0
   idx := 0
   loop {
-    if idx >= target.segments.len() || idx >= base.segments.len() { break }
-    target.segments.get(idx) match {
+    if idx >= target.parts.len() || idx >= base.parts.len() { break }
+    target.parts.get(idx) match {
       case nil => { break },
       case tseg: String => {
-        base.segments.get(idx) match {
+        base.parts.get(idx) match {
           case nil => { break },
           case bseg: String => {
             if tseg == bseg { shared = shared + 1; idx = idx + 1; continue }
@@ -405,21 +405,21 @@ fn relative_components(target: Path, base: Path) -> Path {
   segments: Array String := Array.new()
   idx = shared
   loop {
-    if idx >= base.segments.len() { break }
+    if idx >= base.parts.len() { break }
     segments.push("..")
     idx = idx + 1
   }
 
   idx = shared
   loop {
-    if idx >= target.segments.len() { break }
-    target.segments.get(idx) match {
+    if idx >= target.parts.len() { break }
+    target.parts.get(idx) match {
       case nil => {},
       case seg: String => segments.push(seg),
     }
     idx = idx + 1
   }
-  Path { root: "", segments }
+  Path { prefix: "", parts: segments }
 }
 
 fn os_separator() -> String {
