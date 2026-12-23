@@ -1,0 +1,282 @@
+package cli
+
+## Matching arguments against a CliCommand.
+
+import able.kernel.{Array}
+import able.collections.array
+import able.io
+import able.os
+import able.text.string.{String}
+
+## One value or flag occurrence, in command-line order.
+struct CliFound { spec: CliSpec, text: String }
+
+## The values of a parsed command line, read through the handles that
+## `CliCommand` returned.
+struct CliArgs { command: CliCommand, found: Array CliFound }
+
+methods CliArgs {
+  ## True when the flag was given.
+  fn get(self: Self, flag: CliFlag) -> bool { self.count(flag) > 0 }
+
+  ## The option's value, or nil when it is absent.
+  fn get<T>(self: Self, option: CliOption T) -> ?T {
+    last_text(self, option.spec) match {
+      case nil => nil,
+      case text: String => option.parse(text)!!
+    }
+  }
+
+  ## The value given, or its default. Raises when the handle belongs to a
+  ## subcommand that was not chosen.
+  fn get<T>(self: Self, value: CliValue T) -> T {
+    last_text(self, value.spec) match {
+      case nil => {
+        owner := value.spec.command
+        raise declaration_error(owner, `${value.spec.label()} was read, but command "${owner.full_name()}" was not given`)
+      },
+      case text: String => value.parse(text)!!
+    }
+  }
+
+  ## Every value given, in command-line order.
+  fn get<T>(self: Self, list: CliList T) -> Array T {
+    values: Array T := Array.new()
+    for item in self.found {
+      if same(item.spec, list.spec) { values.push(list.parse(item.text)!!) }
+    }
+    values
+  }
+
+  ## How often the flag was given: 3 for `-vvv`.
+  fn count(self: Self, flag: CliFlag) -> i32 {
+    total := 0
+    for item in self.found {
+      if same(item.spec, flag.spec) { total = total + 1 }
+    }
+    total
+  }
+
+  ## True when `command`, or a subcommand of it, was given.
+  fn is_command(self: Self, command: CliCommand) -> bool {
+    current: ?CliCommand := self.command
+    while current != nil {
+      if chosen: CliCommand := current {
+        if same(chosen, command) { return true }
+        current = chosen.parent
+      }
+    }
+    false
+  }
+}
+
+private fn last_text(args: CliArgs, spec: CliSpec) -> ?String {
+  text: ?String := nil
+  for item in args.found {
+    if same(item.spec, spec) { text = item.text }
+  }
+  text
+}
+
+methods CliCommand {
+  ## Parses `args` (the arguments after the program's name, as `os.args()`
+  ## gives them). Fails with a CliError, also for `--help` and `--version`,
+  ## whose kinds are HelpRequested and VersionRequested; it prints nothing.
+  fn parse(self: Self, args: Array String) -> !CliArgs {
+    command := self
+    found: Array CliFound := Array.new()
+    operands: Array String := Array.new()
+    only_operands := false
+    index := 0
+    while index < args.len() {
+      arg := args.read_slot(index)
+      index = index + 1
+      if !only_operands && arg == "--" {
+        only_operands = true
+      } elsif only_operands || !looks_like_option(command, arg) {
+        if command.commands.len() > 0 {
+          command = find_command(command, arg)!
+        } else {
+          operands.push(arg)
+        }
+      } elsif arg.starts_with("--") {
+        index = parse_long(command, args, index, found)!
+      } else {
+        index = parse_cluster(command, args, index, found)!
+      }
+    }
+    if command.commands.len() > 0 {
+      return command_error(command, MissingArgument {}, "COMMAND", "missing command", nil)
+    }
+    assign_operands(command, operands, found)!
+    complete(command, command, found)!
+    CliArgs { command, found }
+  }
+
+  ## Parses `args`, or prints the help, version or error text and ends the
+  ## program: exit code 0 for help and version, 2 for errors.
+  fn parse_or_exit(self: Self, args: Array String) -> CliArgs {
+    self.parse(args) match {
+      case problem: CliError => {
+        problem.exit()
+        raise problem
+      },
+      case problem: Error => { raise problem },
+      case parsed: CliArgs => parsed
+    }
+  }
+}
+
+## The option called `name` in `command` or the nearest command above it.
+private fn find_option(command: CliCommand, name: String, long: bool) -> ?CliSpec {
+  for spec in command.specs {
+    if !spec.positional && name != "" && name == (if long { spec.long } else { spec.short }) { return spec }
+  }
+  command.parent match {
+    case nil => nil,
+    case parent: CliCommand => find_option(parent, name, long)
+  }
+}
+
+private fn find_command(command: CliCommand, name: String) -> !CliCommand {
+  command.commands.find({ child => child.name == name }) or {
+    command_error(command, UnknownCommand {}, name, `unknown command "${name}"`, nil)
+  }
+}
+
+## False for operands: a lone "-", and negative numbers unless a digit is
+## declared as a short option.
+private fn looks_like_option(command: CliCommand, arg: String) -> bool {
+  if !arg.starts_with("-") || arg == "-" { return false }
+  second := arg.substring_chars(1, 1)!!
+  third := arg.substring_chars(2, 1) or { "" }
+  digit := if second == "." { third } else { second }
+  !is_digit(digit) || (second == digit && find_option(command, second, false) != nil)
+}
+
+private fn is_digit(text: String) -> bool { text.len_bytes() == 1 && text >= "0" && text <= "9" }
+
+## Handles `--name` and `--name=value`; returns the index of the next argument.
+private fn parse_long(command: CliCommand, args: Array String, next: i32, found: Array CliFound) -> !i32 {
+  parts := args.read_slot(next - 1).split_limit("=", 2)
+  label := parts.read_slot(0)
+  name := label.strip_prefix("--") or { "" }
+  attached := parts.get(1)
+  spec := find_option(command, name, true) or { return builtin_option(command, label, name == "help", name == "version") }
+  if spec.takes_value() { return take_value(command, spec, label, attached, args, next, found) }
+  if attached != nil {
+    return command_error(command, UnexpectedValue {}, label, `option ${label} does not take a value`, nil)
+  }
+  found.push(CliFound { spec, text: "" })
+  next
+}
+
+## Handles `-abc`, `-nvalue` and `-n value`.
+private fn parse_cluster(command: CliCommand, args: Array String, next: i32, found: Array CliFound) -> !i32 {
+  names := args.read_slot(next - 1).substring_chars(1)!
+  while names != "" {
+    name := names.substring_chars(0, 1)!
+    label := `-${name}`
+    names = names.substring_chars(1) or { "" }
+    spec := find_option(command, name, false) or { return builtin_option(command, label, name == "h", name == "V") }
+    if spec.takes_value() {
+      attached: ?String := if names == "" { nil } else { names }
+      return take_value(command, spec, label, attached, args, next, found)
+    }
+    if names.starts_with("=") {
+      return command_error(command, UnexpectedValue {}, label, `option ${label} does not take a value`, nil)
+    }
+    found.push(CliFound { spec, text: "" })
+  }
+  next
+}
+
+## The error for `--help`, `--version` or an unknown option.
+private fn builtin_option(command: CliCommand, label: String, help: bool, version: bool) -> CliError {
+  if help { return command_error(command, HelpRequested {}, label, command.help(), nil) }
+  if version {
+    owner: ?CliCommand := command
+    while owner != nil {
+      if candidate: CliCommand := owner {
+        if text: String := candidate.version_text {
+          return command_error(command, VersionRequested {}, label, `${candidate.full_name()} ${text}`, nil)
+        }
+        owner = candidate.parent
+      }
+    }
+  }
+  command_error(command, UnknownOption {}, label, `unknown option ${label}`, nil)
+}
+
+private fn take_value(command: CliCommand, spec: CliSpec, label: String, attached: ?String, args: Array String, next: i32, found: Array CliFound) -> !i32 {
+  if text: String := attached {
+    add_value(command, spec, label, text, found)!
+    return next
+  }
+  text := args.get(next) or { "--" }
+  if text == "--" || looks_like_option(command, text) {
+    return command_error(command, MissingValue {}, label, `option ${label} needs a value (${spec.value_name})`, nil)
+  }
+  add_value(command, spec, label, text, found)!
+  next + 1
+}
+
+private fn add_value(command: CliCommand, spec: CliSpec, label: String, text: String, found: Array CliFound) -> !void {
+  spec.check(text) match {
+    case nil => {},
+    case problem: Error => {
+      return command_error(command, InvalidValue {}, label, `invalid value "${text}" for ${label}: ${problem.message()}`, problem)
+    }
+  }
+  found.push(CliFound { spec, text })
+  void
+}
+
+## Gives each positional argument its operands from left to right. Optional
+## ones, and the one that is many(), leave enough for the required ones after
+## them, so `cp SOURCE... TARGET` works.
+private fn assign_operands(command: CliCommand, operands: Array String, found: Array CliFound) -> !void {
+  specs := command.specs.filter { spec => spec.positional }
+  reserved := specs.count { spec => spec.required }
+  next := 0
+  for spec in specs {
+    if spec.required { reserved = reserved - 1 }
+    spare := operands.len() - next - reserved
+    take := if spec.many { spare } elsif spare > 0 { 1 } else { 0 }
+    while take > 0 {
+      add_value(command, spec, spec.value_name, operands.read_slot(next), found)!
+      next = next + 1
+      take = take - 1
+    }
+  }
+  if next < operands.len() {
+    extra := operands.read_slot(next)
+    return command_error(command, UnexpectedArgument {}, extra, `unexpected argument "${extra}"`, nil)
+  }
+  void
+}
+
+## Fills in values from the environment and the defaults for `owner` and the
+## commands above it, and reports what is still missing.
+private fn complete(command: CliCommand, owner: CliCommand, found: Array CliFound) -> !void {
+  if parent: CliCommand := owner.parent { complete(command, parent, found)! }
+  for spec in owner.specs {
+    if !spec.takes_value() || found.any { item => same(item.spec, spec) } { continue }
+    from_env := env_text(spec)
+    if text: String := from_env {
+      add_value(command, spec, `${spec.label()} (from ${spec.env_name or { "" }})`, text, found)!
+    } elsif text: String := spec.default_text {
+      add_value(command, spec, spec.label(), text, found)!
+    } elsif spec.required {
+      what := if spec.positional { "argument" } else { "option" }
+      return command_error(command, MissingArgument {}, spec.label(), `missing ${what} ${spec.label()}`, nil)
+    }
+  }
+  void
+}
+
+private fn env_text(spec: CliSpec) -> ?String {
+  name := spec.env_name!
+  text := os.env(name)!
+  if text == "" { nil } else { text }
+}

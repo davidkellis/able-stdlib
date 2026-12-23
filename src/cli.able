@@ -1,0 +1,401 @@
+package cli
+
+## Command-line parsing.
+##
+## Declare a command's options, flags and positional arguments; each
+## declaration returns a typed handle. Parse `os.args()`, then read values
+## through the handles:
+##
+##     cmd := CliCommand.new("greet", "Greets people")
+##     count := cmd.option("-n, --count N", "Times to greet", i32.parse).default("1")
+##     loud := cmd.flag("-l, --loud", "Shout")
+##     name := cmd.arg("NAME", "Who to greet")
+##     args := cmd.parse_or_exit(os.args())
+##     args.get(count)    ## i32
+##     args.get(loud)     ## bool
+##
+## Accepted syntax: `--name value`, `--name=value`, `-n value`, `-nvalue`,
+## clusters of short flags (`-abc`, the last of which may be an option with
+## its value), options and positional arguments in any order, and `--`, after
+## which everything is positional. A value that itself starts with `-` must be
+## attached (`--name=-x`), except negative numbers and a lone `-`. Of a
+## repeated option the last value counts, unless it is `many()`.
+##
+## A mistake in a declaration (malformed or duplicate names, a default its
+## parser rejects) is a bug in the program and raises a CliError whose kind is
+## InvalidDeclaration.
+
+import able.kernel.{Array}
+import able.collections.array
+import able.core.interfaces.{Error, ExitStatus}
+import able.io
+import able.os
+import able.text.string.{String}
+
+## `--help` was given; the error's message is the help text.
+struct HelpRequested {}
+## `--version` was given; the error's message is the version line.
+struct VersionRequested {}
+## An option the command does not declare.
+struct UnknownOption {}
+## A subcommand that does not exist.
+struct UnknownCommand {}
+## An option without its value.
+struct MissingValue {}
+## A flag with a value, as in `--loud=yes`.
+struct UnexpectedValue {}
+## A value its parser rejected; `cause()` is the parser's error.
+struct InvalidValue {}
+## A required option, positional argument or subcommand that is absent.
+struct MissingArgument {}
+## More positional arguments than the command takes.
+struct UnexpectedArgument {}
+## An error the program reported with `usage_error`.
+struct UsageProblem {}
+## The program declared its command line wrongly.
+struct InvalidDeclaration {}
+
+## Why parsing stopped.
+union CliErrorKind =
+  HelpRequested |
+  VersionRequested |
+  UnknownOption |
+  UnknownCommand |
+  MissingValue |
+  UnexpectedValue |
+  InvalidValue |
+  MissingArgument |
+  UnexpectedArgument |
+  UsageProblem |
+  InvalidDeclaration
+
+## The error of this module. `argument` is the offending option, argument or
+## command as the user knows it (`--count`, `NAME`), `command` the full name
+## of the command that was being parsed (`tool remote add`) and `usage` its
+## usage line. As an ExitStatus its code is 0 for help and version requests
+## and 2 for everything else, so a `main` that returns it exits with that code.
+struct CliError {
+  kind: CliErrorKind,
+  message: String,
+  argument: String,
+  command: String,
+  usage: String,
+  cause: ?Error
+}
+
+impl Error for CliError {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { self.cause }
+}
+
+impl ExitStatus for CliError {
+  fn exit_code(self: Self) -> i32 {
+    self.kind match {
+      case HelpRequested => 0,
+      case VersionRequested => 0,
+      case _ => 2
+    }
+  }
+}
+
+methods CliError {
+  ## Reports the error as command-line programs do and ends the program: help
+  ## and version text go to standard output with exit code 0; any other error
+  ## goes to standard error, with the usage line, and exit code 2.
+  fn exit(self: Self) -> void {
+    if self.exit_code() == 0 {
+      io.write_line(io.stdout(), self.message)
+    } else {
+      io.write_line(io.stderr(), `${self.command}: ${self.message}\n${self.usage}\nTry '${self.command} --help' for more information.`)
+    }
+    os.exit(self.exit_code())
+  }
+}
+
+## One declared option, flag or positional argument. Programs use the typed
+## handles below instead.
+struct CliSpec {
+  command: CliCommand,
+  short: String,
+  long: String,
+  value_name: String,
+  help: String,
+  positional: bool,
+  required: bool,
+  many: bool,
+  default_text: ?String,
+  env_name: ?String,
+  check: String -> ?Error
+}
+
+methods CliSpec {
+  ## The name error messages use: `--count`, `-n` or `NAME`.
+  fn label(self: Self) -> String {
+    if self.positional { self.value_name } elsif self.long != "" { `--${self.long}` } else { `-${self.short}` }
+  }
+
+  ## True for an option or positional argument, false for a flag.
+  fn takes_value(self: Self) -> bool { self.value_name != "" }
+}
+
+## A flag: `args.get(flag)` is a bool.
+struct CliFlag { spec: CliSpec }
+
+## An option or argument that may be absent: `args.get(option)` is a `?T`.
+struct CliOption T { spec: CliSpec, parse: String -> !T }
+
+## An option or argument that always has a value, because it is required or
+## has a default: `args.get(value)` is a `T`.
+struct CliValue T { spec: CliSpec, parse: String -> !T }
+
+## An option or argument that may be repeated: `args.get(list)` is an
+## `Array T` in command-line order, empty when absent.
+struct CliList T { spec: CliSpec, parse: String -> !T }
+
+methods CliOption T {
+  ## Makes the option mandatory.
+  fn required(self: Self) -> CliValue T {
+    self.spec.required = true
+    CliValue T { spec: self.spec, parse: self.parse }
+  }
+
+  ## The text to parse when neither the command line nor the environment gives
+  ## a value; `--help` shows it.
+  fn default(self: Self, text: String) -> CliValue T {
+    set_default(self.spec, text)
+    CliValue T { spec: self.spec, parse: self.parse }
+  }
+
+  ## Accepts any number of values.
+  fn many(self: Self) -> CliList T {
+    set_many(self.spec)
+    CliList T { spec: self.spec, parse: self.parse }
+  }
+
+  ## Reads the environment variable `name` when the command line gives no
+  ## value. An empty variable counts as unset.
+  fn env(self: Self, name: String) -> CliOption T {
+    self.spec.env_name = name
+    self
+  }
+}
+
+methods CliValue T {
+  ## Makes a positional argument optional.
+  fn optional(self: Self) -> CliOption T {
+    self.spec.required = false
+    CliOption T { spec: self.spec, parse: self.parse }
+  }
+
+  ## As `CliOption.default`.
+  fn default(self: Self, text: String) -> CliValue T {
+    set_default(self.spec, text)
+    self
+  }
+
+  ## Accepts any number of values, including none; see `CliList.required`.
+  fn many(self: Self) -> CliList T {
+    set_many(self.spec)
+    CliList T { spec: self.spec, parse: self.parse }
+  }
+
+  ## As `CliOption.env`.
+  fn env(self: Self, name: String) -> CliValue T {
+    self.spec.env_name = name
+    self
+  }
+}
+
+methods CliList T {
+  ## Demands at least one value.
+  fn required(self: Self) -> CliList T {
+    self.spec.required = true
+    self
+  }
+
+  ## As `CliOption.env`; the variable gives one value.
+  fn env(self: Self, name: String) -> CliList T {
+    self.spec.env_name = name
+    self
+  }
+}
+
+private fn set_default(spec: CliSpec, text: String) -> void {
+  spec.check(text) match {
+    case nil => {},
+    case problem: Error => { raise declaration_error(spec.command, `invalid default "${text}" for ${spec.label()}: ${problem.message()}`) }
+  }
+  spec.required = false
+  spec.default_text = text
+}
+
+private fn set_many(spec: CliSpec) -> void {
+  if spec.positional && spec.command.specs.any { other => other.positional && other.many } {
+    raise declaration_error(spec.command, "only one positional argument can be many()")
+  }
+  spec.required = false
+  spec.many = true
+}
+
+## A program's command line, or one of its subcommands.
+struct CliCommand {
+  name: String,
+  about: String,
+  version_text: ?String,
+  parent: ?CliCommand,
+  specs: Array CliSpec,
+  commands: Array CliCommand
+}
+
+methods CliCommand {
+  ## A program called `name`; `about` heads its help text.
+  fn new(name: String, about: String) -> CliCommand {
+    CliCommand { name, about, version_text: nil, parent: nil, specs: Array.new(), commands: Array.new() }
+  }
+
+  ## Adds a `--version` option (and `-V`) that prints the name and `text`.
+  ## Returns the same command.
+  fn version(self: Self, text: String) -> CliCommand {
+    self.version_text = text
+    self
+  }
+
+  ## Declares a flag, named as in "-l, --loud"; either name may be left out.
+  fn flag(self: Self, names: String, help: String) -> CliFlag {
+    spec := named_spec(self, names, help, { _ => nil })
+    if spec.takes_value() { raise declaration_error(self, `flag "${names}" cannot have a value name`) }
+    CliFlag { spec: add_spec(self, spec) }
+  }
+
+  ## Declares an option with a String value, as the longer form.
+  fn option(self: Self, names: String, help: String) -> CliOption String { self.option(names, help, text_value) }
+
+  ## Declares an option, named as in "-n, --count N"; either name may be left
+  ## out, and N is what help calls the value. `parse` turns the text into a
+  ## value: `i32.parse`, a type's own `parse`, `one_of([...])` or a lambda. It
+  ## must be free of side effects, since it runs again when the value is read.
+  fn option<T>(self: Self, names: String, help: String, parse: String -> !T) -> CliOption T {
+    spec := named_spec(self, names, help, checker(parse))
+    if !spec.takes_value() { raise declaration_error(self, `option "${names}" needs a value name, as in "${names} VALUE"`) }
+    CliOption T { spec: add_spec(self, spec), parse }
+  }
+
+  ## Declares a positional argument with a String value.
+  fn arg(self: Self, name: String, help: String) -> CliValue String { self.arg(name, help, text_value) }
+
+  ## Declares the next positional argument. It is required unless
+  ## `optional()`, `default(...)` or `many()` says otherwise. `parse` is as
+  ## for `option`.
+  fn arg<T>(self: Self, name: String, help: String, parse: String -> !T) -> CliValue T {
+    if name == "" || name.starts_with("-") { raise declaration_error(self, `invalid argument name "${name}"`) }
+    if self.commands.len() > 0 { raise declaration_error(self, "a command with subcommands cannot take positional arguments") }
+    spec := new_spec(self, name, help, checker(parse))
+    spec.positional = true
+    spec.required = true
+    CliValue T { spec: add_spec(self, spec), parse }
+  }
+
+  ## Declares a subcommand and returns it, to be given its own options and
+  ## subcommands. A command with subcommands requires one of them. Options of
+  ## a command are also accepted after the names of its subcommands.
+  fn command(self: Self, name: String, about: String) -> CliCommand {
+    if name == "" || name.starts_with("-") { raise declaration_error(self, `invalid command name "${name}"`) }
+    if self.specs.any { spec => spec.positional } { raise declaration_error(self, "a command with positional arguments cannot have subcommands") }
+    if self.commands.any { other => other.name == name } { raise declaration_error(self, `duplicate command "${name}"`) }
+    child := CliCommand { name, about, version_text: nil, parent: self, specs: Array.new(), commands: Array.new() }
+    self.commands.push(child)
+    child
+  }
+
+  ## The names from the program to this command: "tool remote add".
+  fn full_name(self: Self) -> String {
+    self.parent match {
+      case nil => self.name,
+      case parent: CliCommand => `${parent.full_name()} ${self.name}`
+    }
+  }
+
+  ## A CliError for a problem the program found in the parsed values, such as
+  ## two options that exclude each other. Return it from `main` or call
+  ## `exit()` on it.
+  fn usage_error(self: Self, message: String) -> CliError {
+    command_error(self, UsageProblem {}, "", message, nil)
+  }
+}
+
+## Parser for text that must be one of `choices`:
+## `cmd.option("--format F", "text or json", one_of(["text", "json"]))`.
+fn one_of(choices: Array String) -> (String -> !String) {
+  { text =>
+    if choices.any { choice => choice == text } { return text }
+    CliChoiceError { message: `expected one of ${choices.join(", ")}` }
+  }
+}
+
+## The error of a `one_of` parser.
+struct CliChoiceError { message: String }
+
+impl Error for CliChoiceError {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+private fn text_value(text: String) -> !String { text }
+
+private fn checker<T>(parse: String -> !T) -> (String -> ?Error) {
+  { text => parse(text) match { case problem: Error => problem, case _ => nil } }
+}
+
+private fn new_spec(command: CliCommand, value_name: String, help: String, check: String -> ?Error) -> CliSpec {
+  CliSpec {
+    command, short: "", long: "", value_name, help,
+    positional: false, required: false, many: false, default_text: nil, env_name: nil, check
+  }
+}
+
+## The spec described by names such as "-n, --count N".
+private fn named_spec(command: CliCommand, names: String, help: String, check: String -> ?Error) -> CliSpec {
+  spec := new_spec(command, "", help, check)
+  parts := names.split(",")
+  index := 0
+  for part in parts {
+    index = index + 1
+    words := part.split_whitespace()
+    word := words.get(0) or { "" }
+    if words.len() == 2 && index == parts.len() { spec.value_name = words.read_slot(1) }
+    valid := words.len() == 1 || (words.len() == 2 && index == parts.len())
+    if word.contains("=") {
+      valid = false
+    } elsif word.starts_with("--") && spec.long == "" && word.len_chars() > 2 {
+      spec.long = word.strip_prefix("--") or { "" }
+    } elsif !word.starts_with("--") && word.starts_with("-") && spec.short == "" && word.len_chars() == 2 {
+      spec.short = word.strip_prefix("-") or { "" }
+    } else {
+      valid = false
+    }
+    if !valid { raise declaration_error(command, `invalid option names "${names}"`) }
+  }
+  spec
+}
+
+private fn add_spec(command: CliCommand, spec: CliSpec) -> CliSpec {
+  for other in command.specs {
+    if other.positional != spec.positional { continue }
+    clash := if spec.positional {
+      spec.value_name == other.value_name
+    } else {
+      (spec.long != "" && spec.long == other.long) || (spec.short != "" && spec.short == other.short)
+    }
+    if clash { raise declaration_error(command, `${spec.label()} is already declared`) }
+  }
+  command.specs.push(spec)
+  spec
+}
+
+private fn declaration_error(command: CliCommand, message: String) -> CliError {
+  command_error(command, InvalidDeclaration {}, "", message, nil)
+}
+
+private fn command_error(command: CliCommand, kind: CliErrorKind, argument: String, message: String, cause: ?Error) -> CliError {
+  CliError { kind, message, argument, command: command.full_name(), usage: command.usage(), cause }
+}

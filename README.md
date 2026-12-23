@@ -35,6 +35,7 @@ Or, if you don't have a manifest, run `able setup` to install the stdlib globall
 - **encoding** — `base64` (standard and URL-safe), `hex`, `url` percent-encoding
 - **random** — `Random`: seedable xoshiro256** generator (`seeded`, entropy-seeded `default`/`from_entropy`), full-width integers, `next_f64` in [0, 1), unbiased `int_in`/`below`, `float_in`, `shuffle`, `choose`
 - **net** — `IpAddr`/`SocketAddr`, DNS lookup, `TcpListener`/`TcpStream`, `UdpSocket`; `net.url` (`Url` parse/format, query params); `net.http` (HTTP/1.1 `Server` with `Router`, `Client` over the host HTTP stack with HTTPS)
+- **cli** — command-line options, arguments and subcommands with typed values and generated help; [docs/cli.md](docs/cli.md)
 
 ## Usage
 
