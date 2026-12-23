@@ -295,7 +295,7 @@ fn reason_phrase(status: i32) -> String {
   }
 }
 
-private fn utf8_text(bytes: Array u8) -> HttpError | String {
+private fn utf8_text(bytes: Array u8) -> !String {
   String.from_bytes(bytes) match {
     case text: String => text,
     case _ => HttpError { kind: MalformedMessage {}, message: "body is not valid UTF-8" }

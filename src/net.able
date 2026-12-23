@@ -4,8 +4,8 @@ package net
 ## `TcpStream`, in net_tcp.able) and UDP (`UdpSocket`, in net_udp.able).
 ## HTTP lives in `able.net.http` and URLs in `able.net.url`.
 ##
-## Fallible operations return a `NetError` in a `NetError | T` or `!T`; use `!` to propagate,
-## `!!` to raise, or `or { err => ... }` to handle it. Blocking calls
+## Fallible operations return `!T` with a `NetError`; use `!` to propagate, `!!`
+## to raise, or `or { err => ... }` to handle it. Blocking calls
 ## (connect, accept, read, recv_from, DNS) suspend only the calling task:
 ## tasks are virtual threads on the JVM, goroutines under
 ## `ABLE_EXECUTOR=goroutine`, and the serial Go executor parks the task while
@@ -124,7 +124,7 @@ methods IpAddr {
 
   ## Parses dotted IPv4 ("192.168.0.1") or IPv6 text ("::1",
   ## "fe80::1:2", "::ffff:10.0.0.1"); no zone suffix, no brackets. O(n).
-  fn parse(text: String) -> NetError | IpAddr {
+  fn parse(text: String) -> !IpAddr {
     bytes := __able_String_from_builtin(text)
     parsed := if contains_byte(bytes, 58_u8) { parse_v6(bytes, 0, bytes.len()) } else { parse_v4(bytes, 0, bytes.len()) }
     ip_from_parsed(parsed) match {
@@ -200,7 +200,7 @@ methods SocketAddr {
 
   ## Parses "a.b.c.d:port" or "[v6]:port" (numeric only: use `resolve` for
   ## host names). O(n).
-  fn parse(text: String) -> NetError | SocketAddr {
+  fn parse(text: String) -> !SocketAddr {
     bytes := __able_String_from_builtin(text)
     count := bytes.len()
     colon := last_index_of(bytes, 58_u8)
@@ -233,17 +233,11 @@ impl Display for SocketAddr {
 ## otherwise the host's resolver (DNS, /etc/hosts) answers, IPv4 first.
 ## Blocks the calling task. Fails with `HostNotFound` when nothing matches.
 fn lookup_host(host: String) -> !Array IpAddr {
-  IpAddr.parse(host) match {
-    case ip: IpAddr => { return [ip] },
-    case _: NetError => {}
-  }
+  if ip: IpAddr = IpAddr.parse(host) { return [ip] }
   names := net_lookup(host)!
   out: Array IpAddr := Array.with_capacity(names.len())
   for name in names {
-    IpAddr.parse(name) match {
-      case ip: IpAddr => out.push(ip),
-      case _: NetError => {}
-    }
+    if ip: IpAddr = IpAddr.parse(name) { out.push(ip) }
   }
   if out.is_empty() { return NetError { kind: HostNotFound {}, message: `no addresses for ${host}` } }
   out
@@ -258,7 +252,7 @@ fn resolve(host: String, port: i32) -> !Array SocketAddr {
   out
 }
 
-private fn check_port(addr: SocketAddr) -> NetError | void {
+private fn check_port(addr: SocketAddr) -> !void {
   if addr.port < 0 || addr.port > 65535 { return invalid_input(`port out of range: ${addr.port}`) }
   void
 }

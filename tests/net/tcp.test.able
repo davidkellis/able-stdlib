@@ -6,7 +6,7 @@ import able.collections.array
 import able.time.{Duration}
 import able.net.{TcpListener, TcpStream, SocketAddr, IpAddr, NetError, ShutdownWrite, ShutdownBoth, Closed, TimedOut, ConnectionRefused, InvalidInput}
 
-fn kind_of(result: NetError | TcpStream) -> String {
+fn kind_of(result: !TcpStream) -> String {
   result match {
     case error: NetError => error.kind match {
       case _: ConnectionRefused => "refused",
@@ -15,6 +15,7 @@ fn kind_of(result: NetError | TcpStream) -> String {
       case _: InvalidInput => "invalid",
       case _ => `other: ${error.message}`
     },
+    case other: Error => `not a NetError: ${other.message()}`,
     case _: TcpStream => "connected"
   }
 }
@@ -240,6 +241,7 @@ describe("able.net TCP") { suite =>
     waiting := spawn {
       listener.accept() match {
         case error: NetError => error.kind match { case _: Closed => "closed", case _ => `other: ${error.message}` },
+        case other: Error => `not a NetError: ${other.message()}`,
         case _: TcpStream => "accepted"
       }
     }

@@ -32,7 +32,7 @@ methods UdpSocket {
 
   ## Waits for the next datagram. A datagram longer than `max_bytes` is
   ## truncated to it. Fails with `TimedOut` when a read timeout expires.
-  fn recv_from(self: Self, max_bytes: i32) -> NetError | Datagram {
+  fn recv_from(self: Self, max_bytes: i32) -> !Datagram {
     raw := net_udp_recv_from(self.handle, max_bytes)!
     length := raw.read_slot(0) as i32
     port := (raw.read_slot(length + 1) as i32) * 256 + raw.read_slot(length + 2) as i32

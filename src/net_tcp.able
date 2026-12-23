@@ -22,7 +22,7 @@ methods TcpListener {
   }
 
   ## Waits for the next connection. Blocks the calling task.
-  fn accept(self: Self) -> NetError | TcpStream {
+  fn accept(self: Self) -> !TcpStream {
     handle := net_tcp_accept(self.handle)!
     TcpStream { handle }
   }
@@ -50,7 +50,7 @@ struct TcpStream {
 methods TcpStream {
   ## Connects to `addr`, waiting as long as the OS allows. Blocks the
   ## calling task.
-  fn connect(addr: SocketAddr) -> NetError | TcpStream {
+  fn connect(addr: SocketAddr) -> !TcpStream {
     check_port(addr)!
     handle := net_tcp_connect(addr.ip.to_string(), addr.port, 0_i64)!
     TcpStream { handle }
@@ -67,7 +67,7 @@ methods TcpStream {
   ## Up to `max_bytes` bytes, waiting until at least one arrives. An empty
   ## array means the peer closed its side (end of stream). Fails with
   ## `TimedOut` when a read timeout is set and expires. O(max_bytes) space.
-  fn read(self: Self, max_bytes: i32) -> NetError | Array u8 { net_tcp_read(self.handle, max_bytes) }
+  fn read(self: Self, max_bytes: i32) -> !Array u8 { net_tcp_read(self.handle, max_bytes) }
 
   ## Reads into the first slots of a nonempty buffer. Returns the number
   ## written, or zero at end of stream. The length and remaining slots are
@@ -100,7 +100,7 @@ methods TcpStream {
   }
 
   ## Writes all of `bytes`, waiting while the send buffer is full.
-  fn write(self: Self, bytes: Array u8) -> NetError | void { net_tcp_write(self.handle, bytes) }
+  fn write(self: Self, bytes: Array u8) -> !void { net_tcp_write(self.handle, bytes) }
 
   ## Writes the bytes in [start, end) without constructing a slice.
   ## Keep the array unchanged until the call returns.

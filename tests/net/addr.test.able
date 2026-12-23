@@ -6,6 +6,7 @@ import able.net.{IpAddr, SocketAddr, NetError, InvalidInput, lookup_host, resolv
 fn ip_text(text: String) -> String {
   IpAddr.parse(text) match {
     case error: NetError => `error: ${error.message}`,
+    case other: Error => `not a NetError: ${other.message()}`,
     case ip: IpAddr => ip.to_string()
   }
 }
@@ -13,6 +14,7 @@ fn ip_text(text: String) -> String {
 fn addr_text(text: String) -> String {
   SocketAddr.parse(text) match {
     case error: NetError => `error: ${error.message}`,
+    case other: Error => `not a NetError: ${other.message()}`,
     case addr: SocketAddr => addr.to_string()
   }
 }

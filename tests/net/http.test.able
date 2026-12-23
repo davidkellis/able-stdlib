@@ -22,7 +22,7 @@ import able.net.http.{
   reason_phrase
 }
 
-fn error_kind(result: HttpError | Response) -> String {
+fn error_kind(result: !Response) -> String {
   result match {
     case error: HttpError => error.kind match {
       case _: InvalidUrl => "invalid url",
@@ -30,6 +30,7 @@ fn error_kind(result: HttpError | Response) -> String {
       case _: TimedOut => "timed out",
       case _ => `other: ${error.message}`
     },
+    case other: Error => `not an HttpError: ${other.message()}`,
     case response: Response => `status ${response.status}`
   }
 }

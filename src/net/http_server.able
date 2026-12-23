@@ -76,7 +76,8 @@ methods Server {
             case _: Closed => { return void },
             case _ => { return error }
           }
-        }
+        },
+        case error: Error => { return error }
       }
     }
     void
@@ -97,10 +98,7 @@ private struct ConnReader {
 methods ConnReader {
   ## Reads more bytes; false at end of stream or on an error.
   fn fill(self: Self) -> bool {
-    chunk := self.stream.read(16384) match {
-      case _: NetError => { return false },
-      case bytes: Array u8 => bytes
-    }
+    chunk := self.stream.read(16384) or { return false }
     if chunk.is_empty() { return false }
     if self.start >= self.buffer.len() {
       self.buffer = chunk
@@ -194,7 +192,7 @@ private fn serve_connection(stream: TcpStream, handler: Request -> Response, opt
       case _ => Response.text(500, "internal server error")
     }
     write_response(stream, response, request.method, keep_alive) match {
-      case _: NetError => { break },
+      case _: Error => { break },
       case _ => {}
     }
     if !keep_alive { break }
@@ -374,7 +372,7 @@ private fn parse_chunk_size(text: String) -> ?i32 {
 }
 
 ## Writes `response` for a request with `method`.
-private fn write_response(stream: TcpStream, response: Response, method: String, keep_alive: bool) -> NetError | void {
+private fn write_response(stream: TcpStream, response: Response, method: String, keep_alive: bool) -> !void {
   status := response.status
   bodiless := (status >= 100 && status < 200) || status == 204 || status == 304
   head := `HTTP/1.1 ${status} ${reason_phrase(status)}\r\n`

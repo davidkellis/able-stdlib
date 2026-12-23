@@ -69,13 +69,13 @@ describe("able.net UDP") { suite =>
     socket.set_read_timeout(Duration.from_millis(30))!!
     timed_out := socket.recv_from(16) match {
       case error: NetError => error.kind match { case _: TimedOut => true, case _ => false },
-      case _: Datagram => false
+      case _ => false
     }
     expect(timed_out).to(eq(true))
     socket.close()!!
     closed := socket.recv_from(16) match {
       case _: NetError => true,
-      case _: Datagram => false
+      case _ => false
     }
     expect(closed).to(eq(true))
   }
