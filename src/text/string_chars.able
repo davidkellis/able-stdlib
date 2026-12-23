@@ -32,11 +32,11 @@ impl Iterable char for StringUtf16CharsIter {
 private fn string_utf16_length(value: String) -> i32 { -1 }
 
 private fn string_utf16_scalar_at(value: String, offset: i32) -> char {
-  raise "UTF-16 String cursor is unavailable"
+  raise StringEncodingError { message: "UTF-16 String cursor is unavailable", offset }
 }
 
 private fn string_utf16_scalar_count(value: String, offset: i32, limit: i32) -> i32 {
-  raise "UTF-16 String cursor is unavailable"
+  raise StringEncodingError { message: "UTF-16 String cursor is unavailable", offset }
 }
 
 extern java fn string_utf16_length(value: String) -> i32 {

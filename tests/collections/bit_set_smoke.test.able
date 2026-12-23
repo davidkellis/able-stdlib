@@ -6,13 +6,13 @@ import able.collections.bit_set.{BitSet}
 
 fn assert(condition: bool, message: String) -> void {
   if condition { return }
-  raise message
+  raise RaisedText { message: message }
 }
 
 fn expect_i32(value: ?i32, expected: i32, message: String) -> void {
   value match {
     case actual: i32 => assert(actual == expected, message),
-    case nil => { raise message }
+    case nil => { raise RaisedText { message: message } }
   }
 }
 
@@ -68,3 +68,9 @@ fn main() -> void {
 }
 
 main()
+
+struct RaisedText { message: String }
+impl Error for RaisedText {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { nil }
+}

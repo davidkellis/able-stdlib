@@ -11,22 +11,22 @@ fn ordinary_count(it: Iterator Grapheme) -> u64 {
 }
 
 fn verify(text: String, expected: Array String) -> void {
-  if text.len_graphemes() != expected.size() { raise "grapheme count" }
+  if text.len_graphemes() != expected.size() { raise RaisedText { message: "grapheme count" } }
   pieces := text.split("")
-  if pieces.size() != expected.size() { raise "empty split count" }
+  if pieces.size() != expected.size() { raise RaisedText { message: "empty split count" } }
   it := text.graphemes() as SizedIterator Grapheme
   index := 0
   for part in it {
-    if part.as_string() != expected.read_slot(index) { raise "grapheme boundary" }
-    if pieces.read_slot(index) != part.as_string() { raise "empty split boundary" }
+    if part.as_string() != expected.read_slot(index) { raise RaisedText { message: "grapheme boundary" } }
+    if pieces.read_slot(index) != part.as_string() { raise RaisedText { message: "empty split boundary" } }
     index = index + 1
     remaining := expected.size() - (index as u64)
-    if it.size() != remaining || it.size() != remaining { raise "size consumed iterator" }
+    if it.size() != remaining || it.size() != remaining { raise RaisedText { message: "size consumed iterator" } }
   }
-  if it.size() != 0_u64 { raise "exhausted size" }
+  if it.size() != 0_u64 { raise RaisedText { message: "exhausted size" } }
   it.close()
-  if it.size() != 0_u64 { raise "closed size" }
-  if ordinary_count(text.graphemes() as SizedIterator Grapheme) != expected.size() { raise "base conversion" }
+  if it.size() != 0_u64 { raise RaisedText { message: "closed size" } }
+  if ordinary_count(text.graphemes() as SizedIterator Grapheme) != expected.size() { raise RaisedText { message: "base conversion" } }
 }
 
 fn main() -> void {
@@ -38,3 +38,9 @@ fn main() -> void {
 }
 
 main()
+
+struct RaisedText { message: String }
+impl Error for RaisedText {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { nil }
+}

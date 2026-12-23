@@ -741,13 +741,13 @@ private fn sorted_merged<K, V>(left: SortedNode K V, separator: K, right: Sorted
 private fn sorted_as_leaf<K, V>(node: SortedNode K V) -> SortedLeaf K V {
   node match {
     case leaf: SortedLeaf K V => leaf,
-    case _: SortedBranch K V => { raise "sorted tree: a leaf's sibling is a branch" }
+    case _: SortedBranch K V => { raise MatchError { message: "sorted tree: a leaf's sibling is a branch" } }
   }
 }
 
 private fn sorted_as_branch<K, V>(node: SortedNode K V) -> SortedBranch K V {
   node match {
     case branch: SortedBranch K V => branch,
-    case _: SortedLeaf K V => { raise "sorted tree: a branch's sibling is a leaf" }
+    case _: SortedLeaf K V => { raise MatchError { message: "sorted tree: a branch's sibling is a leaf" } }
   }
 }

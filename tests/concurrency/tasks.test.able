@@ -30,7 +30,7 @@ describe("join_all") { suite =>
     joined := join_all(tasks)
     joined match {
       case values: Array i32 => expect(values == [1, 2, 3]).to(be_truthy()),
-      case _: Error => { raise "join_all failed" }
+      case _: Error => { raise RaisedText { message: "join_all failed" } }
     }
   }
 
@@ -113,4 +113,10 @@ describe("parallel_map") { suite =>
     }
     expect(message).to(eq("boom at 120"))
   }
+}
+
+struct RaisedText { message: String }
+impl Error for RaisedText {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { nil }
 }

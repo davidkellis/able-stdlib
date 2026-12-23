@@ -77,10 +77,10 @@ describe("each_remaining pushes through adapter chains") { suite =>
 
   suite.it("resumes after the element whose visit raised") { _ctx =>
     range := (0...6).lazy()
-    expect(fn() { range.each { x => if x == 2 { raise "stop" } } }).to(raise_error())
+    expect(fn() { range.each { x => if x == 2 { raise RaisedText { message: "stop" } } } }).to(raise_error())
     expect(range.to_array().join(",")).to(eq("3,4,5"))
     xs := [1, 2, 3, 4].lazy()
-    expect(fn() { xs.each { x => if x == 2 { raise "stop" } } }).to(raise_error())
+    expect(fn() { xs.each { x => if x == 2 { raise RaisedText { message: "stop" } } } }).to(raise_error())
     expect(xs.to_array().join(",")).to(eq("3,4"))
   }
 
@@ -91,7 +91,7 @@ describe("each_remaining pushes through adapter chains") { suite =>
     expect(closes.len() > 0).to(be_truthy())
     raised: Array i32 := []
     failing := Countdown { next_value: 0, limit: 5, closes: raised }
-    expect(fn() { failing.map { x => x + 1 }.each { x => if x == 3 { raise "stop" } } }).to(raise_error())
+    expect(fn() { failing.map { x => x + 1 }.each { x => if x == 3 { raise RaisedText { message: "stop" } } } }).to(raise_error())
     expect(raised.len() > 0).to(be_truthy())
   }
 }
@@ -208,4 +208,10 @@ describe("position, last, min_with, max_with and unzip") { suite =>
     none: Array (Pair i32 String) := []
     expect(unzip(none).first.len()).to(eq(0))
   }
+}
+
+struct RaisedText { message: String }
+impl Error for RaisedText {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { nil }
 }

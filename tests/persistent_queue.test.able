@@ -31,7 +31,7 @@ describe("PersistentQueue") { suite =>
   suite.it("dequeues without mutating previous versions") { _ctx =>
     queue: PersistentQueue String := PersistentQueue.new()
     queue = queue.enqueue("a").enqueue("b").enqueue("c")
-    next := queue.dequeue() or { raise "dequeue should return the front element" }
+    next := queue.dequeue() or { raise RaisedText { message: "dequeue should return the front element" } }
 
     expect(next.value).to(eq("a"))
     expect(next.rest.len()).to(eq(2))
@@ -75,11 +75,11 @@ describe("PersistentQueue") { suite =>
       i = i + 1
     }
     ## Drain the first element so the rest sits in the rear vector.
-    old := (queue.dequeue() or { raise "empty" }).rest
+    old := (queue.dequeue() or { raise RaisedText { message: "empty" } }).rest
     total := 0
     round := 0
     while round < 50 {
-      popped := old.dequeue() or { raise "empty" }
+      popped := old.dequeue() or { raise RaisedText { message: "empty" } }
       total = total + popped.value
       round = round + 1
     }
@@ -88,7 +88,7 @@ describe("PersistentQueue") { suite =>
     expected := 1
     ok := true
     while !drained.is_empty() {
-      popped := drained.dequeue() or { raise "empty" }
+      popped := drained.dequeue() or { raise RaisedText { message: "empty" } }
       if popped.value != expected { ok = false }
       expected = expected + 1
       drained = popped.rest
@@ -105,7 +105,7 @@ describe("PersistentQueue") { suite =>
   }
 
   suite.it("iterates, converts and shows front to back") { _ctx =>
-    queue := (PersistentQueue.from(ints(1, 40)).dequeue() or { raise "empty" }).rest.enqueue(41).enqueue(42)
+    queue := (PersistentQueue.from(ints(1, 40)).dequeue() or { raise RaisedText { message: "empty" } }).rest.enqueue(41).enqueue(42)
     values := queue.lazy().to_array()
     expect(values.len()).to(eq(41))
     expect(values.read_slot(0)).to(eq(2))
@@ -118,4 +118,10 @@ describe("PersistentQueue") { suite =>
     expect(PersistentQueue.new<i32>().lazy().to_array().len()).to(eq(0))
     expect(PersistentQueue.from([1, 2, 3]).map { n => n * 2 } == PersistentQueue.from([2, 4, 6])).to(be_truthy())
   }
+}
+
+struct RaisedText { message: String }
+impl Error for RaisedText {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { nil }
 }

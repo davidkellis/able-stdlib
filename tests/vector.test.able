@@ -47,7 +47,7 @@ describe("Vector") { suite =>
       vec = vec.push(i)
       i = i + 1
     }
-    popped := vec.pop() or { raise "pop should return the last element" }
+    popped := vec.pop() or { raise RaisedText { message: "pop should return the last element" } }
 
     expect(popped.value).to(eq(39))
     expect(vec.last()).to(eq(39))
@@ -82,4 +82,10 @@ describe("Vector") { suite =>
     expect(counts.get(other)).to(eq(7))
     expect(counts.contains(a)).to(be_false())
   }
+}
+
+struct RaisedText { message: String }
+impl Error for RaisedText {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { nil }
 }
