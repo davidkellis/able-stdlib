@@ -25,7 +25,8 @@ struct DocReporterState {
 
 struct ProgressReporterState {
   output: ReporterOutputState,
-  buffer: String
+  buffer: String,
+  failures: Array String
 }
 
 fn ReporterOutput(write_line: String -> void) -> ReporterOutputState {
@@ -34,6 +35,7 @@ fn ReporterOutput(write_line: String -> void) -> ReporterOutputState {
 
 fn render_failure_line(descriptor: TestDescriptor, failure: Failure) -> String {
   line := `${descriptor.display_name} … FAIL`
+  if failure.message != "" { line = `${line}: ${failure.message}` }
   failure.details match {
     case nil => {},
     case details: String => line = `${line} (${details})`
@@ -73,7 +75,7 @@ impl Reporter for DocReporterState {
 }
 
 fn ProgressReporter(output: String -> void) -> ProgressReporterState {
-  ProgressReporterState { output: ReporterOutput(output), buffer: "" }
+  ProgressReporterState { output: ReporterOutput(output), buffer: "", failures: Array.new() }
 }
 
 impl Reporter for ProgressReporterState {
@@ -84,7 +86,8 @@ impl Reporter for ProgressReporterState {
         self.buffer = `${self.buffer}.`
         self.flush_if_long()
       },
-      case case_failed { descriptor::_, duration_ms::_, failure::_ } => {
+      case case_failed { descriptor, duration_ms::_, failure } => {
+        self.failures.push(render_failure_line(descriptor, failure))
         self.buffer = `${self.buffer}F`
         self.flush_if_long()
       },
@@ -105,10 +108,13 @@ methods ProgressReporterState {
     }
   }
 
+  ## Writes the remaining progress marks, then one line for each failure.
   fn finish(self: Self) -> void {
     if self.buffer != "" {
       self.output.write_line(self.buffer)
       self.buffer = ""
     }
+    for line in self.failures { self.output.write_line(line) }
+    self.failures.clear()
   }
 }
