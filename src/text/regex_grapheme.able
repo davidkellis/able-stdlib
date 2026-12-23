@@ -1,0 +1,184 @@
+package regex
+
+import able.kernel.{Array, __able_String_to_builtin}
+import able.text.automata_dsl.{AutomataExpr, AutomataDSL}
+import able.text.string.{String, StringBuilder, Grapheme}
+
+## `grapheme_mode`: the units of a match are the text's extended grapheme
+## clusters (`String.graphemes()`), so a match, a capture and one step of a
+## quantifier always begin and end between clusters.
+##
+## The NFA still consumes scalars. Each atom is compiled to consume the rest
+## of its cluster too, using zero-width cluster-boundary assertions, and the
+## engines test those against `cluster_starts`, which tells for each decoded
+## scalar whether a cluster starts there.
+##
+## - `.` takes any cluster without U+000A (any at all with
+##   `dot_matches_newline`).
+## - Adjacent literal scalars form clusters as they do in text, so a pattern
+##   `e\u{301}` takes that one cluster and `e` alone does not match in it.
+## - A class takes a cluster when it contains every scalar of the cluster;
+##   a negated class takes the clusters its positive form does not.
+
+## Position-mask bits beside `REGEX_WORD_*`: the position is, or is not,
+## between two clusters.
+REGEX_CLUSTER_BOUNDARY := 16
+REGEX_CLUSTER_INSIDE := 32
+
+## A literal scalar of a pattern and whether it matches case-insensitively.
+struct RegexLiteralScalar { value: char, fold: bool }
+
+## For each scalar of `text`, decoded as `values`, whether a cluster starts
+## there. O(n).
+fn regex_cluster_starts(text: String, values: Array RegexCodePoint) -> Array bool {
+  starts: Array bool := Array.with_capacity(values.len())
+  boundary := 0
+  idx := 0
+  for cluster in text.graphemes() {
+    boundary = boundary + (cluster.len_bytes() as i32)
+    first := true
+    while idx < values.len() && values.read_slot(idx).start < boundary {
+      starts.push(first)
+      first = false
+      idx = idx + 1
+    }
+  }
+  starts
+}
+
+## `regex_cluster_starts` when `index` has cluster assertions, else empty.
+fn regex_needed_cluster_starts(index: RegexNFAIndex, text: String, values: Array RegexCodePoint) -> Array bool {
+  if index.uses_clusters { return regex_cluster_starts(text, values) }
+  Array.new()
+}
+
+## The cluster bits for the position before scalar `idx`.
+fn regex_cluster_mask_at(cluster_starts: Array bool, idx: i32) -> i32 {
+  if idx >= cluster_starts.len() || cluster_starts.read_slot(idx) { REGEX_CLUSTER_BOUNDARY } else { REGEX_CLUSTER_INSIDE }
+}
+
+fn regex_cluster_test(mask: i32, negated: bool) -> bool {
+  flag := if negated { REGEX_CLUSTER_INSIDE } else { REGEX_CLUSTER_BOUNDARY }
+  (mask .& flag) != 0
+}
+
+## The facts `index`'s assertions need about the position before scalar
+## `idx`: word boundaries and cluster boundaries.
+fn regex_position_mask_at(
+  index: RegexNFAIndex,
+  values: Array RegexCodePoint,
+  cluster_starts: Array bool,
+  idx: i32
+) -> i32 {
+  mask := if index.uses_word { regex_word_mask_at(values, idx) } else { 0 }
+  if index.uses_clusters { mask + regex_cluster_mask_at(cluster_starts, idx) } else { mask }
+}
+
+fn regex_cluster_end() -> AutomataExpr { AutomataDSL.grapheme_boundary(false) }
+fn regex_cluster_inside() -> AutomataExpr { AutomataDSL.grapheme_boundary(true) }
+
+## The rest of a cluster whose scalars all match `scalar`, one of which has
+## been consumed.
+fn regex_cluster_rest(scalar: AutomataExpr) -> AutomataExpr {
+  more := AutomataDSL.seq(regex_cluster_inside(), scalar).star()
+  AutomataDSL.seq(more, regex_cluster_end())
+}
+
+## A cluster whose scalars all match `scalar`.
+fn regex_cluster_of(scalar: AutomataExpr) -> AutomataExpr {
+  AutomataDSL.seq(scalar, regex_cluster_rest(scalar))
+}
+
+## A cluster with a scalar matching `outside`, the complement of `inside`.
+fn regex_cluster_not_of(inside: AutomataExpr, outside: AutomataExpr) -> AutomataExpr {
+  parts: Array AutomataExpr := Array.with_capacity(3)
+  parts.push(AutomataDSL.seq(inside, regex_cluster_inside()).star())
+  parts.push(outside)
+  parts.push(regex_cluster_rest(AutomataDSL.any_scalar()))
+  AutomataDSL.seq(parts)
+}
+
+## `atom`, which is not a literal, as an expression over clusters.
+fn regex_cluster_atom(atom: RegexAtom, options: RegexOptions) -> AutomataExpr {
+  scalar := regex_atom_expression(atom, options)
+  atom match {
+    case RegexAnyAtom {} => regex_cluster_of(scalar),
+    case RegexCharClassAtom { chars, ranges, negated } => {
+      if !negated { return regex_cluster_of(scalar) }
+      positive := RegexCharClassAtom { chars, ranges, negated: false }
+      regex_cluster_not_of(regex_atom_expression(positive, options), scalar)
+    },
+    case _ => scalar
+  }
+}
+
+## Whether `expression` is literal text only.
+fn regex_is_literal_text(expression: RegexExpression) -> bool {
+  expression.node match {
+    case RegexAtomExpression { atom } => atom match { case RegexLiteralAtom {} => true, case _ => false },
+    case RegexFlagsExpression { parts } => regex_is_literal_text(parts.read_slot(0)),
+    case RegexConcatExpression { parts } => {
+      for part in parts {
+        if !regex_is_literal_text(part) { return false }
+      }
+      true
+    },
+    case _ => false
+  }
+}
+
+## Appends the scalars of `expression`, for which `regex_is_literal_text`.
+fn regex_collect_literal_text(expression: RegexExpression, fold: bool, run: Array RegexLiteralScalar) -> void {
+  expression.node match {
+    case RegexAtomExpression { atom } => atom match {
+      case RegexLiteralAtom { value } => run.push(RegexLiteralScalar { value, fold }),
+      case _ => {}
+    },
+    case RegexFlagsExpression { parts, case_insensitive } => {
+      regex_collect_literal_text(parts.read_slot(0), case_insensitive, run)
+    },
+    case RegexConcatExpression { parts } => {
+      for part in parts { regex_collect_literal_text(part, fold, run) }
+    },
+    case _ => {}
+  }
+}
+
+## Literal text over clusters: its scalars, with a boundary after each of
+## the clusters they form.
+fn regex_cluster_literal(run: Array RegexLiteralScalar) -> AutomataExpr {
+  builder := StringBuilder.new()
+  for scalar in run { builder.push_char(scalar.value) }
+  text := __able_String_to_builtin(builder.buffer)
+  starts := regex_cluster_starts(text, regex_codepoints(text))
+  parts: Array AutomataExpr := Array.with_capacity(2 * run.len())
+  idx := 0
+  while idx < run.len() {
+    if idx > 0 && starts.read_slot(idx) { parts.push(regex_cluster_end()) }
+    scalar := run.read_slot(idx)
+    parts.push(if scalar.fold { AutomataDSL.simple_fold_literal_char(scalar.value) } else { AutomataDSL.literal_char(scalar.value) })
+    idx = idx + 1
+  }
+  parts.push(regex_cluster_end())
+  AutomataDSL.seq(parts)
+}
+
+## A concatenation over clusters: neighbouring literal parts are joined
+## first, since together they may form fewer clusters.
+fn regex_cluster_concat(parts: Array RegexExpression, options: RegexOptions) -> AutomataExpr {
+  expressions: Array AutomataExpr := Array.with_capacity(parts.len())
+  run: Array RegexLiteralScalar := Array.new()
+  for part in parts {
+    if regex_is_literal_text(part) {
+      regex_collect_literal_text(part, options.case_insensitive, run)
+    } else {
+      if run.len() > 0 {
+        expressions.push(regex_cluster_literal(run))
+        run = Array.new()
+      }
+      expressions.push(regex_expression_automata(part, options))
+    }
+  }
+  if run.len() > 0 { expressions.push(regex_cluster_literal(run)) }
+  AutomataDSL.seq(expressions)
+}

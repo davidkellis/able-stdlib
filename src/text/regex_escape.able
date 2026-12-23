@@ -32,7 +32,9 @@ struct RegexParseFlags {
   multiline: bool,
   dot_all: bool,
   ungreedy: bool,
-  changed: bool
+  changed: bool,
+  ## In `grapheme_mode`, where clusters start in the pattern; else empty.
+  cluster_starts: Array bool
 }
 
 fn regex_flags_copy(flags: RegexParseFlags) -> RegexParseFlags {
@@ -42,7 +44,8 @@ fn regex_flags_copy(flags: RegexParseFlags) -> RegexParseFlags {
     multiline: flags.multiline,
     dot_all: flags.dot_all,
     ungreedy: flags.ungreedy,
-    changed: flags.changed
+    changed: flags.changed,
+    cluster_starts: flags.cluster_starts
   }
 }
 

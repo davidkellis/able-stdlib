@@ -35,6 +35,14 @@ fn regex_is_quantifier(value: char) -> bool {
   codepoint == 42 || codepoint == 43 || codepoint == 63 || codepoint == 123 || codepoint == 125
 }
 
+## Whether pattern scalar `idx` continues the literal cluster before it.
+## Syntax is ASCII, so apart from U+000A an ASCII scalar never does.
+fn regex_continues_cluster(chars: Array RegexCodePoint, idx: i32, flags: RegexParseFlags) -> bool {
+  if idx >= flags.cluster_starts.len() || flags.cluster_starts.read_slot(idx) { return false }
+  codepoint := regex_char_codepoint(chars.read_slot(idx).value)
+  codepoint >= 128 || codepoint == 10
+}
+
 fn parse_regex_count(chars: Array RegexCodePoint, start: i32) -> ?RegexCountParse {
   idx := start
   if idx >= chars.len() { return nil }
@@ -378,6 +386,15 @@ fn parse_regex_term(
     return invalid_pattern("unmatched closing group", source.start, source.end)
   } elsif codepoint == 124 {
     return invalid_pattern("alternation missing expression", source.start, source.end)
+  } elsif regex_continues_cluster(chars, next, flags) {
+    ## A quantifier after a literal repeats its whole cluster.
+    scalars: Array RegexExpression := Array.with_capacity(2)
+    scalars.push(expression)
+    while regex_continues_cluster(chars, next, flags) {
+      scalars.push(RegexExpression { node: RegexAtomExpression { atom: RegexLiteralAtom { value: chars.read_slot(next).value } } })
+      next = next + 1
+    }
+    expression = RegexExpression { node: RegexConcatExpression { parts: scalars } }
   }
 
   if is_atom && flags.changed {
@@ -481,7 +498,8 @@ fn parse_regex_expression(pattern: String, options: RegexOptions) -> RegexParsed
     multiline: options.multiline,
     dot_all: options.dot_matches_newline,
     ungreedy: false,
-    changed: false
+    changed: false,
+    cluster_starts: if options.grapheme_mode { regex_cluster_starts(pattern, chars) } else { Array.new() }
   }
   parse_regex_alternation(chars, 0, 0, capture_infos, flags) match {
     case err: RegexInvalidPattern => err,

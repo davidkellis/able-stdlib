@@ -2,7 +2,7 @@ package regex
 
 import able.kernel.{Array, __able_char_from_codepoint}
 import able.text.unicode_props.{is_unicode_word_code}
-import able.text.automata.{NFA, NFASymbol, NFAEpsilon, NFAStartAnchor, NFAEndAnchor, NFALineStartAnchor, NFALineEndAnchor, NFAWordBoundary, NFAGroupStart, NFAGroupEnd, NFAChar, NFASimpleFoldChar, NFAAny, NFACharSet, NFASimpleFoldCharSet}
+import able.text.automata.{NFA, NFASymbol, NFAEpsilon, NFAStartAnchor, NFAEndAnchor, NFALineStartAnchor, NFALineEndAnchor, NFAWordBoundary, NFAGraphemeBoundary, NFAGroupStart, NFAGroupEnd, NFAChar, NFASimpleFoldChar, NFAAny, NFACharSet, NFASimpleFoldCharSet}
 
 ## Execution plan for NFAs without capture groups, built once per compiled
 ## regex and read-only afterwards. Without groups every thread carries the
@@ -77,6 +77,7 @@ REGEX_TEST_UNICODE_WORD_BOUNDARY := 7
 REGEX_TEST_NOT_UNICODE_WORD_BOUNDARY := 8
 REGEX_TEST_CONSUMES := 9
 REGEX_TEST_GROUP := 10
+REGEX_TEST_GRAPHEME := 11
 
 fn regex_fast_test(symbol: NFASymbol) -> i32 {
   symbol match {
@@ -92,6 +93,7 @@ fn regex_fast_test(symbol: NFASymbol) -> i32 {
         if negated { REGEX_TEST_NOT_WORD_BOUNDARY } else { REGEX_TEST_WORD_BOUNDARY }
       }
     },
+    case NFAGraphemeBoundary {} => REGEX_TEST_GRAPHEME,
     case NFAGroupStart {} => REGEX_TEST_GROUP,
     case NFAGroupEnd {} => REGEX_TEST_GROUP,
     case _ => REGEX_TEST_CONSUMES
@@ -201,7 +203,7 @@ fn regex_fast_plan(nfa: NFA, offsets: Array i32, indices: Array i32) -> RegexFas
       transition_idx := indices.read_slot(slot)
       transition := nfa.transitions.read_slot(transition_idx)
       test := regex_fast_test(transition.symbol)
-      if test == REGEX_TEST_GROUP { return regex_fast_disabled() }
+      if test == REGEX_TEST_GROUP || test == REGEX_TEST_GRAPHEME { return regex_fast_disabled() }
       used_tests.write_slot(test, true)
       if test == REGEX_TEST_CONSUMES {
         move_to.push(transition.to)

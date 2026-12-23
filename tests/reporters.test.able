@@ -42,7 +42,16 @@ describe("able.test reporters") { suite =>
     }
   }
 
-  suite.it("records progress characters and flushes at finish") { _ctx =>
+  suite.it("renders a failure's message and details") { _ctx =>
+    lines: Array String := Array.new()
+    reporter := DocReporter(fn(line: String) -> void { lines.push(line) })
+    descriptor := make_descriptor("example fails")
+    reporter.emit(case_failed { descriptor, duration_ms: 0, failure: Failure { message: "boom", details: nil, location: nil } })
+    reporter.emit(case_failed { descriptor, duration_ms: 0, failure: Failure { message: "boom", details: "why", location: nil } })
+    expect(lines).to(eq(["example fails … FAIL: boom", "example fails … FAIL: boom (why)"]))
+  }
+
+  suite.it("records progress characters and reports failures at finish") { _ctx =>
     lines: Array String := Array.new()
     emit := fn(line: String) -> void { lines.push(line) }
     reporter := ProgressReporter(emit)
@@ -57,10 +66,6 @@ describe("able.test reporters") { suite =>
     reporter.emit(case_skipped { descriptor, reason: nil })
     reporter.finish()
 
-    expect(lines.len()).to(eq(1))
-    lines.get(0) match {
-      case nil => expect(lines.get(0)).not_to(be_nil()),
-      case value: String => expect(value).to(eq(".FS"))
-    }
+    expect(lines).to(eq([".FS", "sample … FAIL: boom"]))
   }
 }

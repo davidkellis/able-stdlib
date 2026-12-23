@@ -203,8 +203,17 @@ fn regex_expression_automata(expression: RegexExpression, options: RegexOptions)
       }
       regex_expression_automata(parts.read_slot(0), inner)
     },
-    case RegexAtomExpression { atom } => regex_atom_expression(atom, options),
+    case RegexAtomExpression { atom } => {
+      if !options.grapheme_mode { return regex_atom_expression(atom, options) }
+      if regex_is_literal_text(expression) {
+        parts: Array RegexExpression := Array.with_capacity(1)
+        parts.push(expression)
+        return regex_cluster_concat(parts, options)
+      }
+      regex_cluster_atom(atom, options)
+    },
     case RegexConcatExpression { parts } => {
+      if options.grapheme_mode { return regex_cluster_concat(parts, options) }
       expressions: Array AutomataExpr := Array.with_capacity(parts.len())
       idx := 0
       loop {
@@ -235,6 +244,8 @@ fn regex_expression_automata(expression: RegexExpression, options: RegexOptions)
 
 fn compile_expression_nfa(expression: RegexExpression, options: RegexOptions) -> NFA {
   program := regex_expression_automata(expression, options)
+  ## Every atom ends between clusters; the match must also start there.
+  if options.grapheme_mode { program = AutomataDSL.seq(regex_cluster_end(), program) }
   if options.anchored {
     parts: Array AutomataExpr := Array.with_capacity(3)
     parts.push(AutomataDSL.start_anchor())
@@ -358,6 +369,8 @@ struct RegexSearch {
   pike_spare: RegexPikeThreads,
   pike_stack: RegexPikeStack,
   initial_captures: Array RegexCaptureTag,
+  ## `regex_cluster_starts`, filled by the first search that needs it.
+  cluster_starts: Array bool,
   fast_threads: RegexFastThreads,
   fast_spare: RegexFastThreads,
   ## Built on the first search over at least `dfa_min_scalars` scalars.
@@ -382,6 +395,7 @@ fn regex_search_new(nfa: NFA, capture_count: i32, haystack: String) -> RegexSear
     pike_spare: regex_pike_threads_new(nfa.state_count),
     pike_stack: regex_pike_stack_new(),
     initial_captures: regex_nfa_new_captures(capture_count),
+    cluster_starts: Array.new(),
     fast_threads: regex_fast_threads_new(nfa.state_count),
     fast_spare: regex_fast_threads_new(nfa.state_count),
     dfa: nil,

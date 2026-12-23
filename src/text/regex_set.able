@@ -163,6 +163,7 @@ fn regex_set_matches(program: RegexSetHandle, haystack: String, pattern_count: i
   values := regex_codepoints(haystack)
   count := values.len()
   input_end := regex_codepoints_end(values)
+  cluster_starts := regex_needed_cluster_starts(index, haystack, values)
   threads := regex_pike_threads_new(nfa.state_count)
   spare := regex_pike_threads_new(nfa.state_count)
   stack := regex_pike_stack_new()
@@ -175,7 +176,7 @@ fn regex_set_matches(program: RegexSetHandle, haystack: String, pattern_count: i
     regex_pike_add(
       nfa, index, stack, threads, nfa.start_state, boundary, initial_captures, boundary, input_end,
       regex_pike_line_start(values, idx), regex_pike_line_end(values, idx),
-      if index.uses_word { regex_word_mask_at(values, idx) } else { 0 }
+      regex_position_mask_at(index, values, cluster_starts, idx)
     )
     regex_set_record_matches(program, threads, matched)
     if regex_set_all_matched(matched) || idx >= count { break }
@@ -183,7 +184,7 @@ fn regex_set_matches(program: RegexSetHandle, haystack: String, pattern_count: i
     code := regex_char_codepoint(value.value)
     next_line_start := regex_is_newline(value.value)
     next_line_end := regex_pike_line_end(values, idx + 1)
-    next_word := if index.uses_word { regex_word_mask_at(values, idx + 1) } else { 0 }
+    next_word := regex_position_mask_at(index, values, cluster_starts, idx + 1)
     regex_pike_clear(spare)
     thread_idx := 0
     while thread_idx < threads.used {

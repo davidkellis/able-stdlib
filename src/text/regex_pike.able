@@ -1,7 +1,7 @@
 package regex
 
 import able.kernel.{Array, __able_char_from_codepoint}
-import able.text.automata.{NFA, NFAEpsilon, NFAStartAnchor, NFAEndAnchor, NFALineStartAnchor, NFALineEndAnchor, NFAWordBoundary, NFAGroupStart, NFAGroupEnd}
+import able.text.automata.{NFA, NFAEpsilon, NFAStartAnchor, NFAEndAnchor, NFALineStartAnchor, NFALineEndAnchor, NFAWordBoundary, NFAGraphemeBoundary, NFAGroupStart, NFAGroupEnd}
 
 ## The general leftmost-first engine (a Pike VM), used for patterns with
 ## capture groups and for the rest when the capture-free plan is disabled.
@@ -104,7 +104,7 @@ fn regex_pike_append(threads: RegexPikeThreads, state: i32, start: i32, captures
 ## Appends `state` and every state its zero-width edges reach at this
 ## position (byte `boundary`), depth first in edge order, skipping states
 ## already in `threads`. `at_line_start`, `at_line_end` and `word` (a
-## `REGEX_WORD_*` mask) describe the position.
+## `REGEX_WORD_*` and `REGEX_CLUSTER_*` mask) describe the position.
 fn regex_pike_add(
   nfa: NFA,
   index: RegexNFAIndex,
@@ -144,6 +144,9 @@ fn regex_pike_add(
           case NFAWordBoundary { negated, unicode } => {
             if regex_word_test(word, negated, unicode) { regex_pike_push(stack, target, current_captures) }
           },
+          case NFAGraphemeBoundary { negated } => {
+            if regex_cluster_test(word, negated) { regex_pike_push(stack, target, current_captures) }
+          },
           case NFAGroupStart { group_index } => {
             regex_pike_push(stack, target, regex_nfa_capture_start(current_captures, group_index, boundary))
           },
@@ -174,6 +177,9 @@ fn regex_pike_find(search: RegexSearch, nfa: NFA, index: RegexNFAIndex, start: i
   count := values.len()
   idx := regex_search_start_index(search, start)
   input_end := search.input_end
+  if index.uses_clusters && search.cluster_starts.len() != count {
+    search.cluster_starts = regex_cluster_starts(search.haystack, values)
+  }
   threads := search.pike_threads
   spare := search.pike_spare
   stack := search.pike_stack
@@ -193,7 +199,7 @@ fn regex_pike_find(search: RegexSearch, nfa: NFA, index: RegexNFAIndex, start: i
       regex_pike_add(
         nfa, index, stack, threads, nfa.start_state, boundary, initial_captures, boundary, input_end,
         regex_pike_line_start(values, idx), regex_pike_line_end(values, idx),
-        if index.uses_word { regex_word_mask_at(values, idx) } else { 0 }
+        regex_position_mask_at(index, values, search.cluster_starts, idx)
       )
     }
     if threads.used == 0 { break }
@@ -208,7 +214,7 @@ fn regex_pike_find(search: RegexSearch, nfa: NFA, index: RegexNFAIndex, start: i
     if has_next {
       next_line_start = regex_is_newline(value.value)
       next_line_end = regex_pike_line_end(values, idx + 1)
-      if index.uses_word { next_word = regex_word_mask_at(values, idx + 1) }
+      next_word = regex_position_mask_at(index, values, search.cluster_starts, idx + 1)
     }
     thread_idx := 0
     while thread_idx < threads.used {
