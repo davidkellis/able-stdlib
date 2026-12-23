@@ -3,16 +3,18 @@ package numbers_parse_specs
 import able.numbers.parse.*
 import able.spec.*
 
-fn rejected(value: NumberParseError | i64) -> bool {
+fn rejected(value: !i64) -> bool {
   value match {
     case _: NumberParseError => true,
+    case _: Error => false,
     case _: i64 => false
   }
 }
 
-fn message_of(value: NumberParseError | u64) -> String {
+fn message_of(value: !u64) -> String {
   value match {
     case e: NumberParseError => e.message,
+    case other: Error => `not a NumberParseError: ${other.message()}`,
     case n: u64 => `parsed ${n}`
   }
 }
@@ -47,9 +49,10 @@ describe("decimal integer parsing") { suite =>
   }
 }
 
-fn message_f64(value: NumberParseError | f64) -> String {
+fn message_f64(value: !f64) -> String {
   value match {
     case e: NumberParseError => e.message,
+    case other: Error => `not a NumberParseError: ${other.message()}`,
     case n: f64 => `parsed ${n}`
   }
 }

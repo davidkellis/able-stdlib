@@ -21,7 +21,7 @@ import "strconv"
 }
 
 ## Parses a decimal float into the nearest f64.
-fn parse_f64(text: String) -> NumberParseError | f64 {
+fn parse_f64(text: String) -> !f64 {
   parse_float_text(text, "f64", false)
 }
 
@@ -30,7 +30,7 @@ fn parse_f32(text: String) -> !f32 {
   parse_float_text(text, "f32", true)! as f32
 }
 
-private fn parse_float_text(text: String, kind: String, single: bool) -> NumberParseError | f64 {
+private fn parse_float_text(text: String, kind: String, single: bool) -> !f64 {
   if fast: f64 = host_parse_float_fast(text, single) { return fast }
   shape := float_text_shape(text)
   if shape == 0 { return NumberParseError { message: `invalid ${kind} literal: "${text}"` } }

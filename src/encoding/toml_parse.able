@@ -2,9 +2,9 @@ package toml
 
 import able.collections.hash_map.{HashMap}
 import able.kernel.{Array, __able_String_from_builtin, __able_char_from_codepoint}
-import able.numbers.parse.{NumberParseError, parse_f64, parse_i64, parse_i64_radix}
+import able.numbers.parse.{parse_f64, parse_i64, parse_i64_radix}
 import able.text.string.{String, StringBuilder}
-import able.time.{DateTime, TimeError}
+import able.time.{DateTime}
 
 private TOML_MAX_DEPTH := 500
 private TOML_END := -1
@@ -457,14 +457,14 @@ methods TomlParser {
     if !is_float { return self.integer_from(start, text, parse_i64(digits.finish()!)) }
     parse_f64(digits.finish()!) match {
       case float_value: f64 => TomlFloat { float_value },
-      case _: NumberParseError => self.fail_at(start, `the float "${text}" is out of range`)
+      case _: Error => self.fail_at(start, `the float "${text}" is out of range`)
     }
   }
 
-  private fn integer_from(self: Self, start: i32, text: String, parsed: NumberParseError | i64) -> !TomlValue {
+  private fn integer_from(self: Self, start: i32, text: String, parsed: !i64) -> !TomlValue {
     parsed match {
       case integer_value: i64 => TomlInteger { integer_value },
-      case _: NumberParseError => self.fail_at(start, `the integer "${text}" does not fit in 64 bits`)
+      case _: Error => self.fail_at(start, `the integer "${text}" does not fit in 64 bits`)
     }
   }
 
@@ -491,7 +491,7 @@ methods TomlParser {
     day := self.fixed_digits(2)
     if day < 0 { return self.bad_date(start) }
     date := DateTime.date(year, month, day) match {
-      case error: TimeError => { return self.fail_at(start, error.message) },
+      case error: Error => { return self.fail_at(start, error.message()) },
       case valid: DateTime => valid
     }
     separator := self.peek()
@@ -540,7 +540,7 @@ methods TomlParser {
       }
     }
     DateTime.new(2000, 1, 1, hour, minute, second, nanosecond) match {
-      case error: TimeError => self.fail_at(start, error.message),
+      case error: Error => self.fail_at(start, error.message()),
       case valid: DateTime => valid
     }
   }

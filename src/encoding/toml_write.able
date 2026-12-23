@@ -3,7 +3,7 @@ package toml
 import able.collections.hash_set.{HashSet}
 import able.kernel.{Array, __able_String_from_builtin}
 import able.text.string.{String, StringBuilder}
-import able.time.{DateTime, TimeError, zero_pad}
+import able.time.{DateTime, zero_pad}
 
 ## Writes `document` as TOML. In each table the plain values come first, then
 ## its tables as `[a.b]` and its non-empty arrays of tables as `[[a.b]]`;
@@ -116,7 +116,7 @@ private fn write_value(out: StringBuilder, value: TomlValue) -> !void {
 private fn datetime_text(time: DateTime) -> !String {
   if time.year < 0 || time.year > 9999 { return value_error(`it has no way to write the year ${time.year}`) }
   DateTime.new(time.year, time.month, time.day, time.hour, time.minute, time.second, time.nanosecond) match {
-    case error: TimeError => value_error(error.message),
+    case error: Error => value_error(error.message()),
     case valid: DateTime => valid.to_iso8601().replace("Z", "")
   }
 }
