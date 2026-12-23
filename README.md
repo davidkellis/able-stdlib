@@ -26,7 +26,7 @@ Or, if you don't have a manifest, run `able setup` to install the stdlib globall
 - **text** — strings (search, trim, case, split, pad; chars vs graphemes explicit), Unicode char classification, number formatting (`text.format`), RE2-style regex (linear-time NFA; ASCII `\d \w \s \b` escapes; no backreferences), ASCII helpers
 - **numbers** — integer/float parsing (`numbers.parse`), float classification (`numbers.float`), numeric bounds (`numbers.bounds`), BigInt, BigUInt, Rational, extended integer types
 - **concurrency** — Future, Channel, Mutex wrappers
-- **io** — streams, filesystem, path helpers
+- **io** — streams, filesystem, path helpers; `io.glob` matches and finds paths by pattern, [docs/glob.md](docs/glob.md)
 - **math** — float functions (trigonometric, exponential, logarithmic, pow, rounding) on the host math library, constants (`PI`, `E`, `INFINITY`, `NAN`, `EPSILON`), `gcd`/`lcm`/`isqrt`
 - **time** — `Duration`, monotonic `Instant`, wall-clock `SystemTime`, UTC `DateTime` with ISO 8601 formatting/parsing, `sleep`
 - **json** — parse and write JSON (`parse`, `stringify`, `stringify_pretty`); integers stay exact

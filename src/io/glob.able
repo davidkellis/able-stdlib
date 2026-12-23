@@ -1,0 +1,339 @@
+package glob
+
+## Matching paths against shell-style patterns.
+##
+##     sources := Glob.parse("src/**/*.{able,md}")!
+##     sources.matches("src/io/path.able")            ## true
+##     for file in sources.walk(".")! { print(file.to_string()) }
+##
+## Within one path segment `*` matches any run of characters, `?` one
+## character, `[abc]`, `[a-z]` and `[!a-z]` one character from (or not from) a
+## set, and `\` makes the next character ordinary. A segment that is exactly
+## `**` matches any number of directories, including none; at the end of a
+## pattern it matches everything below. `{a,b}` stands for each of its
+## alternatives, which may be empty, nested, or contain `/`. As in shells,
+## wildcards do not match a leading "." of a name unless
+## `GlobOptions.match_hidden` is set; a pattern segment that starts with "."
+## does.
+##
+## A pattern matches a whole path, not a part of it, and case matters. Empty
+## and "." segments are ignored on both sides. A relative pattern never
+## matches an absolute path, nor the reverse.
+
+import able.kernel.{Array}
+import able.collections.array
+import able.core.interfaces.{Error}
+import able.core.iteration.{Iterator, IteratorEnd}
+import able.fs
+import able.fs.{Walk, class_end, class_unclosed, glob_match}
+import able.io.{IOError, NotADirectory, NotFound}
+import able.io.path
+import able.io.path.{Path}
+import able.text.string.{String, StringBuilder}
+
+## More `{a,b}` combinations than this in one pattern are an error.
+MAX_ALTERNATIVES: i32 := 1000
+
+## Returned by `Glob.parse` for a malformed pattern.
+struct GlobError { pattern: String, message: String }
+
+impl Error for GlobError {
+  fn message(self: Self) -> String { `invalid glob pattern "${self.pattern}": ${self.message}` }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+## Settings for `Glob.with_options`. By default hidden names are not matched
+## by wildcards.
+struct GlobOptions {
+  match_hidden: bool
+}
+
+impl Default for GlobOptions {
+  fn default() -> GlobOptions { GlobOptions { match_hidden: false } }
+}
+
+## A parsed pattern. It does not change, so tasks can share it.
+struct Glob {
+  pattern: String,
+  options: GlobOptions,
+  absolute: bool,
+  ## The segments of each `{a,b}` combination.
+  alternatives: Array (Array String)
+}
+
+methods Glob {
+  ## Parses `pattern` with the default options. Fails with a GlobError for
+  ## an unclosed `[` or `{`, or a pattern that names nothing.
+  fn parse(pattern: String) -> !Glob { Glob.with_options(pattern, GlobOptions.default()) }
+
+  ## As `parse`, with `options`.
+  fn with_options(pattern: String, options: GlobOptions) -> !Glob {
+    texts: Array String := Array.new()
+    expand_braces(pattern, pattern, texts)!
+    absolute := texts.read_slot(0).starts_with("/")
+    alternatives: Array (Array String) := Array.with_capacity(texts.len())
+    for text in texts {
+      if text.starts_with("/") != absolute {
+        return GlobError { pattern, message: "it mixes absolute and relative alternatives" }
+      }
+      alternatives.push(pattern_segments(pattern, text)!)
+    }
+    Glob { pattern, options, absolute, alternatives }
+  }
+
+  ## True when the pattern matches all of `path`. Looks only at the text, not
+  ## at the file system. A String is split at "/". O(s * p) glob segment
+  ## matches for s path and p pattern segments.
+  fn matches(self: Self, path: Path | String) -> bool {
+    absolute := false
+    names := path match {
+      case text: String => {
+        absolute = text.starts_with("/")
+        split_segments(text)
+      },
+      case value: Path => {
+        absolute = value.is_absolute()
+        value.segments()
+      }
+    }
+    if absolute != self.absolute { return false }
+    state := start_state(self)
+    for name in names { state = advance(self, state, name) }
+    is_match(state)
+  }
+
+  ## The files below `root` whose path relative to `root` matches, as Paths
+  ## that start with `root`; an absolute pattern ignores `root`. Files come in
+  ## depth-first order with the names of each directory sorted. A symbolic
+  ## link to a file counts as a file; links to directories are not followed.
+  ##
+  ## Only directories that can hold a match are listed: `src/**/*.able` never
+  ## leaves `src`. Fails with the IOError for a missing or unreadable `root`.
+  fn walk(self: Self, root: Path | String) -> !GlobWalk {
+    top := if self.absolute { path.parse("/") } else { path.new(root) }
+    base := top
+    state := start_state(self)
+    for name in literal_prefix(self) {
+      base = base.join(name)
+      state = advance(self, state, name)
+    }
+    files := fs.walk(base) match {
+      case walk: Walk => walk,
+      case problem: IOError => {
+        absent := problem.kind match { case NotFound => true, case NotADirectory => true, case _ => false }
+        if !absent || !fs.is_dir(top) { return problem }
+        nil
+      }
+    }
+    GlobWalk { glob: self, files, states: [state] }
+  }
+}
+
+impl Display for Glob {
+  fn to_string(self: Self) -> String { self.pattern }
+}
+
+## The iterator `Glob.walk` returns. A directory that cannot be listed raises
+## its IOError from `next()`, after which the walk can continue; see
+## `ignore_errors`.
+struct GlobWalk {
+  glob: Glob,
+  files: ?Walk,
+  ## states[d] says which pattern positions are open in the directory at
+  ## depth d of the current path.
+  states: Array (Array (Array bool))
+}
+
+methods GlobWalk {
+  ## Skips directories that cannot be listed instead of raising. Returns the
+  ## same walk.
+  fn ignore_errors(self: Self) -> GlobWalk {
+    self.files?.ignore_errors()
+    self
+  }
+}
+
+impl Iterator Path for GlobWalk {
+  fn next(self: Self) -> Path | IteratorEnd {
+    files: Walk := self.files else { return IteratorEnd {} }
+    loop {
+      entry := files.next() match {
+        case _: IteratorEnd => { return IteratorEnd {} },
+        case found: fs.DirEntry => found
+      }
+      depth := files.depth()
+      while self.states.len() > depth { self.states.pop() }
+      state := advance(self.glob, self.states.read_slot(depth - 1), entry.name)
+      if entry.is_dir {
+        if can_continue(state) { self.states.push(state) } else { files.skip_dir() }
+      } elsif is_match(state) && (entry.is_file || (entry.is_symlink && is_file(entry.path))) {
+        return path.parse(entry.path)
+      }
+    }
+  }
+
+  fn close(self: Self) -> void {
+    self.files?.close()
+    self.files = nil
+  }
+}
+
+private fn is_file(name: String) -> bool { fs.exists(name) && !fs.is_dir(name) }
+
+## Matching runs all alternatives together. For each one, element i of its
+## Array bool says that its first i segments can match the names seen so far;
+## `**` keeps its position open and also lets the next segment start.
+
+private fn start_state(glob: Glob) -> Array (Array bool) {
+  glob.alternatives.map { segments =>
+    open := closed_positions(segments)
+    open_position(segments, open, 0)
+    open
+  }
+}
+
+private fn closed_positions(segments: Array String) -> Array bool {
+  open: Array bool := Array.with_capacity(segments.len() + 1)
+  while open.len() <= segments.len() { open.push(false) }
+  open
+}
+
+private fn open_position(segments: Array String, open: Array bool, index: i32) -> void {
+  open.write_slot(index, true)
+  if index < segments.len() && segments.read_slot(index) == "**" { open_position(segments, open, index + 1) }
+}
+
+## The state after one more name of the path.
+private fn advance(glob: Glob, state: Array (Array bool), name: String) -> Array (Array bool) {
+  next: Array (Array bool) := Array.with_capacity(state.len())
+  for alternative in state.enumerate() {
+    segments := glob.alternatives.read_slot(alternative.index)
+    open := closed_positions(segments)
+    index := 0
+    while index < segments.len() {
+      if alternative.value.read_slot(index) {
+        segment := segments.read_slot(index)
+        if segment == "**" {
+          if glob.options.match_hidden || !name.starts_with(".") { open_position(segments, open, index) }
+        } elsif segment_matches(glob, segment, name) {
+          open_position(segments, open, index + 1)
+        }
+      }
+      index = index + 1
+    }
+    next.push(open)
+  }
+  next
+}
+
+## `glob_match` never lets a wildcard match a leading "."; with a common first
+## character on both sides the "." no longer leads.
+private fn segment_matches(glob: Glob, segment: String, name: String) -> bool {
+  if glob.options.match_hidden { glob_match(`x${segment}`, `x${name}`) } else { glob_match(segment, name) }
+}
+
+private fn is_match(state: Array (Array bool)) -> bool {
+  state.any { open => open.read_slot(open.len() - 1) }
+}
+
+## True when a longer path can still match.
+private fn can_continue(state: Array (Array bool)) -> bool {
+  state.any { open =>
+    index := 0
+    while index < open.len() - 1 && !open.read_slot(index) { index = index + 1 }
+    index < open.len() - 1
+  }
+}
+
+## The leading directory names, free of wildcards, that all alternatives share.
+private fn literal_prefix(glob: Glob) -> Array String {
+  prefix: Array String := Array.new()
+  first := glob.alternatives.read_slot(0)
+  for name in first {
+    index := prefix.len()
+    shared := glob.alternatives.all { segments => index < segments.len() - 1 && segments.read_slot(index) == name }
+    if !shared || name.chars().any { c => c == '*' || c == '?' || c == '[' || c == '\\' } { break }
+    prefix.push(name)
+  }
+  prefix
+}
+
+private fn split_segments(text: String) -> Array String {
+  text.split("/").filter { segment => segment != "" && segment != "." }
+}
+
+private fn pattern_segments(pattern: String, text: String) -> !Array String {
+  segments: Array String := Array.new()
+  for segment in split_segments(text) {
+    if class_unclosed(segment) { return GlobError { pattern, message: "unclosed [" } }
+    if segment != "**" || segments.last() != "**" { segments.push(segment) }
+  }
+  if segments.len() == 0 { return GlobError { pattern, message: "it names no file" } }
+  if segments.last() == "**" { segments.push("*") }
+  segments
+}
+
+## Appends `text` to `out` with its `{a,b}` groups replaced by every
+## combination of alternatives, in order. Braces and commas inside `[...]` or
+## after `\` are ordinary.
+private fn expand_braces(pattern: String, text: String, out: Array String) -> !void {
+  chars := text.chars().to_array()
+  open := -1
+  depth := 0
+  cuts: Array i32 := Array.new()
+  index := 0
+  while index < chars.len() {
+    c := chars.read_slot(index)
+    if c == '\\' {
+      index = index + 2
+      continue
+    }
+    if c == '[' {
+      end := class_end(chars, index)
+      if end < 0 { return GlobError { pattern, message: "unclosed [" } }
+      index = end
+      continue
+    }
+    if c == '{' {
+      if depth == 0 {
+        open = index
+        cuts.push(index)
+      }
+      depth = depth + 1
+    } elsif c == ',' && depth == 1 {
+      cuts.push(index)
+    } elsif c == '}' && depth > 0 {
+      depth = depth - 1
+      if depth == 0 {
+        cuts.push(index)
+        break
+      }
+    }
+    index = index + 1
+  }
+  if depth > 0 { return GlobError { pattern, message: "unclosed {" } }
+  if open < 0 {
+    if out.len() >= MAX_ALTERNATIVES { return GlobError { pattern, message: `more than ${MAX_ALTERNATIVES} alternatives` } }
+    out.push(text)
+    return void
+  }
+  before := char_text(chars, 0, open)
+  after := char_text(chars, index + 1, chars.len())
+  cut := 0
+  while cut < cuts.len() - 1 {
+    choice := char_text(chars, cuts.read_slot(cut) + 1, cuts.read_slot(cut + 1))
+    expand_braces(pattern, `${before}${choice}${after}`, out)!
+    cut = cut + 1
+  }
+  void
+}
+
+private fn char_text(chars: Array char, start: i32, end: i32) -> String {
+  text := StringBuilder.new()
+  index := start
+  while index < end {
+    text.push_char(chars.read_slot(index))
+    index = index + 1
+  }
+  text.finish()!!
+}

@@ -200,7 +200,7 @@ private fn char_array(text: String) -> Array char {
 }
 
 ## True when an unescaped `[` in `segment` has no closing `]`.
-private fn class_unclosed(segment: String) -> bool {
+fn class_unclosed(segment: String) -> bool {
   p := char_array(segment)
   i := 0
   while i < p.len() {
@@ -221,7 +221,7 @@ private fn class_unclosed(segment: String) -> bool {
 }
 
 ## Index just past the `]` closing the class that opens at `start`, or -1.
-private fn class_end(p: Array char, start: i32) -> i32 {
+fn class_end(p: Array char, start: i32) -> i32 {
   i := start + 1
   if i < p.len() && (p.read_slot(i) == '!' || p.read_slot(i) == '^') { i = i + 1 }
   ## A `]` right after the opening (or the negation) is a member.
