@@ -27,7 +27,7 @@ fn join_all<T>(futures: Array (Future T)) -> !Array T {
 ## watchers of the losers live until their futures finish. O(n).
 fn first_finished<T>(futures: Array (Future T)) -> FirstFinished T {
   if futures.len() == 0 { raise EmptyTaskList {} }
-  finished: KernelChannel i32 := KernelChannel.new(futures.len())
+  finished: KernelChannel i64 := KernelChannel.new(futures.len())
   idx := 0
   while idx < futures.len() {
     position := idx
@@ -39,7 +39,7 @@ fn first_finished<T>(futures: Array (Future T)) -> FirstFinished T {
     idx = idx + 1
   }
   winner := (spawn do { finished.receive() }).value() match {
-    case position: i32 => position,
+    case position: i64 => position,
     case _ => 0
   }
   FirstFinished { index: winner, outcome: futures.read_slot(winner).value() }
@@ -47,7 +47,7 @@ fn first_finished<T>(futures: Array (Future T)) -> FirstFinished T {
 
 ## The future that `first_finished` saw finish first.
 struct FirstFinished T {
-  index: i32,
+  index: i64,
   outcome: !T
 }
 
@@ -67,7 +67,7 @@ impl Error for EmptyTaskList {
 ## spawns and O(n / chunk) atomic claims. If `transform` raises, workers
 ## stop claiming new chunks and, once all have stopped, the error of the
 ## lowest-numbered failed worker is raised unchanged. `workers` below 1 counts as 1.
-fn parallel_map<T, U>(items: Array T, workers: i32, transform: fn(T) -> U) -> Array U {
+fn parallel_map<T, U>(items: Array T, workers: i64, transform: fn(T) -> U) -> Array U {
   count := items.len()
   if count == 0 { return Array.new() }
   task_count := if workers < 1 { 1 } elsif workers > count { count } else { workers }
@@ -91,7 +91,7 @@ fn parallel_map<T, U>(items: Array T, workers: i32, transform: fn(T) -> U) -> Ar
       do {
         loop {
           if failed.load() { break }
-          claimed := next_chunk.fetch_add(1) as i32
+          claimed := next_chunk.fetch_add(1)
           if claimed >= chunk_count { break }
           start := claimed * chunk
           stop := if start + chunk > count { count } else { start + chunk }
@@ -148,7 +148,7 @@ private struct WorkerFailure {
 
 ## Aims for about eight chunks per worker so a slow chunk does not leave
 ## other workers idle, without claiming per item.
-private fn parallel_chunk_size(count: i32, workers: i32) -> i32 {
+private fn parallel_chunk_size(count: i64, workers: i64) -> i64 {
   size := count // (workers * 8)
   if size < 1 { 1 } else { size }
 }

@@ -33,7 +33,7 @@ methods HashMap K V {
   ## O(1) expected.
   fn contains(self: Self, key: K) -> bool { self.raw_contains(key) }
   ## O(1).
-  fn len(self: Self) -> i32 { self.raw_size() }
+  fn len(self: Self) -> i64 { self.raw_size() }
   ## O(1).
   fn is_empty(self: Self) -> bool { self.raw_size() == 0 }
   ## O(capacity).
@@ -73,7 +73,7 @@ impl Map K V for HashMap K V {
   fn set(self: Self, key: K, value: V) -> void { self.raw_set(key, value) }
   fn remove(self: Self, key: K) -> ?V { self.raw_remove(key) }
   fn contains(self: Self, key: K) -> bool { self.raw_contains(key) }
-  fn len(self: Self) -> i32 { self.raw_size() }
+  fn len(self: Self) -> i64 { self.raw_size() }
 }
 
 ## What `map[key]` returns or raises when the map has no `key`.
@@ -120,14 +120,14 @@ impl Clone for HashMap K V {
 ## `raw_next_slot`). `next` is O(1) amortized; closing ends the cursor.
 struct HashMapKeys K V where K: Hash + Eq {
   map: HashMap K V,
-  slot: i32,
+  slot: i64,
   after: i64,
   limit: i64
 }
 
 struct HashMapValues K V where K: Hash + Eq {
   map: HashMap K V,
-  slot: i32,
+  slot: i64,
   after: i64,
   limit: i64
 }

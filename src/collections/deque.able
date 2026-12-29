@@ -10,12 +10,12 @@ import able.core.iteration.{Iterable, Iterator, Enumerable}
 ## pops, `first` and `last` are O(1).
 struct Deque T {
   data: Array T,
-  head: i32,
-  tail: i32,
-  count: i32
+  head: i64,
+  tail: i64,
+  count: i64
 }
 
-fn wrap_index(value: i32, capacity: i32) -> i32 {
+fn wrap_index(value: i64, capacity: i64) -> i64 {
   if capacity <= 0 { return 0 }
   adjusted := value
   if adjusted >= capacity { adjusted = adjusted - capacity }
@@ -37,7 +37,7 @@ methods Deque T {
   }
 
   ## An empty deque with room for `capacity` elements. O(capacity).
-  fn with_capacity(capacity: i32) -> Deque T {
+  fn with_capacity(capacity: i64) -> Deque T {
     cap := if capacity < 1 { 1 } else { capacity }
     Deque {
       data: Array.with_capacity(cap),
@@ -48,11 +48,11 @@ methods Deque T {
   }
 
   ## O(1).
-  fn len(self: Self) -> i32 { self.count }
+  fn len(self: Self) -> i64 { self.count }
   ## O(1).
   fn is_empty(self: Self) -> bool { self.count == 0 }
   ## O(1).
-  fn capacity(self: Self) -> i32 { self.data.capacity() }
+  fn capacity(self: Self) -> i64 { self.data.capacity() }
 
   ## Amortized O(1).
   fn push_back(self: Self, value: T) -> void {
@@ -210,7 +210,7 @@ impl Eq for Deque T where T: Eq {
 
 impl Hash for Deque T where T: Hash {
   fn hash(self: Self, hasher: Hasher) -> void {
-    hasher.write_i32(self.count)
+    hasher.write_i32(self.count as i32)
     i := 0
     while i < self.count {
       deque_read(self, i).hash(hasher)
@@ -220,7 +220,7 @@ impl Hash for Deque T where T: Hash {
 }
 
 ## The element `offset` places from the front, which must be in range.
-private fn deque_read<T>(deque: Deque T, offset: i32) -> T {
+private fn deque_read<T>(deque: Deque T, offset: i64) -> T {
   deque.data.read_slot(wrap_index(deque.head + offset, deque.capacity()))
 }
 

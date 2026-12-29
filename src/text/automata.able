@@ -61,8 +61,8 @@ struct NFAWordBoundary { negated: bool, unicode: bool }
 ## Zero-width boundary between extended grapheme clusters, including the
 ## text's edges; `negated` holds inside a cluster.
 struct NFAGraphemeBoundary { negated: bool }
-struct NFAGroupStart { group_index: i32 }
-struct NFAGroupEnd { group_index: i32 }
+struct NFAGroupStart { group_index: i64 }
+struct NFAGroupEnd { group_index: i64 }
 struct NFAChar { value: char }
 struct NFASimpleFoldChar { value: char }
 struct NFAAny { include_newline: bool }
@@ -245,10 +245,10 @@ fn nfa_uses_graphemes(nfa: NFA) -> bool {
 }
 
 ## Byte length of the next cluster; 0 at the end.
-fn next_grapheme_width(graphemes: Iterator Grapheme) -> i32 {
+fn next_grapheme_width(graphemes: Iterator Grapheme) -> i64 {
   graphemes.next() match {
     case _: IteratorEnd => 0,
-    case cluster: Grapheme => cluster.len_bytes() as i32
+    case cluster: Grapheme => cluster.len_bytes()
   }
 }
 
@@ -369,7 +369,7 @@ fn simple_fold_char_set_matches(chars: Array char, ranges: Array NFACharRange, n
   negated
 }
 
-fn utf8_width(ch: char) -> i32 {
+fn utf8_width(ch: char) -> i64 {
   codepoint := __able_char_to_codepoint(ch)
   if codepoint <= 0x7F { return 1 }
   if codepoint <= 0x7FF { return 2 }
@@ -561,7 +561,7 @@ fn nfa_to_dfa(nfa: NFA) -> DFA {
     start_state: 0,
     accept_states: accept_flags,
     transitions,
-    state_count: descriptors.len()
+    state_count: descriptors.len() as i32
   }
 }
 
@@ -650,7 +650,7 @@ fn ensure_descriptor(
 ) -> void {
   find_descriptor(descriptors, states) match {
     case nil => {
-      new_id := descriptors.len()
+      new_id := descriptors.len() as i32
       descriptor := DFAStateDescriptor {
         id: new_id,
         states: states,
@@ -660,13 +660,13 @@ fn ensure_descriptor(
       queue.push(new_id)
       transitions.push(DFATransition { from: from_state, to: new_id, symbol })
     },
-    case existing_id: i32 => {
-      transitions.push(DFATransition { from: from_state, to: existing_id, symbol })
+    case existing_id: i64 => {
+      transitions.push(DFATransition { from: from_state, to: existing_id as i32, symbol })
     }
   }
 }
 
-fn find_descriptor(descriptors: Array DFAStateDescriptor, states: Array i32) -> ?i32 {
+fn find_descriptor(descriptors: Array DFAStateDescriptor, states: Array i32) -> ?i64 {
   idx := 0
   loop {
     if idx >= descriptors.len() { break }
@@ -683,7 +683,7 @@ fn find_descriptor(descriptors: Array DFAStateDescriptor, states: Array i32) -> 
   nil
 }
 
-fn find_bucket(buckets: Array DFABucket, symbol: char) -> ?i32 {
+fn find_bucket(buckets: Array DFABucket, symbol: char) -> ?i64 {
   idx := 0
   loop {
     if idx >= buckets.len() { break }
@@ -700,14 +700,14 @@ fn find_bucket(buckets: Array DFABucket, symbol: char) -> ?i32 {
   nil
 }
 
-fn add_bucket_state(buckets: Array DFABucket, symbol: char, state: i32, capacity: i32) -> void {
+fn add_bucket_state(buckets: Array DFABucket, symbol: char, state: i32, capacity: i64) -> void {
   find_bucket(buckets, symbol) match {
     case nil => {
       bucket := DFABucket { symbol, states: Array.with_capacity(capacity) }
       bucket.states.push(state)
       buckets.push(bucket)
     },
-    case index: i32 => buckets.get(index) match {
+    case index: i64 => buckets.get(index) match {
       case nil => {},
       case bucket: DFABucket => {
         add_state_unique(bucket.states, state)
@@ -780,7 +780,7 @@ fn state_sets_equal(a: Array i32, b: Array i32) -> bool {
   true
 }
 
-fn first_transition_index_for_state(transitions: Array DFATransition, state: i32) -> i32 {
+fn first_transition_index_for_state(transitions: Array DFATransition, state: i32) -> i64 {
   low := 0
   high := transitions.len()
   loop {
@@ -800,7 +800,7 @@ fn first_transition_index_for_state(transitions: Array DFATransition, state: i32
   low
 }
 
-fn first_transition_index_after_state(transitions: Array DFATransition, state: i32) -> i32 {
+fn first_transition_index_after_state(transitions: Array DFATransition, state: i32) -> i64 {
   low := 0
   high := transitions.len()
   loop {

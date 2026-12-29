@@ -271,7 +271,7 @@ private fn float_general_string(value: f64, digits: i32, upper: bool, keep_zeros
 }
 
 ## Decimal exponent written after the `e` of a "d.ddde+XX" string.
-private fn exponent_after(bytes: Array u8, start: i32) -> i32 {
+private fn exponent_after(bytes: Array u8, start: i64) -> i32 {
   negative := bytes.read_slot(start) == 45_u8
   value := 0
   idx := start + 1
@@ -284,7 +284,7 @@ private fn exponent_after(bytes: Array u8, start: i32) -> i32 {
 
 ## Appends bytes[0, end), dropping trailing fractional zeros (and a bare
 ## point) unless `keep_zeros`.
-private fn push_mantissa(out: Array u8, bytes: Array u8, end: i32, keep_zeros: bool) -> void {
+private fn push_mantissa(out: Array u8, bytes: Array u8, end: i64, keep_zeros: bool) -> void {
   stop := end
   if !keep_zeros {
     has_point := false

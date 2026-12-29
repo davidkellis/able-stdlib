@@ -22,7 +22,7 @@ with the old one, which stays valid.
 | `Heap T` | mutable | smallest first (`pop`) | `T: Ord` | priority queues, top-k |
 | `HashMap K V` | mutable | insertion (current JVM) | `K: Hash + Eq` | lookups by key |
 | `HashSet T` | mutable | insertion (current JVM) | `T: Hash + Eq` | membership, de-duplication |
-| `BitSet` | mutable | ascending | small non-negative `i32` | dense integer sets |
+| `BitSet` | mutable | ascending | small non-negative `i64` | dense integer sets |
 | `LazySeq T` | mutable cache | source order | - | memoizing an expensive or endless iterator |
 | `Vector T` | persistent | insertion (indexed) | - | an immutable Array; build with `VectorBuilder` |
 | `List T` | persistent | insertion | - | stacks; recursive head/tail processing |
@@ -118,8 +118,8 @@ Array also has, all in place unless noted:
 |---|---|
 | `sort()` (`T: Ord`), `sort_by(key)`, `sort_with(compare)` | O(n log n), stable (merge sort; O(n) on sorted input); O(n) extra space |
 | `is_sorted()` | O(n) |
-| `binary_search(v) -> ?i32`, `binary_search_by(target, key)` | O(log n); the first equal element |
-| `partition_point(pred) -> i32` | O(log n); the insertion point |
+| `binary_search(v) -> ?i64`, `binary_search_by(target, key)` | O(log n); the first equal element |
+| `partition_point(pred) -> i64` | O(log n); the insertion point |
 | `reverse`, `fill`, `retain(pred)`, `dedup()` | O(n) |
 | `contains`, `index_of`, `last_index_of` (`T: PartialEq`) | O(n) |
 | `swap(i, j)` | O(1) |

@@ -10,7 +10,7 @@ struct RegexProgram {
 }
 
 struct RegexProgramCapture {
-  index: i32,
+  index: i64,
   name: ?String
 }
 

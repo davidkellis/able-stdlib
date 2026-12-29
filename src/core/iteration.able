@@ -11,7 +11,7 @@ export Iterator
 
 ## Iterators with a non-consuming count of remaining elements.
 interface SizedIterator T for Self : Iterator T {
-  fn size(self: Self) -> u64
+  fn size(self: Self) -> i64
 }
 
 ## Range construction invoked via `..` and `...` operators.

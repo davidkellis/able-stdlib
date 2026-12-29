@@ -15,6 +15,10 @@ fn joined(parts: Array String) -> String {
   `${out}]`
 }
 
+fn raised(action: () -> String) -> String {
+  do { action(); "no error" } rescue { case error: Error => error.message() }
+}
+
 describe("String trimming") { suite =>
   suite.it("removes Unicode whitespace from either end") { _ctx =>
     text := " \u{00A0}\t héllo wörld \u{3000}\r\n"
@@ -63,15 +67,15 @@ describe("String trimming") { suite =>
 
 describe("String searching") { suite =>
   suite.it("reports char indices") { _ctx =>
-    expect("hello".index_of_chars("l")).to(eq(2_u64))
-    expect("hello".last_index_of_chars("l")).to(eq(3_u64))
-    expect("héllo wörld".index_of_chars("wö")).to(eq(6_u64))
-    expect("😀a😀a".last_index_of_chars("a")).to(eq(3_u64))
+    expect("hello".index_of_chars("l")).to(eq(2))
+    expect("hello".last_index_of_chars("l")).to(eq(3))
+    expect("héllo wörld".index_of_chars("wö")).to(eq(6))
+    expect("😀a😀a".last_index_of_chars("a")).to(eq(3))
     expect("hello".index_of_chars("xyz")).to(be_nil())
     expect("hi".index_of_chars("high")).to(be_nil())
-    expect("abc".index_of_chars("")).to(eq(0_u64))
-    expect("héllo".last_index_of_chars("")).to(eq(5_u64))
-    expect("".index_of_chars("")).to(eq(0_u64))
+    expect("abc".index_of_chars("")).to(eq(0))
+    expect("héllo".last_index_of_chars("")).to(eq(5))
+    expect("".index_of_chars("")).to(eq(0))
   }
 
   suite.it("replaces the first occurrence only") { _ctx =>
@@ -102,6 +106,13 @@ describe("String building helpers") { suite =>
     expect("é".repeat(2)).to(eq_string("éé"))
   }
 
+  suite.it("names the size and the limit when a result is too large") { _ctx =>
+    expect(raised({ => "ab".repeat(1500000000) })).to(eq_string("repeating 2 bytes 1500000000 times is above the string size limit of 2147483640"))
+    expect(raised({ => "ab".repeat(4294967297) })).to(eq_string("repeating 2 bytes 4294967297 times is above the string size limit of 2147483640"))
+    expect(raised({ => "ab".repeat(-1) })).to(eq_string("repeat count is negative"))
+    expect(raised({ => "ab".pad_start_chars(4294967299) })).to(eq_string("string size 4294967299 is above the limit of 2147483640"))
+  }
+
   suite.it("pads to a width in chars") { _ctx =>
     expect("7".pad_start_chars(3, '0')).to(eq_string("007"))
     expect("é".pad_end_chars(3)).to(eq_string("é  "))
@@ -124,7 +135,7 @@ describe("String building helpers") { suite =>
     builder.push_char('中')
     builder.push_char('😀')
     builder.push_string("!")
-    expect(builder.len_bytes()).to(eq(11_u64))
+    expect(builder.len_bytes()).to(eq(11))
     expect(builder.finish()!!).to(eq_string("aé中😀!"))
   }
 }
@@ -135,6 +146,8 @@ describe("String splitting") { suite =>
     expect(joined("a,b".split_limit(",", 5))).to(eq_string("[a|b]"))
     expect(joined("a,b".split_limit(",", 1))).to(eq_string("[a,b]"))
     expect("a,b".split_limit(",", 0).len()).to(eq(0))
+    expect("a,b".split_limit(",", -1).len()).to(eq(0))
+    expect("a,b".split_limit("", -1).len()).to(eq(0))
     expect(joined("".split_limit(",", 3))).to(eq_string("[]"))
     expect(joined("abc".split_limit("", 2))).to(eq_string("[a|bc]"))
     expect(joined("a::b::".split_limit("::", 9))).to(eq_string("[a|b|]"))

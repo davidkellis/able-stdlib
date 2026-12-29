@@ -38,7 +38,7 @@ struct AutomataNodeLineStartAnchor {}
 struct AutomataNodeLineEndAnchor {}
 struct AutomataNodeWordBoundary { negated: bool, unicode: bool }
 struct AutomataNodeGraphemeBoundary { negated: bool }
-struct AutomataNodeCapture { expr: AutomataExpr, group_index: i32 }
+struct AutomataNodeCapture { expr: AutomataExpr, group_index: i64 }
 struct AutomataNodeLiteral { value: char }
 struct AutomataNodeSimpleFoldLiteral { value: char }
 struct AutomataNodeAny { include_newline: bool }
@@ -250,7 +250,7 @@ methods AutomataDSL {
 
   fn literal_string(value: String) -> AutomataExpr {
     iter := value.chars().iterator()
-    parts: Array AutomataExpr := Array.with_capacity(value.len_bytes() as i32)
+    parts: Array AutomataExpr := Array.with_capacity(value.len_bytes())
     loop {
       iter.next() match {
         case _: IteratorEnd => { break },
@@ -314,7 +314,7 @@ methods AutomataDSL {
     AutomataExpr { node: AutomataNodeGraphemeBoundary { negated } }
   }
 
-  fn capture(expr: AutomataExpr, group_index: i32) -> AutomataExpr {
+  fn capture(expr: AutomataExpr, group_index: i64) -> AutomataExpr {
     AutomataExpr { node: AutomataNodeCapture { expr, group_index } }
   }
 
@@ -509,7 +509,7 @@ fn build_grapheme_boundary(builder: NFABuilder, negated: bool) -> AutomataFragme
   AutomataFragment { start, accepts }
 }
 
-fn build_capture(builder: NFABuilder, expr: AutomataExpr, group_index: i32) -> AutomataFragment {
+fn build_capture(builder: NFABuilder, expr: AutomataExpr, group_index: i64) -> AutomataFragment {
   start := builder.add_state()
   fragment := build_expr(expr, builder)
   accept := builder.add_state()

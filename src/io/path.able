@@ -195,8 +195,8 @@ fn trim_trailing_separator(value: String) -> String {
   }
 }
 
-fn substring_unchecked(value: String, start: i32, length: i32) -> String {
-  value.substring_chars(start as u64, length as u64) match {
+fn substring_unchecked(value: String, start: i64, length: i64) -> String {
+  value.substring_chars(start, length) match {
     case err: Error => { raise err },
     case result: String => result
   }
@@ -250,19 +250,19 @@ fn split_root(path: String) -> PathSplit {
   }
 }
 
-fn string_len(value: String) -> i32 {
-  value.len_chars() as i32
+fn string_len(value: String) -> i64 {
+  value.len_chars()
 }
 
-fn char_at(value: String, idx: i32) -> ?String {
+fn char_at(value: String, idx: i64) -> ?String {
   if idx < 0 { return nil }
-  value.substring_chars(idx as u64, 1_u64) match {
+  value.substring_chars(idx, 1) match {
     case ch: String => ch,
     case _ => nil
   }
 }
 
-fn join_segments_from(segments: Array String, start: i32) -> String {
+fn join_segments_from(segments: Array String, start: i64) -> String {
   result := ""
   idx := start
   loop {
@@ -278,7 +278,7 @@ fn join_segments_from(segments: Array String, start: i32) -> String {
   result
 }
 
-fn is_drive_prefix(path: String, path_len: i32) -> bool {
+fn is_drive_prefix(path: String, path_len: i64) -> bool {
   if path_len < 2 { return false }
   char_at(path, 1) match {
     case nil => false,
@@ -339,7 +339,7 @@ fn clone_segments(source: Array String) -> Array String {
   result
 }
 
-fn slice_segments(source: Array String, start: i32) -> Array String {
+fn slice_segments(source: Array String, start: i64) -> Array String {
   result: Array String := Array.new()
   idx := start
   loop {

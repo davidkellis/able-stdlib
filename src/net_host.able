@@ -121,7 +121,7 @@ extern go fn net_tcp_connect(ip: String, port: i32, timeout_nanos: i64) -> NetEr
   return &ableNetConn{conn: conn.(*net.TCPConn)}
 }
 
-extern go fn net_tcp_read(stream: IoHandle, max_bytes: i32) -> NetError | Array u8 {
+extern go fn net_tcp_read(stream: IoHandle, max_bytes: i64) -> NetError | Array u8 {
   //able:blocking
   c, ok := stream.(*ableNetConn)
   if !ok {
@@ -257,7 +257,7 @@ extern go fn net_udp_bind(ip: String, port: i32) -> NetError | IoHandle {
   return &ableNetUDP{conn: conn}
 }
 
-extern go fn net_udp_send_to(socket: IoHandle, bytes: Array u8, ip: String, port: i32) -> NetError | i32 {
+extern go fn net_udp_send_to(socket: IoHandle, bytes: Array u8, ip: String, port: i32) -> NetError | i64 {
   //able:blocking
   s, ok := socket.(*ableNetUDP)
   if !ok {
@@ -268,12 +268,12 @@ extern go fn net_udp_send_to(socket: IoHandle, bytes: Array u8, ip: String, port
   if err != nil {
     return ableNetError(err)
   }
-  return int32(n)
+  return int64(n)
 }
 
 ## The datagram with a sender header: address length (4 or 16), address,
 ## port (big endian u16), then the payload.
-extern go fn net_udp_recv_from(socket: IoHandle, max_bytes: i32) -> NetError | Array u8 {
+extern go fn net_udp_recv_from(socket: IoHandle, max_bytes: i64) -> NetError | Array u8 {
   //able:blocking
   s, ok := socket.(*ableNetUDP)
   if !ok {

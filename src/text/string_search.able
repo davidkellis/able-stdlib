@@ -5,7 +5,7 @@ import able.collections.array
 
 private fn string_byte_length(value: String) -> i64 {
   bytes := validated_bytes(value)
-  bytes.len() as i64
+  bytes.len()
 }
 
 private fn string_contains(value: String, needle: String) -> bool {

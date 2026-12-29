@@ -46,7 +46,7 @@ methods Array T {
   ## The index of the first element equal to `value` in an array sorted in
   ## ascending order; nil when there is none. O(log n). On an unsorted array
   ## the answer is unspecified.
-  fn binary_search(self: Self, value: T) -> ?i32 where T: Ord {
+  fn binary_search(self: Self, value: T) -> ?i64 where T: Ord {
     count := self.len()
     lo := 0
     hi := count
@@ -59,7 +59,7 @@ methods Array T {
 
   ## The index of the first element whose `key` equals `target` in an array
   ## sorted by `key`; nil when there is none. O(log n) calls of `key`.
-  fn binary_search_by<K>(self: Self, target: K, key: T -> K) -> ?i32 where K: Ord {
+  fn binary_search_by<K>(self: Self, target: K, key: T -> K) -> ?i64 where K: Ord {
     count := self.len()
     lo := 0
     hi := count
@@ -74,7 +74,7 @@ methods Array T {
   ## array where it holds for a prefix and fails for the rest: the index at
   ## which to insert to keep that split (`xs.partition_point { x => x < v }`
   ## is where `v` goes in a sorted array). O(log n).
-  fn partition_point(self: Self, predicate: T -> bool) -> i32 {
+  fn partition_point(self: Self, predicate: T -> bool) -> i64 {
     lo := 0
     hi := self.len()
     while lo < hi {
@@ -89,7 +89,7 @@ methods Array T {
 ## elements in the same order: each sorts the two halves into src, then
 ## merges them into dst. Equal elements keep their order because a merge
 ## takes from the right half only when its element is strictly smaller.
-private fn sort_ord_range<T>(src: Array T, dst: Array T, lo: i32, hi: i32) -> void where T: Ord {
+private fn sort_ord_range<T>(src: Array T, dst: Array T, lo: i64, hi: i64) -> void where T: Ord {
   if hi - lo <= 24 {
     i := lo + 1
     while i < hi {
@@ -130,7 +130,7 @@ private fn sort_ord_range<T>(src: Array T, dst: Array T, lo: i32, hi: i32) -> vo
   copy_slots(src, dst, right, hi, out + mid - left)
 }
 
-private fn sort_key_range<T, K>(src: Array T, dst: Array T, lo: i32, hi: i32, key: T -> K) -> void where K: Ord {
+private fn sort_key_range<T, K>(src: Array T, dst: Array T, lo: i64, hi: i64, key: T -> K) -> void where K: Ord {
   if hi - lo <= 24 {
     i := lo + 1
     while i < hi {
@@ -172,7 +172,7 @@ private fn sort_key_range<T, K>(src: Array T, dst: Array T, lo: i32, hi: i32, ke
   copy_slots(src, dst, right, hi, out + mid - left)
 }
 
-private fn sort_cmp_range<T>(src: Array T, dst: Array T, lo: i32, hi: i32, compare: (T, T) -> Ordering) -> void {
+private fn sort_cmp_range<T>(src: Array T, dst: Array T, lo: i64, hi: i64, compare: (T, T) -> Ordering) -> void {
   if hi - lo <= 24 {
     i := lo + 1
     while i < hi {
@@ -214,7 +214,7 @@ private fn sort_cmp_range<T>(src: Array T, dst: Array T, lo: i32, hi: i32, compa
 }
 
 ## Copies src[from, until) to dst starting at index to.
-private fn copy_slots<T>(src: Array T, dst: Array T, from: i32, until: i32, to: i32) -> void {
+private fn copy_slots<T>(src: Array T, dst: Array T, from: i64, until: i64, to: i64) -> void {
   i := from
   j := to
   while i < until {

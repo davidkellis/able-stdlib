@@ -28,8 +28,8 @@ describe("BitSet") { suite =>
     bits.add(1)
     bits.add(65)
 
-    values: Array i32 := Array.new()
-    bits.each(fn(bit: i32) -> void { values.push(bit) })
+    values: Array i64 := Array.new()
+    bits.each(fn(bit: i64) -> void { values.push(bit) })
     expect(values.get(0)).to(eq(1))
     expect(values.get(1)).to(eq(3))
     expect(values.get(2)).to(eq(65))

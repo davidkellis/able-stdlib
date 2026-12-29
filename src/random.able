@@ -171,7 +171,7 @@ methods Random {
     idx := values.len() - 1
     loop {
       if idx <= 0 { break }
-      pick := self.below((idx + 1) as u64) as i32
+      pick := self.below((idx + 1) as u64) as i64
       if pick != idx {
         current := values.read_slot(idx)
         values.write_slot(idx, values.read_slot(pick))
@@ -184,7 +184,7 @@ methods Random {
   ## A uniformly chosen element, or nil when `values` is empty. O(1).
   fn choose<T>(self: Self, values: Array T) -> ?T {
     if values.len() == 0 { return nil }
-    values.read_slot(self.below(values.len() as u64) as i32)
+    values.read_slot(self.below(values.len() as u64) as i64)
   }
 }
 

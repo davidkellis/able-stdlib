@@ -17,7 +17,7 @@ struct ListNode T {
 ## which is O(n).
 struct List T {
   head: ?ListNode T,
-  count: i32
+  count: i64
 }
 
 struct ListIterator T {
@@ -38,7 +38,7 @@ methods List T {
   }
 
   ## O(1).
-  fn len(self: Self) -> i32 { self.count }
+  fn len(self: Self) -> i64 { self.count }
 
   ## O(1).
   fn is_empty(self: Self) -> bool { self.count == 0 }
@@ -86,7 +86,7 @@ methods List T {
   }
 
   ## The element at `index`. O(index).
-  fn get(self: Self, index: i32) -> ?T {
+  fn get(self: Self, index: i64) -> ?T {
     if index < 0 || index >= self.count { return nil }
     current := self.head
     i := 0
@@ -226,7 +226,7 @@ impl Eq for List T where T: Eq {
 
 impl Hash for List T where T: Hash {
   fn hash(self: Self, hasher: Hasher) -> void {
-    hasher.write_i32(self.count)
+    hasher.write_i32(self.count as i32)
     current := self.head
     loop {
       current match {

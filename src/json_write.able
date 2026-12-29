@@ -176,7 +176,7 @@ methods JsonFlattener {
       case JsonArray { array_values } => {
         count := array_values.len()
         self.codes.push(5)
-        self.codes.push(count)
+        self.codes.push(count as i32)
         index := 0
         while index < count {
           self.add(array_values.read_slot(index))
@@ -186,7 +186,7 @@ methods JsonFlattener {
       case JsonObject { object_entries } => {
         count := object_entries.len()
         self.codes.push(6)
-        self.codes.push(count)
+        self.codes.push(count as i32)
         index := 0
         while index < count {
           entry := object_entries.read_slot(index)

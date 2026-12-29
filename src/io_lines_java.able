@@ -1,10 +1,10 @@
 package io
 
 ## Other targets keep the Able buffering and validation path.
-fn io_line_state(handle: IoHandle, chunk_size: i32) -> ?IoHandle { nil }
+fn io_line_state(handle: IoHandle, chunk_size: i64) -> ?IoHandle { nil }
 
-extern java fn io_line_state(handle: IoHandle, chunk_size: i32) -> ?IoHandle {
-  return new FileText.Reader(handle, chunk_size);
+extern java fn io_line_state(handle: IoHandle, chunk_size: i64) -> ?IoHandle {
+  return new FileText.Reader(handle, Math.clamp(chunk_size, 0, 0x7ffffff7));
 }
 
 extern java fn io_java_line_next(state: IoHandle) -> !(?String) {
@@ -17,8 +17,8 @@ extern java fn io_java_line_invalid(state: IoHandle) -> ?Array u8 {
 }
 
 ## Bytes the JVM line scanner has read ahead, then fresh reads; nil at EOF.
-extern java fn io_java_line_read(state: IoHandle, max_bytes: i32) -> !(?Array u8) {
-  try { return ((FileText.Reader)state).read(max_bytes); }
+extern java fn io_java_line_read(state: IoHandle, max_bytes: i64) -> !(?Array u8) {
+  try { return ((FileText.Reader)state).read(Math.clamp(max_bytes, 0, 0x7ffffff7)); }
   catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
 }
 
@@ -35,7 +35,7 @@ fn io_native_read_line(state: IoHandle) -> !(?String) {
   }
 }
 
-fn io_native_read(state: IoHandle, into: Array u8, max_bytes: i32) -> !i32 {
+fn io_native_read(state: IoHandle, into: Array u8, max_bytes: i64) -> !i64 {
   io_java_line_read(state, max_bytes) match {
     case error: Error => io_java_error(error.message()),
     case nil => 0,

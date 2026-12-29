@@ -312,7 +312,7 @@ extern go fn io_stdout() -> IoHandle { return os.Stdout }
 extern typescript fn io_stderr() -> IoHandle { return { fd: process.stderr.fd, stream: process.stderr }; }
 extern go fn io_stderr() -> IoHandle { return os.Stderr }
 
-extern typescript fn io_read(handle: IoHandle, max_bytes: i32) -> IOError | ?Array u8 {
+extern typescript fn io_read(handle: IoHandle, max_bytes: i64) -> IOError | ?Array u8 {
   return (async () => {
     try {
       const size = Math.max(0, Math.trunc(max_bytes));
@@ -339,7 +339,7 @@ extern typescript fn io_read(handle: IoHandle, max_bytes: i32) -> IOError | ?Arr
   })();
 }
 
-extern go fn io_read(handle: IoHandle, max_bytes: i32) -> IOError | ?Array u8 {
+extern go fn io_read(handle: IoHandle, max_bytes: i64) -> IOError | ?Array u8 {
   file, ok := handle.(*os.File)
   if !ok { return ioErrorFrom(errors.New("invalid IoHandle"), nil) }
   if max_bytes <= 0 { return []byte{} }
@@ -354,7 +354,7 @@ extern go fn io_read(handle: IoHandle, max_bytes: i32) -> IOError | ?Array u8 {
   return buf[:n]
 }
 
-extern typescript fn io_write(handle: IoHandle, bytes: Array u8) -> IOError | i32 {
+extern typescript fn io_write(handle: IoHandle, bytes: Array u8) -> IOError | i64 {
   return (async () => {
     try {
       const buffer = Buffer.from(bytes ?? []);
@@ -378,7 +378,7 @@ extern typescript fn io_write(handle: IoHandle, bytes: Array u8) -> IOError | i3
   })();
 }
 
-extern go fn io_write(handle: IoHandle, bytes: Array u8) -> IOError | i32 {
+extern go fn io_write(handle: IoHandle, bytes: Array u8) -> IOError | i64 {
   file, ok := handle.(*os.File)
   if !ok { return ioErrorFrom(errors.New("invalid IoHandle"), nil) }
   if len(bytes) == 0 { return int32(0) }
@@ -468,7 +468,7 @@ interface Reader for Self {
   ## Returns 0 at end of stream, or when `max` <= 0. A short count is not an
   ## end of stream. Cost: O(count), plus one host call for host-backed
   ## readers.
-  fn read(self: Self, into: Array u8, max: i32) -> !i32
+  fn read(self: Self, into: Array u8, max: i64) -> !i64
 
   ## Every remaining byte. O(n) time and space.
   fn read_to_end(self: Self) -> !Array u8 {
@@ -512,14 +512,14 @@ interface Writer for Self {
 ## Copies everything from `source` to `sink` in 64 KiB steps and returns the
 ## byte count. Does not flush `sink`. O(n) time, O(64 KiB) space.
 fn copy(source: Reader, sink: Writer) -> !i64 {
-  total := 0_i64
+  total: i64 := 0
   chunk: Array u8 := Array.with_capacity(65536)
   loop {
     chunk.clear()
     count := source.read(chunk, 65536)!
     if count == 0 { break }
     sink.write(chunk)!
-    total = total + (count as i64)
+    total = total + count
   }
   total
 }
@@ -529,13 +529,13 @@ fn stdout() -> IoHandle { io_stdout() }
 fn stderr() -> IoHandle { io_stderr() }
 
 ## Up to `max_bytes` bytes, or nil at end of input. Returns IOError.
-fn read(handle: IoHandle, max_bytes: i32) -> !(?Array u8) {
+fn read(handle: IoHandle, max_bytes: i64) -> !(?Array u8) {
   io_read(handle, max_bytes)
 }
 
 ## Writes `bytes` once and returns how many were written, which may be fewer.
 ## Returns IOError.
-fn write(handle: IoHandle, bytes: Array u8) -> !i32 {
+fn write(handle: IoHandle, bytes: Array u8) -> !i64 {
   io_write(handle, bytes)
 }
 
@@ -554,7 +554,7 @@ fn write_all(handle: IoHandle, bytes: Array u8) -> !void {
 }
 
 ## A copy of `bytes` from `offset` to the end. O(len - offset).
-private fn bytes_from(bytes: Array u8, offset: i32) -> Array u8 {
+private fn bytes_from(bytes: Array u8, offset: i64) -> Array u8 {
   out: Array u8 := Array.with_capacity(bytes.len() - offset)
   idx := offset
   while idx < bytes.len() {
@@ -578,8 +578,8 @@ fn close(handle: IoHandle) -> !void { io_close(handle) }
 
 ## Everything up to the end of input, read `chunk_size` bytes at a time (4096
 ## when nil or not positive). Returns IOError. O(n) time and space.
-fn read_all(handle: IoHandle, chunk_size: ?i32) -> !Array u8 {
-  size := chunk_size match { case nil => 4096, case n: i32 => if n <= 0 { 4096 } else { n } }
+fn read_all(handle: IoHandle, chunk_size: ?i64) -> !Array u8 {
+  size := chunk_size match { case nil => 4096, case n: i64 => if n <= 0 { 4096 } else { n } }
   out := Array.new()
   loop {
     read(handle, size) match {
@@ -622,12 +622,12 @@ extern java fn io_stdin() -> IoHandle { return ProcessIO.standardInput(); }
 extern java fn io_stdout() -> IoHandle { return System.out; }
 extern java fn io_stderr() -> IoHandle { return System.err; }
 
-extern java fn io_java_read(handle: IoHandle, max_bytes: i32) -> !(?Array u8) {
-  try { return able.prog.ProcessIO.read(handle, max_bytes); }
+extern java fn io_java_read(handle: IoHandle, max_bytes: i64) -> !(?Array u8) {
+  try { return able.prog.ProcessIO.read(handle, Math.clamp(max_bytes, 0, 0x7ffffff7)); }
   catch (Exception error) { throw host_error(able.prog.ProcessState.encodeFailure(error)); }
 }
 
-extern java fn io_java_write(handle: IoHandle, bytes: Array u8) -> !i32 {
+extern java fn io_java_write(handle: IoHandle, bytes: Array u8) -> !i64 {
   try { return able.prog.ProcessIO.write(handle, bytes); }
   catch (Exception error) { throw host_error(able.prog.ProcessState.encodeFailure(error)); }
 }
@@ -653,7 +653,7 @@ fn io_java_error(message: String) -> IOError {
   io_error_from_host(status.read_slot(0), status.read_slot(1), nil)
 }
 
-fn io_read(handle: IoHandle, max_bytes: i32) -> IOError | ?Array u8 {
+fn io_read(handle: IoHandle, max_bytes: i64) -> IOError | ?Array u8 {
   io_java_read(handle, max_bytes) match {
     case error: Error => io_java_error(error.message()),
     case nil => nil,
@@ -661,10 +661,10 @@ fn io_read(handle: IoHandle, max_bytes: i32) -> IOError | ?Array u8 {
   }
 }
 
-fn io_write(handle: IoHandle, bytes: Array u8) -> IOError | i32 {
+fn io_write(handle: IoHandle, bytes: Array u8) -> IOError | i64 {
   io_java_write(handle, bytes) match {
     case error: Error => io_java_error(error.message()),
-    case written: i32 => written
+    case written: i64 => written
   }
 }
 

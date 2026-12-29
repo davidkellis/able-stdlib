@@ -5,7 +5,7 @@ import able.text.string.{StringBuilder}
 
 struct RegexNamedCaptureParse {
   name: String,
-  next: i32
+  next: i64
 }
 
 fn regex_named_capture_name_start(value: char) -> bool {
@@ -22,7 +22,7 @@ fn regex_named_capture_name_continue(value: char) -> bool {
 
 fn parse_regex_named_capture(
   chars: Array RegexCodePoint,
-  start: i32,
+  start: i64,
   opening: RegexCodePoint
 ) -> RegexNamedCaptureParse | RegexInvalidPattern {
   if start >= chars.len() {

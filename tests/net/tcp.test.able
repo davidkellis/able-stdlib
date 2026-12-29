@@ -21,7 +21,7 @@ fn kind_of(result: !TcpStream) -> String {
 }
 
 ## Echoes every byte of one connection back until the peer shuts down.
-fn echo_once(listener: TcpListener) -> i32 {
+fn echo_once(listener: TcpListener) -> i64 {
   conn := listener.accept()!!
   total := 0
   loop {

@@ -90,7 +90,7 @@ methods Uuid {
   fn parse(text: String) -> !Uuid {
     groups := text.split("-")
     [a, b, c, d, e] := groups else { return invalid(text) }
-    if a.len_bytes() != 8_u64 || b.len_bytes() != 4_u64 || c.len_bytes() != 4_u64 || d.len_bytes() != 4_u64 || e.len_bytes() != 12_u64 {
+    if a.len_bytes() != 8 || b.len_bytes() != 4 || c.len_bytes() != 4 || d.len_bytes() != 4 || e.len_bytes() != 12 {
       return invalid(text)
     }
     hex.decode(groups.join("")) match {
@@ -129,8 +129,8 @@ impl Display for Uuid {
   ## The 36-character lowercase form, "f81d4fae-7dec-11d0-a765-00a0c91e6bf6".
   fn to_string(self: Self) -> String {
     digits := hex.encode(self.to_bytes())
-    fn part(start: u64, length: u64) -> String { digits.substring_bytes(start, length)!! }
-    `${part(0_u64, 8_u64)}-${part(8_u64, 4_u64)}-${part(12_u64, 4_u64)}-${part(16_u64, 4_u64)}-${part(20_u64, 12_u64)}`
+    fn part(start: i64, length: i64) -> String { digits.substring_bytes(start, length)!! }
+    `${part(0, 8)}-${part(8, 4)}-${part(12, 4)}-${part(16, 4)}-${part(20, 12)}`
   }
 }
 

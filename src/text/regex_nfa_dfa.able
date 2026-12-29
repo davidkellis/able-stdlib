@@ -123,10 +123,10 @@ fn regex_dfa_intern(dfa: RegexDfa, plan: RegexFastPlan, groups: Array (Array i32
     regex_dfa_reset(dfa)
     if groups.len() > 0 { regex_dfa_intern(dfa, plan, Array.new()) }
   }
-  id := dfa.groups.len()
+  id := dfa.groups.len() as i32
   dfa.ids.set(key, id)
   dfa.groups.push(groups)
-  dfa.group_count.push(groups.len())
+  dfa.group_count.push(groups.len() as i32)
   first_accepting := -1
   idx := 0
   while idx < groups.len() && first_accepting < 0 {
@@ -281,7 +281,7 @@ fn regex_dfa_step_add(dfa: RegexDfa, plan: RegexFastPlan, nfa: NFA, groups: Arra
 }
 
 ## Whether `survivors` keeps every one of `count` groups in place.
-fn regex_dfa_identity(survivors: Array i32, count: i32) -> bool {
+fn regex_dfa_identity(survivors: Array i32, count: i64) -> bool {
   if survivors.len() != count { return false }
   idx := 0
   while idx < count {
@@ -292,13 +292,13 @@ fn regex_dfa_identity(survivors: Array i32, count: i32) -> bool {
 }
 
 ## The fast path's search driven by the DFA; same result as `regex_fast_find`.
-fn regex_dfa_find(search: RegexSearch, dfa: RegexDfa, plan: RegexFastPlan, nfa: NFA, start: i32) -> ?RegexNFAMatch {
+fn regex_dfa_find(search: RegexSearch, dfa: RegexDfa, plan: RegexFastPlan, nfa: NFA, start: i64) -> ?RegexNFAMatch {
   values := search.values
   count := values.len()
   idx := regex_search_start_index(search, start)
   input_end := search.input_end
   starts := search.dfa_starts
-  used := 0
+  used: i64 := 0
   ## Id 0 is always the state without groups, also after a reset.
   state := 0
   found := false
@@ -384,7 +384,7 @@ fn regex_dfa_find(search: RegexSearch, dfa: RegexDfa, plan: RegexFastPlan, nfa: 
         next = regex_dfa_intern(dfa, plan, step.groups)
         if !regex_dfa_identity(step.survivors, used) {
           dfa.survivor_lists.push(step.survivors)
-          survivors = dfa.survivor_lists.len() - 1
+          survivors = (dfa.survivor_lists.len() - 1) as i32
         }
         if dfa.epoch == epoch {
           dfa.moves.write_slot(slot, next)
@@ -396,7 +396,7 @@ fn regex_dfa_find(search: RegexSearch, dfa: RegexDfa, plan: RegexFastPlan, nfa: 
       next = regex_dfa_intern(dfa, plan, step.groups)
       if !regex_dfa_identity(step.survivors, used) {
         dfa.survivor_lists.push(step.survivors)
-        survivors = dfa.survivor_lists.len() - 1
+        survivors = (dfa.survivor_lists.len() - 1) as i32
       }
     }
     if survivors >= 0 {

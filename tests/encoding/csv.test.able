@@ -30,7 +30,7 @@ struct Trickle {
 }
 
 impl Reader for Trickle {
-  fn read(self: Self, into: Array u8, max: i32) -> !i32 {
+  fn read(self: Self, into: Array u8, max: i64) -> !i64 {
     if self.fails && self.inner.remaining() == 0 {
       return IOError { kind: BrokenPipe {}, message: "source failed", path: nil }
     }

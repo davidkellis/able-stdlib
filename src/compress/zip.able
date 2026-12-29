@@ -135,7 +135,7 @@ struct ZipEntryReader {
 }
 
 impl Reader for ZipEntryReader {
-  fn read(self: Self, into: Array u8, max: i32) -> !i32 {
+  fn read(self: Self, into: Array u8, max: i64) -> !i64 {
     if max <= 0 { return 0 }
     zip_host_read(self.stream, max) match {
       case error: Error => zip_failure(error, self.path),
@@ -162,7 +162,7 @@ fn is_safe_name(name: String) -> bool {
   path := name.replace("\\", "/")
   if path == "" || path.starts_with("/") || path.contains("\u{0}") { return false }
   parts := path.split("/")
-  if parts.read_slot(0).index_of_chars(":") == 1_u64 { return false }
+  if parts.read_slot(0).index_of_chars(":") == 1 { return false }
   !parts.contains("..")
 }
 
@@ -176,7 +176,7 @@ private fn check_name(name: String) -> !void {
 private fn zip_failure(error: Error, path: String) -> Error {
   message := error.message()
   if message.starts_with("I") {
-    return IOError { ...io_java_error(message.substring_chars(1_u64) or { message }), path }
+    return IOError { ...io_java_error(message.substring_chars(1) or { message }), path }
   }
   failure := decode_failure(message)
   CompressError { ...failure, message: `${path}: ${failure.message}` }

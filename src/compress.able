@@ -177,7 +177,7 @@ methods Decompressor {
 }
 
 impl Reader for Decompressor {
-  fn read(self: Self, into: Array u8, max: i32) -> !i32 {
+  fn read(self: Self, into: Array u8, max: i64) -> !i64 {
     if !self.open { return closed_error() }
     if max <= 0 { return 0 }
     loop {

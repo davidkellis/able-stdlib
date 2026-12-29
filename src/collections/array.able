@@ -17,7 +17,7 @@ Array := KernelArray
 ## Stdlib extensions layered on the kernel-backed Array.
 methods Array T {
   ## Replaces the element at `idx`. O(1).
-  fn set(self: Self, idx: i32, value: T) -> !void {
+  fn set(self: Self, idx: i64, value: T) -> !void {
     arr := self
     count := arr.len()
     if idx < 0 || idx >= count { return IndexError { index: idx, length: count } }
@@ -26,7 +26,7 @@ methods Array T {
   }
 
   ## An independently-backed shallow copy of [start, end). O(end - start).
-  fn slice(self: Self, start: i32, end: i32) -> !Array T {
+  fn slice(self: Self, start: i64, end: i64) -> !Array T {
     count := self.len()
     if start < 0 || start > end || end > count {
       return IndexError { index: start, length: count }
@@ -104,7 +104,7 @@ methods Array T {
 
   ## Inserts `value` before position `index` (0 <= index <= len), moving
   ## the later elements up one. O(len - index), amortized O(1) at the end.
-  fn insert(self: Self, index: i32, value: T) -> !void {
+  fn insert(self: Self, index: i64, value: T) -> !void {
     count := self.len()
     if index < 0 || index > count { return IndexError { index: index, length: count } }
     if index == count {
@@ -123,7 +123,7 @@ methods Array T {
 
   ## Removes and returns the element at `index`, moving the later elements
   ## down one. O(len - index).
-  fn remove_at(self: Self, index: i32) -> !T {
+  fn remove_at(self: Self, index: i64) -> !T {
     count := self.len()
     if index < 0 || index >= count { return IndexError { index: index, length: count } }
     removed := self.read_slot(index)
@@ -137,7 +137,7 @@ methods Array T {
   }
 
   ## Exchanges the elements at `a` and `b`. O(1).
-  fn swap(self: Self, a: i32, b: i32) -> !void {
+  fn swap(self: Self, a: i64, b: i64) -> !void {
     count := self.len()
     if a < 0 || a >= count { return IndexError { index: a, length: count } }
     if b < 0 || b >= count { return IndexError { index: b, length: count } }
@@ -154,7 +154,7 @@ methods Array T {
 
   ## The position of the first element equal to `value`; nil when there is
   ## none. O(n).
-  fn index_of(self: Self, value: T) -> ?i32 where T: PartialEq T {
+  fn index_of(self: Self, value: T) -> ?i64 where T: PartialEq T {
     count := self.len()
     i := 0
     while i < count {
@@ -166,7 +166,7 @@ methods Array T {
 
   ## The position of the last element equal to `value`; nil when there is
   ## none. O(n).
-  fn last_index_of(self: Self, value: T) -> ?i32 where T: PartialEq T {
+  fn last_index_of(self: Self, value: T) -> ?i64 where T: PartialEq T {
     i := self.len() - 1
     while i >= 0 {
       if self.read_slot(i) == value { return i }
@@ -213,14 +213,14 @@ methods Array T {
 
   ## Drops the elements from position `length` on; does nothing when the
   ## array is already that short. Capacity is kept. O(len - length).
-  fn truncate(self: Self, length: i32) -> void {
+  fn truncate(self: Self, length: i64) -> void {
     target := if length < 0 { 0 } else { length }
     while self.len() > target { self.pop() }
   }
 
   ## The elements before `index` and those from `index` on, as two new
   ## arrays (0 <= index <= len). O(n).
-  fn split_at(self: Self, index: i32) -> !Pair (Array T) (Array T) {
+  fn split_at(self: Self, index: i64) -> !Pair (Array T) (Array T) {
     count := self.len()
     if index < 0 || index > count { return IndexError { index: index, length: count } }
     Pair { first: self.slice(0, index)!, second: self.slice(index, count)! }
@@ -254,8 +254,8 @@ impl Clone for Array T {
   }
 }
 
-impl Index i32 T for Array T {
-  fn get(self: Self, idx: i32) -> !T {
+impl Index i64 T for Array T {
+  fn get(self: Self, idx: i64) -> !T {
     arr := self
     count := arr.len()
     if idx < 0 || idx >= count { return IndexError { index: idx, length: count } }
@@ -263,8 +263,8 @@ impl Index i32 T for Array T {
   }
 }
 
-impl IndexMut i32 T for Array T {
-  fn set(self: Self, idx: i32, value: T) -> !void {
+impl IndexMut i64 T for Array T {
+  fn set(self: Self, idx: i64, value: T) -> !void {
     self.set(idx, value)!
     void
   }

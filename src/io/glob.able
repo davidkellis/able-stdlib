@@ -199,7 +199,7 @@ private fn closed_positions(segments: Array String) -> Array bool {
   open
 }
 
-private fn open_position(segments: Array String, open: Array bool, index: i32) -> void {
+private fn open_position(segments: Array String, open: Array bool, index: i64) -> void {
   open.write_slot(index, true)
   if index < segments.len() && segments.read_slot(index) == "**" { open_position(segments, open, index + 1) }
 }
@@ -273,10 +273,10 @@ private fn pattern_segments(pattern: String, text: String) -> !Array String {
 ## after `\` are ordinary.
 private fn expand_braces(pattern: String, text: String, out: Array String) -> !void {
   chars := text.chars().to_array()
-  open := -1
+  open: i64 := -1
   depth := 0
-  cuts: Array i32 := Array.new()
-  index := 0
+  cuts: Array i64 := Array.new()
+  index: i64 := 0
   while index < chars.len() {
     c := chars.read_slot(index)
     if c == '\\' {
@@ -323,7 +323,7 @@ private fn expand_braces(pattern: String, text: String, out: Array String) -> !v
   void
 }
 
-private fn char_text(chars: Array char, start: i32, end: i32) -> String {
+private fn char_text(chars: Array char, start: i64, end: i64) -> String {
   text := StringBuilder.new()
   index := start
   while index < end {
@@ -339,9 +339,9 @@ private fn segment_matches(pattern: String, name: String, match_hidden: bool) ->
   p := pattern.chars().to_array()
   s := name.chars().to_array()
   if !match_hidden && s.len() > 0 && s.read_slot(0) == '.' && (p.len() == 0 || p.read_slot(0) != '.') { return false }
-  pi := 0
+  pi: i64 := 0
   si := 0
-  star_pi := -1
+  star_pi: i64 := -1
   star_si := 0
   while si < s.len() {
     if pi < p.len() {
@@ -391,7 +391,7 @@ private fn segment_matches(pattern: String, name: String, match_hidden: bool) ->
   pi == p.len()
 }
 
-private fn class_matches(p: Array char, start: i32, end: i32, c: char) -> bool {
+private fn class_matches(p: Array char, start: i64, end: i64, c: char) -> bool {
   i := start + 1
   negate := false
   if p.read_slot(i) == '!' || p.read_slot(i) == '^' {
@@ -423,7 +423,7 @@ private fn class_matches(p: Array char, start: i32, end: i32, c: char) -> bool {
 ## True when an unescaped `[` in `segment` has no closing `]`.
 private fn class_unclosed(segment: String) -> bool {
   p := segment.chars().to_array()
-  i := 0
+  i: i64 := 0
   while i < p.len() {
     c := p.read_slot(i)
     if c == '\\' {
@@ -442,7 +442,7 @@ private fn class_unclosed(segment: String) -> bool {
 }
 
 ## Index just past the `]` closing the class that opens at `start`, or -1.
-private fn class_end(p: Array char, start: i32) -> i32 {
+private fn class_end(p: Array char, start: i64) -> i64 {
   i := start + 1
   if i < p.len() && (p.read_slot(i) == '!' || p.read_slot(i) == '^') { i = i + 1 }
   ## A `]` right after the opening (or the negation) is a member.

@@ -25,14 +25,14 @@ methods UdpSocket {
   }
 
   ## Sends `data` as one datagram to `target`; returns the bytes sent.
-  fn send_to(self: Self, data: Array u8, target: SocketAddr) -> !i32 {
+  fn send_to(self: Self, data: Array u8, target: SocketAddr) -> !i64 {
     check_port(target)!
     net_udp_send_to(self.handle, data, target.ip.to_string(), target.port)
   }
 
   ## Waits for the next datagram. A datagram longer than `max_bytes` is
   ## truncated to it. Fails with `TimedOut` when a read timeout expires.
-  fn recv_from(self: Self, max_bytes: i32) -> !Datagram {
+  fn recv_from(self: Self, max_bytes: i64) -> !Datagram {
     raw := net_udp_recv_from(self.handle, max_bytes)!
     length := raw.read_slot(0) as i32
     port := (raw.read_slot(length + 1) as i32) * 256 + raw.read_slot(length + 2) as i32

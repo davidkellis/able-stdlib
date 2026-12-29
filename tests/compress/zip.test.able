@@ -55,7 +55,7 @@ fn kind_of<T>(result: !T) -> String {
 struct Failing {}
 
 impl Reader for Failing {
-  fn read(self: Self, into: Array u8, max: i32) -> !i32 { IOError { kind: BrokenPipe {}, message: "failed", path: nil } }
+  fn read(self: Self, into: Array u8, max: i64) -> !i64 { IOError { kind: BrokenPipe {}, message: "failed", path: nil } }
 }
 
 describe("able.compress.zip reading") { suite =>

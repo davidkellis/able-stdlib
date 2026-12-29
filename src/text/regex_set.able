@@ -8,23 +8,23 @@ import able.text.automata.{NFA, NFATransition, NFAEpsilon}
 struct RegexSetHandle {
   nfa: NFA,
   transition_index: RegexNFAIndex,
-  accept_pattern_indices: Array i32,
+  accept_pattern_indices: Array i64,
   ## The pattern each state belongs to; -1 for the shared start state.
-  state_patterns: Array i32,
-  capture_count: i32
+  state_patterns: Array i64,
+  capture_count: i64
 }
 
 struct RegexSetMatch {
-  pattern_index: u64,
+  pattern_index: i64,
   span: Span
 }
 
 struct RegexSetIter {
   matches: Array RegexSetMatch,
-  offset: i32
+  offset: i64
 }
 
-fn regex_set_max_capture_count(patterns: Array Regex) -> i32 {
+fn regex_set_max_capture_count(patterns: Array Regex) -> i64 {
   result := 0
   idx := 0
   loop {
@@ -39,9 +39,9 @@ fn regex_set_max_capture_count(patterns: Array Regex) -> i32 {
 fn regex_set_combined_program(patterns: Array Regex) -> RegexSetHandle {
   transitions: Array NFATransition := Array.with_capacity(8)
   accept_states: Array i32 := Array.with_capacity(patterns.len())
-  accept_pattern_indices: Array i32 := Array.with_capacity(1)
+  accept_pattern_indices: Array i64 := Array.with_capacity(1)
   accept_pattern_indices.push(-1)
-  state_patterns: Array i32 := Array.with_capacity(1)
+  state_patterns: Array i64 := Array.with_capacity(1)
   state_patterns.push(-1)
   state_offset := 1
   pattern_idx := 0
@@ -127,18 +127,18 @@ fn regex_set_all_matched(matched: Array bool) -> bool {
   true
 }
 
-fn regex_set_matched_indices(matched: Array bool) -> Array u64 {
-  result: Array u64 := Array.with_capacity(matched.len())
+fn regex_set_matched_indices(matched: Array bool) -> Array i64 {
+  result: Array i64 := Array.with_capacity(matched.len())
   idx := 0
   loop {
     if idx >= matched.len() { break }
-    if matched.read_slot(idx) { result.push(idx as u64) }
+    if matched.read_slot(idx) { result.push(idx) }
     idx = idx + 1
   }
   result
 }
 
-fn regex_set_new_match_flags(pattern_count: i32) -> Array bool {
+fn regex_set_new_match_flags(pattern_count: i64) -> Array bool {
   result: Array bool := Array.with_capacity(pattern_count)
   idx := 0
   loop {
@@ -152,10 +152,10 @@ fn regex_set_new_match_flags(pattern_count: i32) -> Array bool {
 ## Which patterns match anywhere: every thread is followed (no priority
 ## cut is needed to know whether a pattern matches), stopping early once all
 ## patterns have matched. O(n * m).
-fn regex_set_matches(program: RegexSetHandle, haystack: String, pattern_count: i32) -> Array u64 {
+fn regex_set_matches(program: RegexSetHandle, haystack: String, pattern_count: i64) -> Array i64 {
   matched := regex_set_new_match_flags(pattern_count)
   if pattern_count == 0 {
-    empty: Array u64 := Array.new()
+    empty: Array i64 := Array.new()
     return empty
   }
   nfa := program.nfa
@@ -243,7 +243,7 @@ methods RegexSet {
     self.matches(haystack).len() > 0
   }
 
-  fn matches(self: Self, haystack: String) -> Array u64 {
+  fn matches(self: Self, haystack: String) -> Array i64 {
     regex_set_matches(self.program, haystack, self.patterns.len())
   }
 

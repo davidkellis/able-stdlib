@@ -36,7 +36,7 @@ struct HamtNode K V {
   keys: Array K,
   values: Array V,
   nodes: Array (HamtNode K V),
-  size: i32,
+  size: i64,
   owner: HamtEdit
 }
 
@@ -83,7 +83,7 @@ fn hamt_bit(hash: u64, shift: i32) -> u32 {
 }
 
 ## The position of `bit` among the set bits of `map`.
-fn hamt_index(map: u32, bit: u32) -> i32 { hamt_popcount(map .& (bit - 1_u32)) }
+fn hamt_index(map: u32, bit: u32) -> i64 { hamt_popcount(map .& (bit - 1_u32)) }
 
 fn hamt_owned<K, V>(node: HamtNode K V, edit: HamtEdit) -> bool {
   edit.live && same(node.owner, edit)
@@ -101,10 +101,10 @@ fn hamt_editable<K, V>(node: HamtNode K V, edit: HamtEdit) -> HamtNode K V {
 }
 
 ## A copy of `items` with `value` at `index` and the later items moved up.
-fn hamt_inserted<T>(items: Array T, index: i32, value: T) -> Array T {
+fn hamt_inserted<T>(items: Array T, index: i64, value: T) -> Array T {
   count := items.len()
   result: Array T := Array.with_capacity(count + 1)
-  i := 0
+  i: i64 := 0
   while i < index {
     result.write_slot(i, items.read_slot(i))
     i = i + 1
@@ -118,10 +118,10 @@ fn hamt_inserted<T>(items: Array T, index: i32, value: T) -> Array T {
 }
 
 ## A copy of `items` without the item at `index`.
-fn hamt_removed<T>(items: Array T, index: i32) -> Array T {
+fn hamt_removed<T>(items: Array T, index: i64) -> Array T {
   count := items.len()
   result: Array T := Array.with_capacity(count - 1)
-  i := 0
+  i: i64 := 0
   while i < index {
     result.write_slot(i, items.read_slot(i))
     i = i + 1
@@ -135,7 +135,7 @@ fn hamt_removed<T>(items: Array T, index: i32) -> Array T {
 }
 
 ## Inserts `value` at `index` of an array the caller owns.
-fn hamt_insert_in_place<T>(items: Array T, index: i32, value: T) -> void {
+fn hamt_insert_in_place<T>(items: Array T, index: i64, value: T) -> void {
   count := items.len()
   if index == count {
     items.push(value)
@@ -151,7 +151,7 @@ fn hamt_insert_in_place<T>(items: Array T, index: i32, value: T) -> void {
 }
 
 ## Removes the item at `index` of an array the caller owns.
-fn hamt_remove_in_place<T>(items: Array T, index: i32) -> void {
+fn hamt_remove_in_place<T>(items: Array T, index: i64) -> void {
   count := items.len()
   i := index
   while i < count - 1 {
@@ -513,14 +513,14 @@ fn hamt_any_key<K, V>(root: HamtNode K V) -> ?K {
 ## the path: O(1) amortized per step, no per-step allocation.
 struct HamtCursor K V {
   path: Array (HamtNode K V),
-  slots: Array i32,
+  slots: Array i64,
   node: HamtNode K V,
-  index: i32
+  index: i64
 }
 
 fn hamt_cursor<K, V>(root: HamtNode K V) -> HamtCursor K V {
   path: Array (HamtNode K V) := Array.with_capacity(8)
-  slots: Array i32 := Array.with_capacity(8)
+  slots: Array i64 := Array.with_capacity(8)
   path.push(root)
   slots.push(0)
   HamtCursor { path: path, slots: slots, node: root, index: 0 }

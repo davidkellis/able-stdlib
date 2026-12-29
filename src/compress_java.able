@@ -238,7 +238,7 @@ extern java fn codec_deflate_end(handle: IoHandle) -> void { ((AbleDeflater) han
 
 extern java fn codec_inflater(format: i32) -> IoHandle { return new AbleInflater(format); }
 
-extern java fn codec_inflate(handle: IoHandle, max: i32) -> !(?Array u8) { return ((AbleInflater) handle).next(max); }
+extern java fn codec_inflate(handle: IoHandle, max: i64) -> !(?Array u8) { return ((AbleInflater) handle).next(Math.clamp(max, 0, 0x7ffffff7)); }
 
 extern java fn codec_inflate_feed(handle: IoHandle, bytes: Array u8) -> void { ((AbleInflater) handle).feed(bytes); }
 
@@ -248,11 +248,11 @@ extern java fn codec_inflate_close(handle: IoHandle) -> void { ((AbleInflater) h
 
 ## The CompressError in a host message: the letter of its kind, then the text.
 fn decode_failure(message: String) -> CompressError {
-  kind: CompressErrorKind := message.substring_chars(0_u64, 1_u64) match {
+  kind: CompressErrorKind := message.substring_chars(0_i64, 1_i64) match {
     case "T" => TruncatedData {},
     case "U" => UnsupportedFeature {},
     case "D" => DuplicateEntry {},
     case _ => CorruptData {}
   }
-  CompressError { kind, message: message.substring_chars(1_u64) or { message } }
+  CompressError { kind, message: message.substring_chars(1_i64) or { message } }
 }

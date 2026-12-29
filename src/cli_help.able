@@ -92,13 +92,13 @@ private fn spec_help(spec: CliSpec) -> String {
 ## their text on the next line.
 private fn add_section(sections: Array String, title: String, rows: Array CliHelpRow) -> void {
   if rows.len() == 0 { return }
-  width := 0_u64
+  width: i64 := 0
   for row in rows {
     len := row.left.len_chars()
-    if len > width && len <= 28_u64 { width = len }
+    if len > width && len <= 28 { width = len }
   }
   lines: Array String := [`${title}:`]
-  indent := " ".repeat(width + 4_u64)
+  indent := " ".repeat(width + 4)
   for row in rows {
     text := row.text.replace("\n", `\n${indent}`)
     if text == "" {

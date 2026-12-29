@@ -7,7 +7,7 @@ struct ConcurrentQueue T {
 }
 
 methods ConcurrentQueue T {
-  fn new(capacity: i32) -> ConcurrentQueue T {
+  fn new(capacity: i64) -> ConcurrentQueue T {
     ConcurrentQueue { channel: Channel.new(capacity) }
   }
 

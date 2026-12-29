@@ -22,15 +22,15 @@ import able.kernel.{Array, __able_char_from_codepoint}
 ## Per-pattern results of one search; `starts[p]` is -1 while pattern `p`
 ## has no match. `cut[p] == step` drops `p`'s remaining threads in a step.
 struct RegexSetSearch {
-  starts: Array i32,
-  ends: Array i32,
-  cut: Array i32
+  starts: Array i64,
+  ends: Array i64,
+  cut: Array i64
 }
 
-fn regex_set_search_new(pattern_count: i32) -> RegexSetSearch {
-  starts: Array i32 := Array.with_capacity(pattern_count)
-  ends: Array i32 := Array.with_capacity(pattern_count)
-  cut: Array i32 := Array.with_capacity(pattern_count)
+fn regex_set_search_new(pattern_count: i64) -> RegexSetSearch {
+  starts: Array i64 := Array.with_capacity(pattern_count)
+  ends: Array i64 := Array.with_capacity(pattern_count)
+  cut: Array i64 := Array.with_capacity(pattern_count)
   idx := 0
   while idx < pattern_count {
     starts.push(-1)
@@ -56,8 +56,8 @@ fn regex_set_search_run(
   program: RegexSetHandle,
   values: Array RegexCodePoint,
   cluster_starts: Array bool,
-  input_end: i32,
-  first: i32,
+  input_end: i64,
+  first: i64,
   search: RegexSetSearch,
   threads: RegexPikeThreads,
   spare: RegexPikeThreads,
@@ -142,7 +142,7 @@ fn regex_set_search_run(
 fn regex_set_span_matches(
   program: RegexSetHandle,
   haystack: String,
-  pattern_count: i32
+  pattern_count: i64
 ) -> Array RegexSetMatch {
   result: Array RegexSetMatch := Array.new()
   if pattern_count == 0 { return result }
@@ -161,8 +161,8 @@ fn regex_set_span_matches(
       break
     }
     ## The leftmost start, then the first pattern matching there.
-    start := -1
-    end := -1
+    start: i64 := -1
+    end: i64 := -1
     pattern := 0
     while pattern < pattern_count {
       candidate := search.starts.read_slot(pattern)
@@ -172,11 +172,11 @@ fn regex_set_span_matches(
       }
       pattern = pattern + 1
     }
-    span := Span { start: to_u64(start), end: to_u64(end) }
+    span := Span { start: start, end: end }
     pattern = 0
     while pattern < pattern_count {
       if search.starts.read_slot(pattern) == start && search.ends.read_slot(pattern) == end {
-        result.push(RegexSetMatch { pattern_index: pattern as u64, span })
+        result.push(RegexSetMatch { pattern_index: pattern, span })
       }
       pattern = pattern + 1
     }

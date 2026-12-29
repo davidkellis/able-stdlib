@@ -49,7 +49,7 @@ private fn write_table(out: StringBuilder, table: TomlTable, path: String) -> !v
 }
 
 private fn write_header(out: StringBuilder, header: String) -> void {
-  if out.len_bytes() > 0_u64 { out.push_string("\n") }
+  if out.len_bytes() > 0 { out.push_string("\n") }
   out.push_string(`${header}\n`)
 }
 
@@ -151,7 +151,7 @@ private fn write_string(out: StringBuilder, text: String) -> void {
     if escaped != "" {
       out.push_string(escaped)
     } elsif is_control(code) {
-      out.push_string(`\\u${zero_pad((code // 16) as i64, 3)}${"0123456789ABCDEF".substring_bytes((code % 16) as u64, 1_u64)!!}`)
+      out.push_string(`\\u${zero_pad((code // 16) as i64, 3)}${"0123456789ABCDEF".substring_bytes((code % 16) as i64, 1)!!}`)
     } else {
       out.push_byte(byte)
     }

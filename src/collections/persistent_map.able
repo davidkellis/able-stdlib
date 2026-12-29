@@ -27,7 +27,7 @@ import able.collections.hamt_ops.{hamt_union, hamt_intersection, hamt_difference
 ## update per entry.
 struct PersistentMap K V where K: Hash + Eq {
   root: HamtNode K V,
-  count: i32
+  count: i64
 }
 
 ## Builds a PersistentMap by changing nodes in place (a transient): each
@@ -38,7 +38,7 @@ struct PersistentMap K V where K: Hash + Eq {
 ## them.
 struct PersistentMapBuilder K V where K: Hash + Eq {
   root: HamtNode K V,
-  count: i32,
+  count: i64,
   edit: HamtEdit
 }
 
@@ -61,7 +61,7 @@ methods PersistentMap K V where K: Hash + Eq {
   }
 
   ## O(1).
-  fn len(self: Self) -> i32 { self.count }
+  fn len(self: Self) -> i64 { self.count }
 
   ## O(1).
   fn is_empty(self: Self) -> bool { self.count == 0 }
@@ -221,7 +221,7 @@ impl Hash for PersistentMap K V where K: Hash + Eq, V: Hash {
       value.hash(element)
       combined = combined .^ element.finish()
     })
-    hasher.write_i32(self.count)
+    hasher.write_i32(self.count as i32)
     hasher.write_u64(combined)
   }
 }
@@ -296,7 +296,7 @@ methods PersistentMapBuilder K V where K: Hash + Eq {
   fn contains(self: Self, key: K) -> bool { hamt_contains(self.root, hamt_hash(key), key) }
 
   ## O(1).
-  fn len(self: Self) -> i32 { self.count }
+  fn len(self: Self) -> i64 { self.count }
 
   ## Stores every entry. O(m log32 n).
   fn set_all(self: Self, entries: Iterable (MapEntry K V)) -> void {
@@ -339,7 +339,7 @@ methods PersistentSet T where T: Hash + Eq {
   }
 
   ## O(1).
-  fn len(self: Self) -> i32 { self.entries.len() }
+  fn len(self: Self) -> i64 { self.entries.len() }
 
   ## O(1).
   fn is_empty(self: Self) -> bool { self.entries.is_empty() }
@@ -470,7 +470,7 @@ impl Hash for PersistentSet T where T: Hash + Eq {
       value.hash(element)
       combined = combined .^ element.finish()
     })
-    hasher.write_i32(self.len())
+    hasher.write_i32(self.len() as i32)
     hasher.write_u64(combined)
   }
 }
@@ -505,7 +505,7 @@ methods PersistentSetBuilder T where T: Hash + Eq {
   fn contains(self: Self, value: T) -> bool { self.builder.contains(value) }
 
   ## O(1).
-  fn len(self: Self) -> i32 { self.builder.len() }
+  fn len(self: Self) -> i64 { self.builder.len() }
 
   ## Adds every value. O(m log32 n).
   fn add_all(self: Self, values: Iterable T) -> void {

@@ -37,7 +37,7 @@ methods Stream {
 }
 
 impl Reader for Stream {
-  fn read(self: Self, into: Array u8, max: i32) -> !i32 {
+  fn read(self: Self, into: Array u8, max: i64) -> !i64 {
     if max <= 0 { return 0 }
     io_read(self.handle, max) match {
       case err: IOError => err,
@@ -59,7 +59,7 @@ impl Writer for Stream {
 ## so later changes to the array are visible to the reader.
 struct BytesReader {
   bytes: Array u8,
-  offset: i32
+  offset: i64
 }
 
 methods BytesReader {
@@ -70,12 +70,12 @@ methods BytesReader {
   fn from_string(text: String) -> BytesReader { BytesReader { bytes: string_to_bytes(text), offset: 0 } }
 
   ## Bytes not yet read. O(1).
-  fn remaining(self: Self) -> i32 { self.bytes.len() - self.offset }
+  fn remaining(self: Self) -> i64 { self.bytes.len() - self.offset }
 }
 
 impl Reader for BytesReader {
   ## O(count).
-  fn read(self: Self, into: Array u8, max: i32) -> !i32 {
+  fn read(self: Self, into: Array u8, max: i64) -> !i64 {
     available := self.bytes.len() - self.offset
     count := if max < available { max } else { available }
     if count <= 0 { return 0 }
@@ -105,7 +105,7 @@ methods BytesWriter {
   fn text(self: Self) -> !String { decode_utf8(self.bytes) }
 
   ## Number of bytes written. O(1).
-  fn len(self: Self) -> i32 { self.bytes.len() }
+  fn len(self: Self) -> i64 { self.bytes.len() }
 
   ## Forgets everything written. O(1).
   fn clear(self: Self) -> void { self.bytes.clear() }

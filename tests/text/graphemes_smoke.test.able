@@ -4,9 +4,9 @@ import able.text.string.*
 import able.collections.array.*
 import able.core.iteration.{Iterator, SizedIterator, IteratorEnd}
 
-fn ordinary_count(it: Iterator Grapheme) -> u64 {
-  count := 0_u64
-  for part in it { count = count + 1_u64 }
+fn ordinary_count(it: Iterator Grapheme) -> i64 {
+  count: i64 := 0
+  for part in it { count = count + 1 }
   count
 }
 
@@ -20,12 +20,12 @@ fn verify(text: String, expected: Array String) -> void {
     if part.as_string() != expected.read_slot(index) { raise RaisedText { message: "grapheme boundary" } }
     if pieces.read_slot(index) != part.as_string() { raise RaisedText { message: "empty split boundary" } }
     index = index + 1
-    remaining := expected.size() - (index as u64)
+    remaining := expected.size() - index
     if it.size() != remaining || it.size() != remaining { raise RaisedText { message: "size consumed iterator" } }
   }
-  if it.size() != 0_u64 { raise RaisedText { message: "exhausted size" } }
+  if it.size() != 0 { raise RaisedText { message: "exhausted size" } }
   it.close()
-  if it.size() != 0_u64 { raise RaisedText { message: "closed size" } }
+  if it.size() != 0 { raise RaisedText { message: "closed size" } }
   if ordinary_count(text.graphemes() as SizedIterator Grapheme) != expected.size() { raise RaisedText { message: "base conversion" } }
 }
 

@@ -27,8 +27,8 @@ import able.net.{TcpListener, TcpStream, SocketAddr, NetError, Closed}
 ## Limits for `Server`. `ServerOptions.default()` allows 64 KiB of head,
 ## 16 MiB of body and 60 s of idleness.
 struct ServerOptions {
-  max_head_bytes: i32,
-  max_body_bytes: i32,
+  max_head_bytes: i64,
+  max_body_bytes: i64,
   idle_timeout: ?Duration
 }
 
@@ -92,7 +92,7 @@ methods Server {
 private struct ConnReader {
   stream: TcpStream,
   buffer: Array u8,
-  start: i32
+  start: i64
 }
 
 methods ConnReader {
@@ -115,10 +115,10 @@ methods ConnReader {
     true
   }
 
-  fn available(self: Self) -> i32 { self.buffer.len() - self.start }
+  fn available(self: Self) -> i64 { self.buffer.len() - self.start }
 
   ## The next `count` bytes, reading as needed; nil at end of stream.
-  fn take(self: Self, count: i32) -> ?Array u8 {
+  fn take(self: Self, count: i64) -> ?Array u8 {
     while self.available() < count {
       if !self.fill() { return nil }
     }
@@ -130,7 +130,7 @@ methods ConnReader {
 
   ## The next line without its CRLF (or LF); nil at end of stream or when
   ## longer than `limit`.
-  fn line(self: Self, limit: i32) -> ?String {
+  fn line(self: Self, limit: i64) -> ?String {
     scanned := self.start
     loop {
       while scanned < self.buffer.len() {
@@ -151,7 +151,7 @@ methods ConnReader {
   }
 }
 
-private fn copy_into(target: Array u8, source: Array u8, start: i32, end: i32) -> void {
+private fn copy_into(target: Array u8, source: Array u8, start: i64, end: i64) -> void {
   index := start
   while index < end {
     target.push(source.read_slot(index))
@@ -279,7 +279,7 @@ private fn read_chunked(reader: ConnReader, options: ServerOptions) -> Array u8 
     }
     size := parse_chunk_size(size_line) match {
       case nil => { return ReadReject { status: 400, message: "invalid chunk size" } },
-      case value: i32 => value
+      case value: i64 => value
     }
     if size == 0 { break }
     if body.len() + size > options.max_body_bytes { return ReadReject { status: 413, message: "request body too large" } }
@@ -336,7 +336,7 @@ private fn add_field(headers: Headers, line: String) -> bool {
 
 private fn is_space(byte: u8) -> bool { byte == 32_u8 || byte == 9_u8 }
 
-private fn index_of_byte(bytes: Array u8, target: u8, start: i32) -> i32 {
+private fn index_of_byte(bytes: Array u8, target: u8, start: i64) -> i64 {
   index := start
   while index < bytes.len() {
     if bytes.read_slot(index) == target { return index }
@@ -357,7 +357,7 @@ private fn parse_decimal(text: String) -> ?i32 {
 }
 
 ## The hex size before any ";extension".
-private fn parse_chunk_size(text: String) -> ?i32 {
+private fn parse_chunk_size(text: String) -> ?i64 {
   bytes := __able_String_from_builtin(text)
   value := 0
   digits := 0

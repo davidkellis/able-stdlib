@@ -18,7 +18,7 @@ interface Map K V for M : Iterable (MapEntry K V) {
   ## Removes the key, returning its value if it was present.
   fn remove(self: Self, key: K) -> ?V;
   fn contains(self: Self, key: K) -> bool;
-  fn len(self: Self) -> i32;
+  fn len(self: Self) -> i64;
   fn is_empty(self: Self) -> bool { self.len() == 0 }
 
   ## The value for `key`, or `fallback` when the key is absent. One lookup.

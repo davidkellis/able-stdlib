@@ -54,7 +54,7 @@ private fn find_char_run(table: Array i32, width: i32, code: i32) -> i32 {
     } elsif code > table.read_slot(base + 1) {
       lo = mid + 1
     } else {
-      if (code - table.read_slot(base)) % table.read_slot(base + 2) == 0 { return base }
+      if (code - table.read_slot(base)) % table.read_slot(base + 2) == 0 { return base as i32 }
       return -1
     }
   }

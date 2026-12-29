@@ -14,17 +14,19 @@ final class AbleSecureRandom {
 }
 }
 
-extern java fn secure_bytes(count: i32) -> Array u8 {
-  byte[] bytes = new byte[count];
+extern java fn secure_bytes(count: i64) -> Array u8 {
+  byte[] bytes = new byte[(int) count];
   AbleSecureRandom.SOURCE.nextBytes(bytes);
   return bytes;
 }
 
 extern java fn secure_i64() -> i64 { return AbleSecureRandom.SOURCE.nextLong(); }
 
-## `count` random bytes. Raises RangeError when `count` is negative. O(count).
-fn bytes(count: i32) -> Array u8 {
+## `count` random bytes. Raises RangeError when `count` is negative or
+## above 2^31 - 8. O(count).
+fn bytes(count: i64) -> Array u8 {
   if count < 0 { raise RangeError { message: "crypto.random.bytes: count must not be negative" } }
+  if count > 2147483640 { raise RangeError { message: `crypto.random.bytes: array size ${count} is above the limit of 2147483640` } }
   secure_bytes(count)
 }
 

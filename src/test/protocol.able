@@ -6,8 +6,8 @@ import able.collections.array
 ## Optional source location metadata for test reporting.
 struct SourceLocation {
   module_path: String,
-  line: i32,
-  column: i32
+  line: i64,
+  column: i64
 }
 
 ## Parameters provided by the CLI during discovery.

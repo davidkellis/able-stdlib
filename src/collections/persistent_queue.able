@@ -16,15 +16,15 @@ import able.kernel.{PartialEq, Eq, Hash, Hasher}
 ## runs out, so a queue holds at most about twice its peak size.
 struct PersistentQueue T {
   front: Vector T,
-  start: i32,
+  start: i64,
   rear: Vector T,
-  count: i32
+  count: i64
 }
 
 ## A walk over a queue: the front from `start`, then the rear.
 struct PersistentQueueIterator T {
   queue: PersistentQueue T,
-  index: i32,
+  index: i64,
   in_rear: bool
 }
 
@@ -42,7 +42,7 @@ methods PersistentQueue T {
   }
 
   ## O(1).
-  fn len(self: Self) -> i32 { self.count }
+  fn len(self: Self) -> i64 { self.count }
 
   ## O(1).
   fn is_empty(self: Self) -> bool { self.count == 0 }

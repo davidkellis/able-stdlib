@@ -9,13 +9,13 @@ import able.text.unicode_props.{is_unicode_word_char}
 
 struct RegexCodePoint {
   value: char,
-  start: i32,
-  end: i32
+  start: i64,
+  end: i64
 }
 
 struct RegexCaptureTag {
-  start: i32,
-  end: i32,
+  start: i64,
+  end: i64,
   matched: bool
 }
 
@@ -32,7 +32,7 @@ fn regex_is_newline(value: char) -> bool {
   regex_char_codepoint(value) == 10
 }
 
-fn regex_utf8_width(value: char) -> i32 {
+fn regex_utf8_width(value: char) -> i64 {
   codepoint := regex_char_codepoint(value)
   if codepoint <= 0x7F { return 1 }
   if codepoint <= 0x7FF { return 2 }
@@ -105,7 +105,7 @@ fn regex_codepoints_of(value: String, bytes: Array u8) -> Array RegexCodePoint {
   result
 }
 
-fn regex_codepoints_end(values: Array RegexCodePoint) -> i32 {
+fn regex_codepoints_end(values: Array RegexCodePoint) -> i64 {
   if values.len() == 0 { return 0 }
   values.read_slot(values.len() - 1).end
 }
@@ -256,7 +256,7 @@ fn compile_expression_nfa(expression: RegexExpression, options: RegexOptions) ->
   program.to_nfa()
 }
 
-fn regex_nfa_new_captures(capture_count: i32) -> Array RegexCaptureTag {
+fn regex_nfa_new_captures(capture_count: i64) -> Array RegexCaptureTag {
   captures: Array RegexCaptureTag := Array.with_capacity(capture_count)
   idx := 0
   loop {
@@ -279,13 +279,13 @@ fn regex_nfa_clone_captures(captures: Array RegexCaptureTag) -> Array RegexCaptu
 }
 
 ## Capture arrays are copy-on-write so initialized execution templates remain immutable.
-fn regex_nfa_capture_start(captures: Array RegexCaptureTag, group_index: i32, boundary: i32) -> Array RegexCaptureTag {
+fn regex_nfa_capture_start(captures: Array RegexCaptureTag, group_index: i64, boundary: i64) -> Array RegexCaptureTag {
   result := regex_nfa_clone_captures(captures)
   result.write_slot(group_index, RegexCaptureTag { start: boundary, end: -1, matched: false })
   result
 }
 
-fn regex_nfa_capture_end(captures: Array RegexCaptureTag, group_index: i32, boundary: i32) -> Array RegexCaptureTag {
+fn regex_nfa_capture_end(captures: Array RegexCaptureTag, group_index: i64, boundary: i64) -> Array RegexCaptureTag {
   result := regex_nfa_clone_captures(captures)
   existing := result.read_slot(group_index)
   capture_start := existing.start
@@ -296,14 +296,14 @@ fn regex_nfa_capture_end(captures: Array RegexCaptureTag, group_index: i32, boun
 
 ## Whether the scalar at `idx` is an ASCII word character; positions outside
 ## the input are non-word, so `\b` holds at the text edges next to a word.
-fn regex_word_at(values: Array RegexCodePoint, idx: i32) -> bool {
+fn regex_word_at(values: Array RegexCodePoint, idx: i64) -> bool {
   if idx < 0 || idx >= values.len() { return false }
   is_ascii_word_char(values.read_slot(idx).value)
 }
 
 ## Whether the scalar at `idx` is a Unicode word character (letter, mark,
 ## decimal digit, connector punctuation); outside the input, false.
-fn regex_unicode_word_at(values: Array RegexCodePoint, idx: i32) -> bool {
+fn regex_unicode_word_at(values: Array RegexCodePoint, idx: i64) -> bool {
   if idx < 0 || idx >= values.len() { return false }
   is_unicode_word_char(values.read_slot(idx).value)
 }
@@ -329,7 +329,7 @@ fn regex_word_mask(before: ?char, after: ?char) -> i32 {
 }
 
 ## The mask between scalars `idx - 1` and `idx`.
-fn regex_word_mask_at(values: Array RegexCodePoint, idx: i32) -> i32 {
+fn regex_word_mask_at(values: Array RegexCodePoint, idx: i64) -> i32 {
   mask := if regex_word_at(values, idx - 1) != regex_word_at(values, idx) { REGEX_WORD_ASCII } else { REGEX_WORD_ASCII_NOT }
   mask + (if regex_unicode_word_at(values, idx - 1) != regex_unicode_word_at(values, idx) { REGEX_WORD_UNICODE } else { REGEX_WORD_UNICODE_NOT })
 }
@@ -346,7 +346,7 @@ fn regex_word_test(mask: i32, negated: bool, unicode: bool) -> bool {
 
 ## Index of the first scalar whose UTF-8 bytes end after byte `start`
 ## (`values.len()` when none does). Binary search: O(log n).
-fn regex_input_start_index(values: Array RegexCodePoint, start: i32) -> i32 {
+fn regex_input_start_index(values: Array RegexCodePoint, start: i64) -> i64 {
   low := 0
   high := values.len()
   loop {
@@ -364,7 +364,7 @@ struct RegexSearch {
   haystack: String,
   bytes: Array u8,
   values: Array RegexCodePoint,
-  input_end: i32,
+  input_end: i64,
   pike_threads: RegexPikeThreads,
   pike_spare: RegexPikeThreads,
   pike_stack: RegexPikeStack,
@@ -375,15 +375,15 @@ struct RegexSearch {
   fast_spare: RegexFastThreads,
   ## Built on the first search over at least `dfa_min_scalars` scalars.
   dfa: ?RegexDfa,
-  dfa_starts: Array i32,
-  dfa_min_scalars: i32,
+  dfa_starts: Array i64,
+  dfa_min_scalars: i64,
   ## Where the last match ended, as a byte offset and a scalar index, so the
   ## next search of find_all, replace or split resumes without a lookup.
-  cursor_byte: i32,
-  cursor_idx: i32
+  cursor_byte: i64,
+  cursor_idx: i64
 }
 
-fn regex_search_new(nfa: NFA, capture_count: i32, haystack: String) -> RegexSearch {
+fn regex_search_new(nfa: NFA, capture_count: i64, haystack: String) -> RegexSearch {
   bytes := __able_String_from_builtin(haystack)
   values := regex_codepoints_of(haystack, bytes)
   RegexSearch {
@@ -409,25 +409,25 @@ fn regex_search_new(nfa: NFA, capture_count: i32, haystack: String) -> RegexSear
 ## Index of the first scalar ending after byte `start` (see
 ## `regex_input_start_index`); O(1) when `start` is where the last match
 ## ended, O(log n) otherwise.
-fn regex_search_start_index(search: RegexSearch, start: i32) -> i32 {
+fn regex_search_start_index(search: RegexSearch, start: i64) -> i64 {
   if start == search.cursor_byte { return search.cursor_idx }
   regex_input_start_index(search.values, start)
 }
 
 ## Byte offset just past the scalar that starts at or contains `offset`.
-fn regex_search_next_boundary(search: RegexSearch, offset: i32) -> i32 {
+fn regex_search_next_boundary(search: RegexSearch, offset: i64) -> i64 {
   idx := regex_input_start_index(search.values, offset)
   if idx >= search.values.len() { return search.input_end }
   search.values.read_slot(idx).end
 }
 
-fn find_nfa_span(nfa: NFA, index: RegexNFAIndex, haystack: String, start: i32, capture_count: i32) -> ?RegexNFAMatch {
+fn find_nfa_span(nfa: NFA, index: RegexNFAIndex, haystack: String, start: i64, capture_count: i64) -> ?RegexNFAMatch {
   regex_search_find(regex_search_new(nfa, capture_count, haystack), nfa, index, start)
 }
 
 ## The leftmost-first match starting at or after byte `start`: the leftmost
 ## start, and at that start the match the pattern prefers (spec 14.2.3).
-fn regex_search_find(search: RegexSearch, nfa: NFA, index: RegexNFAIndex, start: i32) -> ?RegexNFAMatch {
+fn regex_search_find(search: RegexSearch, nfa: NFA, index: RegexNFAIndex, start: i64) -> ?RegexNFAMatch {
   if index.fast.enabled {
     if search.values.len() < search.dfa_min_scalars { return regex_fast_find(search, index.fast, nfa, start) }
     dfa := search.dfa match {

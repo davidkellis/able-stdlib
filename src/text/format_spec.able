@@ -57,7 +57,7 @@ private fn parse_format_spec(spec: String) -> FormatSpec {
   width := 0
   precision := -1
   verb := 0_u8
-  idx := 0
+  idx: i64 := 0
   while idx < total {
     byte := bytes.read_slot(idx)
     idx = idx + 1
@@ -99,13 +99,13 @@ private fn parse_format_spec(spec: String) -> FormatSpec {
   FormatSpec { prefix, suffix, left, plus, space, zero, alt, width, precision, verb }
 }
 
-private fn scan_digits(bytes: Array u8, start: i32) -> i32 {
+private fn scan_digits(bytes: Array u8, start: i64) -> i64 {
   idx := start
   while idx < bytes.len() && bytes.read_slot(idx) >= 48_u8 && bytes.read_slot(idx) <= 57_u8 { idx = idx + 1 }
   idx
 }
 
-private fn digits_value(bytes: Array u8, start: i32, end: i32, spec: String) -> i32 {
+private fn digits_value(bytes: Array u8, start: i64, end: i64, spec: String) -> i32 {
   value := 0
   idx := start
   while idx < end {
@@ -195,7 +195,7 @@ private fn sign_byte(spec: FormatSpec, negative: bool) -> u8 {
 
 ## prefix + [sign] + body padded to width + suffix. Zero padding goes after
 ## the sign and the first `zero_at` body bytes (the radix prefix).
-private fn render_padded(spec: FormatSpec, sign: u8, body: Array u8, zero_at: i32, zero_ok: bool) -> String {
+private fn render_padded(spec: FormatSpec, sign: u8, body: Array u8, zero_at: i64, zero_ok: bool) -> String {
   length := body.len() + (if sign == 0_u8 { 0 } else { 1 })
   missing := spec.width - length
   out: Array u8 := Array.with_capacity(spec.prefix.len() + spec.suffix.len() + length + (if missing > 0 { missing } else { 0 }))
@@ -214,7 +214,7 @@ private fn render_padded(spec: FormatSpec, sign: u8, body: Array u8, zero_at: i3
   __able_String_to_builtin(out)
 }
 
-private fn push_repeated(out: Array u8, byte: u8, count: i32) -> void {
+private fn push_repeated(out: Array u8, byte: u8, count: i64) -> void {
   idx := 0
   while idx < count {
     out.push(byte)

@@ -435,10 +435,10 @@ struct JsonDomReader {
   texts: Array String,
   values: Array f64,
   integers: Array i64,
-  code_at: i32,
-  text_at: i32,
-  value_at: i32,
-  integer_at: i32
+  code_at: i64,
+  text_at: i64,
+  value_at: i64,
+  integer_at: i64
 }
 
 methods JsonDomReader {

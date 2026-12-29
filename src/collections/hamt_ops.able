@@ -24,7 +24,7 @@ private struct HamtParts K V {
   keys: Array K,
   values: Array V,
   nodes: Array (HamtNode K V),
-  size: i32
+  size: i64
 }
 
 private fn parts_new<K, V>() -> HamtParts K V {

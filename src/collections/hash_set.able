@@ -22,7 +22,7 @@ methods HashSet T where T: Hash + Eq {
     HashSet { entries: HashMap.new() }
   }
 
-  fn with_capacity(capacity: i32) -> HashSet T {
+  fn with_capacity(capacity: i64) -> HashSet T {
     HashSet { entries: HashMap.with_capacity(capacity) }
   }
 
@@ -46,7 +46,7 @@ methods HashSet T where T: Hash + Eq {
   ## O(1) expected.
   fn contains(self: Self, value: T) -> bool { self.entries.contains(value) }
   ## O(1).
-  fn len(self: Self) -> i32 { self.entries.len() }
+  fn len(self: Self) -> i64 { self.entries.len() }
   ## O(capacity).
   fn clear(self: Self) -> void { self.entries.clear() }
   ## O(1).
@@ -166,7 +166,7 @@ impl Set T for HashSet T where T: Hash + Eq {
   fn remove(self: Self, value: T) -> bool { self.entries.remove(value) != nil }
 
   fn contains(self: Self, value: T) -> bool { self.entries.contains(value) }
-  fn len(self: Self) -> i32 { self.entries.len() }
+  fn len(self: Self) -> i64 { self.entries.len() }
   fn clear(self: Self) -> void { self.entries.clear() }
   fn is_empty(self: Self) -> bool { self.entries.len() == 0 }
 }
@@ -207,7 +207,7 @@ impl Hash for HashSet T where T: Hash + Eq {
       value.hash(element)
       combined = combined .^ element.finish()
     })
-    hasher.write_i32(self.len())
+    hasher.write_i32(self.len() as i32)
     hasher.write_u64(combined)
   }
 }

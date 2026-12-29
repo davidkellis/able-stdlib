@@ -24,7 +24,7 @@ methods Queue T {
   }
 
   ## O(capacity).
-  fn with_capacity(capacity: i32) -> Queue T {
+  fn with_capacity(capacity: i64) -> Queue T {
     Queue { data: Deque.with_capacity(capacity) }
   }
 
@@ -44,7 +44,7 @@ methods Queue T {
   }
 
   ## O(1).
-  fn len(self: Self) -> i32 {
+  fn len(self: Self) -> i64 {
     self.data.len()
   }
 

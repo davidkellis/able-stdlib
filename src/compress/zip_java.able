@@ -141,8 +141,8 @@ extern java fn zip_host_entry(handle: IoHandle, name: String) -> !(?IoHandle) {
   } catch (Exception error) { throw AbleZip.failure(error); }
 }
 
-extern java fn zip_host_read(stream: IoHandle, max: i32) -> !Array u8 {
-  try { return ((AbleZip.Entry) stream).read(max); } catch (Exception error) { throw AbleZip.failure(error); }
+extern java fn zip_host_read(stream: IoHandle, max: i64) -> !Array u8 {
+  try { return ((AbleZip.Entry) stream).read(Math.clamp(max, 0, 0x7ffffff7)); } catch (Exception error) { throw AbleZip.failure(error); }
 }
 
 extern java fn zip_host_close_entry(stream: IoHandle) -> void { ((AbleZip.Entry) stream).close(); }

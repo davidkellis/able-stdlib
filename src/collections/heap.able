@@ -32,7 +32,7 @@ methods Heap T where T: Ord {
   }
 
   ## O(1).
-  fn len(self: Self) -> i32 { self.data.len() }
+  fn len(self: Self) -> i64 { self.data.len() }
 
   ## O(1).
   fn is_empty(self: Self) -> bool { self.data.len() == 0 }
@@ -62,7 +62,7 @@ methods Heap T where T: Ord {
     result
   }
 
-  fn bubble_up(self: Self, index: i32) -> void {
+  fn bubble_up(self: Self, index: i64) -> void {
     position := index
     loop {
       if position == 0 { break }
@@ -76,7 +76,7 @@ methods Heap T where T: Ord {
     }
   }
 
-  fn bubble_down(self: Self, index: i32) -> void {
+  fn bubble_down(self: Self, index: i64) -> void {
     position := index
     size := self.data.len()
     loop {

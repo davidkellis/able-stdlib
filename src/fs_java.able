@@ -65,8 +65,8 @@ extern java fn fs_java_read_lines(path: String) -> !Array String {
   catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
 }
 
-extern java fn fs_java_read_prefix(path: String, count: i32) -> !String {
-  try { return FileSystem.readPrefix(path, count); }
+extern java fn fs_java_read_prefix(path: String, count: i64) -> !String {
+  try { return FileSystem.readPrefix(path, Math.clamp(count, 0, Integer.MAX_VALUE)); }
   catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
 }
 
@@ -191,7 +191,7 @@ fn fs_read_lines_fast(path: String) -> IOError | Array String {
   }
 }
 
-fn fs_read_lines_prefix_text_fast(path: String, count: i32) -> IOError | String {
+fn fs_read_lines_prefix_text_fast(path: String, count: i64) -> IOError | String {
   fs_java_read_prefix(path, count) match {
     case error: Error => fs_java_error(error.message(), path),
     case text: String => text
@@ -205,7 +205,7 @@ fn fs_copy_file(source: String, destination: String) -> IOError | void { fs_java
 fn fs_copy_dir(source: String, destination: String) -> IOError | void { fs_java_status(fs_java_copy_dir(source, destination)) }
 fn fs_touch(path: String) -> IOError | void { fs_java_status(fs_java_touch(path)) }
 
-extern java fn fs_read_lines_prefix_native(path: String, count: i32) -> !(?Array String) {
-  try { return FileSystem.readPrefixLines(path, count); }
+extern java fn fs_read_lines_prefix_native(path: String, count: i64) -> !(?Array String) {
+  try { return FileSystem.readPrefixLines(path, Math.clamp(count, 0, Integer.MAX_VALUE)); }
   catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
 }

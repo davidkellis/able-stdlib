@@ -6,7 +6,7 @@ import able.text.string.{StringBuilder}
 
 struct RegexReplacementChar { value: char }
 struct RegexReplacementWhole {}
-struct RegexReplacementGroup { group_index: i32 }
+struct RegexReplacementGroup { group_index: i64 }
 struct RegexReplacementNamed { name: String }
 
 union RegexReplacementToken =
@@ -17,7 +17,7 @@ union RegexReplacementToken =
 
 struct RegexReplacementNameParse {
   name: String,
-  next: i32
+  next: i64
 }
 
 fn replacement_failure(message: String) -> RegexCompileFailure {
@@ -26,7 +26,7 @@ fn replacement_failure(message: String) -> RegexCompileFailure {
 
 fn parse_regex_replacement_name(
   chars: Array RegexCodePoint,
-  start: i32
+  start: i64
 ) -> RegexReplacementNameParse | RegexCompileFailure {
   if start >= chars.len() {
     return replacement_failure("unterminated named replacement reference")
@@ -62,7 +62,7 @@ fn parse_regex_replacement_tokens(
 ) -> Array RegexReplacementToken | RegexCompileFailure {
   chars := regex_codepoints(replacement)
   tokens: Array RegexReplacementToken := Array.with_capacity(chars.len())
-  idx := 0
+  idx: i64 := 0
   loop {
     if idx >= chars.len() { break }
     source := chars.read_slot(idx)
@@ -132,7 +132,7 @@ fn parse_regex_replacement_tokens(
 
 fn regex_replacement_group_value(
   found: Match,
-  group_index: i32
+  group_index: i64
 ) -> String | RegexCompileFailure {
   if group_index < 0 || group_index >= found.groups.len() {
     return replacement_failure("replacement capture index is out of range")
@@ -265,7 +265,7 @@ fn regex_replace_function(
   __able_String_to_builtin(builder.buffer)
 }
 
-fn regex_split(regex: Regex, haystack: String, limit: ?u64) -> Array String {
+fn regex_split(regex: Regex, haystack: String, limit: ?i64) -> Array String {
   nfa := regex.program.nfa
   index := regex.program.transition_index
   search := regex_search_new(nfa, regex.program.capture_count, haystack)
@@ -273,11 +273,11 @@ fn regex_split(regex: Regex, haystack: String, limit: ?u64) -> Array String {
   result: Array String := Array.new()
   segment_start := 0
   search_offset := 0
-  match_count: u64 := 0_u64
+  match_count: i64 := 0
   loop {
     reached_limit := false
     limit match {
-      case max: u64 => reached_limit = match_count >= max,
+      case max: i64 => reached_limit = match_count >= max,
       case nil => {}
     }
     if reached_limit { break }
@@ -288,7 +288,7 @@ fn regex_split(regex: Regex, haystack: String, limit: ?u64) -> Array String {
         match_end := match_result.span.end
         result.push(__able_String_to_builtin(slice_bytes(haystack_bytes, segment_start, match_start)))
         segment_start = match_end
-        match_count = match_count + 1_u64
+        match_count = match_count + 1
         if match_start == match_end {
           if match_end >= haystack_bytes.len() { break }
           search_offset = regex_search_next_boundary(search, match_end)

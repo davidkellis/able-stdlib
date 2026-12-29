@@ -59,7 +59,7 @@ interface Enumerable A for C _ : Iterable A {
   }
 
   ## A new collection of at most the first `count` elements.
-  fn take(self: C A, count: i32) -> C A
+  fn take(self: C A, count: i64) -> C A
     where C A: Default + Extend A {
     acc: C A := C.default()
     remaining := count
@@ -72,7 +72,7 @@ interface Enumerable A for C _ : Iterable A {
   }
 
   ## A new collection without the first `count` elements.
-  fn drop(self: C A, count: i32) -> C A
+  fn drop(self: C A, count: i64) -> C A
     where C A: Default + Extend A {
     acc: C A := C.default()
     skipped := 0
@@ -126,12 +126,12 @@ interface Enumerable A for C _ : Iterable A {
   }
 
   ## The elements in arrays of `size`; the last may be shorter.
-  fn chunks(self: C A, size: i32) -> Array (Array A) {
+  fn chunks(self: C A, size: i64) -> Array (Array A) {
     self.lazy().chunks(size).to_array()
   }
 
   ## Every run of `size` consecutive elements.
-  fn windows(self: C A, size: i32) -> Array (Array A) {
+  fn windows(self: C A, size: i64) -> Array (Array A) {
     self.lazy().windows(size).to_array()
   }
 

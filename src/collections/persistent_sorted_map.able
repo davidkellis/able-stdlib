@@ -26,7 +26,7 @@ import able.collections.sorted_tree.{
 ## O(log n); iterating is O(1) per entry.
 struct PersistentSortedMap K V where K: Ord {
   root: SortedNode K V,
-  size: i32
+  size: i64
 }
 
 ## What inserting below a node gives: its replacement, or two halves when it
@@ -50,7 +50,7 @@ methods PersistentSortedMap K V where K: Ord {
   }
 
   ## The number of entries. O(1).
-  fn len(self: Self) -> i32 { self.size }
+  fn len(self: Self) -> i64 { self.size }
 
   ## O(1).
   fn is_empty(self: Self) -> bool { self.size == 0 }

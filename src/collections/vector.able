@@ -32,7 +32,7 @@ struct VectorNode T {
 ## Inserting or removing in the middle, `drop`, `concat` and other slices
 ## copy elements: O(n) or O(k), as each says.
 struct Vector T {
-  count: i32,
+  count: i64,
   shift: i32,
   root: VectorNode T,
   tail: Array T
@@ -43,7 +43,7 @@ struct Vector T {
 ## `finish` returns the vector in O(1) plus a 32-element tail copy; the
 ## builder may keep going afterwards without changing the finished vector.
 struct VectorBuilder T {
-  count: i32,
+  count: i64,
   shift: i32,
   root: VectorNode T,
   tail: Array T,
@@ -54,9 +54,9 @@ struct VectorBuilder T {
 ## descent per 32 elements.
 struct VectorIterator T {
   vector: Vector T,
-  index: i32,
+  index: i64,
   leaf: Array T,
-  leaf_end: i32
+  leaf_end: i64
 }
 
 fn vector_node_new<T>(edit: VectorEdit) -> VectorNode T {
@@ -68,12 +68,12 @@ fn vector_empty<T>() -> Vector T {
 }
 
 ## The index of the first element in the tail.
-fn vector_tail_offset(count: i32) -> i32 {
+fn vector_tail_offset(count: i64) -> i64 {
   if count < 32 { 0 } else { ((count - 1) .>> 5) .<< 5 }
 }
 
 ## The 32-element leaf holding `index`, which must be below the tail offset.
-fn vector_leaf_at<T>(root: VectorNode T, shift: i32, index: i32) -> Array T {
+fn vector_leaf_at<T>(root: VectorNode T, shift: i32, index: i64) -> Array T {
   node := root
   level := shift
   while level > 5 {
@@ -84,12 +84,12 @@ fn vector_leaf_at<T>(root: VectorNode T, shift: i32, index: i32) -> Array T {
 }
 
 ## The array holding `index` (a leaf or the tail) in a vector of `count`.
-fn vector_chunk_at<T>(vector: Vector T, index: i32) -> Array T {
+fn vector_chunk_at<T>(vector: Vector T, index: i64) -> Array T {
   if index >= vector_tail_offset(vector.count) { vector.tail } else { vector_leaf_at(vector.root, vector.shift, index) }
 }
 
 ## A copy of `items` with room for `extra` more elements.
-fn vector_copy<T>(items: Array T, extra: i32) -> Array T {
+fn vector_copy<T>(items: Array T, extra: i64) -> Array T {
   count := items.len()
   result: Array T := Array.with_capacity(count + extra)
   i := 0
@@ -118,7 +118,7 @@ fn vector_new_path<T>(level: i32, leaf: Array T, edit: VectorEdit) -> VectorNode
 }
 
 ## `parent` with `leaf` appended as the leaf ending at index `last`.
-fn vector_push_leaf<T>(level: i32, parent: VectorNode T, last: i32, leaf: Array T, edit: VectorEdit) -> VectorNode T {
+fn vector_push_leaf<T>(level: i32, parent: VectorNode T, last: i64, leaf: Array T, edit: VectorEdit) -> VectorNode T {
   node := vector_editable(parent, edit)
   if level == 5 {
     node.leaves.push(leaf)
@@ -134,7 +134,7 @@ fn vector_push_leaf<T>(level: i32, parent: VectorNode T, last: i32, leaf: Array 
 }
 
 ## `node` with the element at `index` replaced; copies the path.
-fn vector_assoc<T>(level: i32, node: VectorNode T, index: i32, value: T, edit: VectorEdit) -> VectorNode T {
+fn vector_assoc<T>(level: i32, node: VectorNode T, index: i64, value: T, edit: VectorEdit) -> VectorNode T {
   copy := vector_editable(node, edit)
   if level == 5 {
     slot := (index .>> 5) .& 31
@@ -151,7 +151,7 @@ fn vector_assoc<T>(level: i32, node: VectorNode T, index: i32, value: T, edit: V
 
 ## `node` without its last leaf (the one holding `last`); nil when that
 ## leaves it empty.
-fn vector_pop_leaf<T>(level: i32, node: VectorNode T, last: i32) -> ?VectorNode T {
+fn vector_pop_leaf<T>(level: i32, node: VectorNode T, last: i64) -> ?VectorNode T {
   copy := vector_editable(node, VECTOR_FROZEN)
   if level == 5 {
     copy.leaves.pop()
@@ -171,7 +171,7 @@ fn vector_pop_leaf<T>(level: i32, node: VectorNode T, last: i32) -> ?VectorNode 
 
 ## `node` cut down to the leaves up to the one holding `last`; copies the
 ## right edge only.
-fn vector_trim<T>(level: i32, node: VectorNode T, last: i32) -> VectorNode T {
+fn vector_trim<T>(level: i32, node: VectorNode T, last: i64) -> VectorNode T {
   slot := (last .>> level) .& 31
   copy: VectorNode T := vector_node_new(VECTOR_FROZEN)
   i := 0
@@ -192,7 +192,7 @@ fn vector_trim<T>(level: i32, node: VectorNode T, last: i32) -> VectorNode T {
 
 ## Appends a full tail leaf to a trie of `count` elements (the leaf's
 ## included); returns the new root and shift.
-fn vector_grow<T>(root: VectorNode T, shift: i32, count: i32, leaf: Array T, edit: VectorEdit) -> VectorNode T {
+fn vector_grow<T>(root: VectorNode T, shift: i32, count: i64, leaf: Array T, edit: VectorEdit) -> VectorNode T {
   if ((count - 32) .>> 5) >= (1 .<< shift) {
     grown: VectorNode T := vector_node_new(edit)
     grown.nodes.push(root)
@@ -214,13 +214,13 @@ methods Vector T {
   }
 
   ## O(1).
-  fn len(self: Self) -> i32 { self.count }
+  fn len(self: Self) -> i64 { self.count }
 
   ## O(1).
   fn is_empty(self: Self) -> bool { self.count == 0 }
 
   ## The element at `index`; nil when out of range. O(log32 n).
-  fn get(self: Self, index: i32) -> ?T {
+  fn get(self: Self, index: i64) -> ?T {
     if index < 0 || index >= self.count { return nil }
     offset := vector_tail_offset(self.count)
     if index >= offset { return self.tail.read_slot(index - offset) }
@@ -237,7 +237,7 @@ methods Vector T {
 
   ## A new vector with `value` at `index`. O(log32 n). An index out of
   ## range returns this vector unchanged.
-  fn set(self: Self, index: i32, value: T) -> Vector T {
+  fn set(self: Self, index: i64, value: T) -> Vector T {
     if index < 0 || index >= self.count { return self }
     offset := vector_tail_offset(self.count)
     if index >= offset {
@@ -250,7 +250,7 @@ methods Vector T {
 
   ## A new vector with `f(current)` at `index`; this vector when `index` is
   ## out of range. O(log32 n).
-  fn update(self: Self, index: i32, f: T -> T) -> Vector T {
+  fn update(self: Self, index: i64, f: T -> T) -> Vector T {
     self.get(index) match {
       case nil => self,
       case current: T => self.set(index, f(current))
@@ -311,7 +311,7 @@ methods Vector T {
   ## The elements from `start` up to but not including `end`, as a new
   ## vector. O(k) for k elements, or O(log32 n) when `start` is 0 (see
   ## `take`). Out-of-range bounds are clamped.
-  fn slice(self: Self, start: i32, end: i32) -> Vector T {
+  fn slice(self: Self, start: i64, end: i64) -> Vector T {
     low := if start < 0 { 0 } else { start }
     high := if end > self.count { self.count } else { end }
     if low == 0 { return self.take(high) }
@@ -322,7 +322,7 @@ methods Vector T {
 
   ## At most the first `count` elements. O(log32 n): shares the trie's
   ## full leaves before the cut and copies its right edge and one leaf.
-  fn take(self: Self, count: i32) -> Vector T {
+  fn take(self: Self, count: i64) -> Vector T {
     if count >= self.count { return self }
     if count <= 0 { return vector_empty() }
     base := ((count - 1) .>> 5) .<< 5
@@ -341,7 +341,7 @@ methods Vector T {
   }
 
   ## The elements after the first `count`. O(n - count).
-  fn drop(self: Self, count: i32) -> Vector T { self.slice(count, self.count) }
+  fn drop(self: Self, count: i64) -> Vector T { self.slice(count, self.count) }
 
   ## These elements followed by those of `other`. O(m) for m elements in
   ## `other`: this vector's trie is shared and `other`'s are pushed in place.
@@ -355,7 +355,7 @@ methods Vector T {
   ## when `index` is `len()`). O(n - index) plus O(index) to rebuild the
   ## prefix; a relaxed (RRB) trie would make this O(log n). Raises
   ## IndexError outside 0 ..= len().
-  fn insert(self: Self, index: i32, value: T) -> !Vector T {
+  fn insert(self: Self, index: i64, value: T) -> !Vector T {
     if index < 0 || index > self.count { return IndexError { index: index, length: self.count } }
     if index == self.count { return self.push(value) }
     builder: VectorBuilder T := VectorBuilder.new()
@@ -367,7 +367,7 @@ methods Vector T {
 
   ## A new vector without the element at `index`. O(n), like `insert`.
   ## Raises IndexError when `index` is out of range.
-  fn remove_at(self: Self, index: i32) -> !Vector T {
+  fn remove_at(self: Self, index: i64) -> !Vector T {
     if index < 0 || index >= self.count { return IndexError { index: index, length: self.count } }
     if index == self.count - 1 { return self.without_last() }
     builder: VectorBuilder T := VectorBuilder.new()
@@ -402,7 +402,7 @@ methods Vector T {
 }
 
 ## Calls `visit` on the elements from `start` up to `end`, a leaf at a time.
-fn vector_visit_range<T>(vector: Vector T, start: i32, end: i32, visit: T -> void) -> void {
+fn vector_visit_range<T>(vector: Vector T, start: i64, end: i64, visit: T -> void) -> void {
   index := start
   while index < end {
     chunk := vector_chunk_at(vector, index)
@@ -423,7 +423,7 @@ methods VectorBuilder T {
   }
 
   ## O(1).
-  fn len(self: Self) -> i32 { self.count }
+  fn len(self: Self) -> i64 { self.count }
 
   ## Appends `value`. O(1) amortized: every 32nd push moves the full tail
   ## into the trie, changing owned nodes in place.
@@ -440,7 +440,7 @@ methods VectorBuilder T {
 
   ## Replaces the element at `index`; does nothing out of range.
   ## O(log32 n).
-  fn set(self: Self, index: i32, value: T) -> void {
+  fn set(self: Self, index: i64, value: T) -> void {
     if index < 0 || index >= self.count { return }
     offset := vector_tail_offset(self.count)
     if index >= offset {
@@ -476,8 +476,8 @@ impl Clone for Vector T {
 }
 
 ## `xs[i]`: the element, or IndexError when out of range. O(log32 n).
-impl Index i32 T for Vector T {
-  fn get(self: Self, idx: i32) -> !T {
+impl Index i64 T for Vector T {
+  fn get(self: Self, idx: i64) -> !T {
     if idx < 0 || idx >= self.count { return IndexError { index: idx, length: self.count } }
     vector_chunk_at(self, idx).read_slot(idx .& 31)
   }
@@ -527,7 +527,7 @@ impl Eq for Vector T where T: Eq {
 ## Hashes the length and each element in order. O(n).
 impl Hash for Vector T where T: Hash {
   fn hash(self: Self, hasher: Hasher) -> void {
-    hasher.write_i32(self.count)
+    hasher.write_i32(self.count as i32)
     vector_visit_range(self, 0, self.count, fn(value: T) -> void { value.hash(hasher) })
   }
 }

@@ -30,7 +30,7 @@ methods LazySeq T {
   }
 
   ## Pulls every remaining element. O(n) the first time, O(1) after.
-  fn len(self: Self) -> i32 {
+  fn len(self: Self) -> i64 {
     self.ensure_all()
     self.cache.len()
   }
@@ -40,7 +40,7 @@ methods LazySeq T {
   }
 
   ## O(1) once cached; pulls up to `index` otherwise.
-  fn get(self: Self, index: i32) -> ?T {
+  fn get(self: Self, index: i64) -> ?T {
     if index < 0 { return nil }
     self.ensure_index(index)
     self.cache.get(index)
@@ -88,7 +88,7 @@ methods LazySeq T {
     result
   }
 
-  fn take(self: Self, count: i32) -> Array T {
+  fn take(self: Self, count: i64) -> Array T {
     if count <= 0 { return Array.new() }
     self.ensure_index(count - 1)
     result := Array.new();
@@ -134,7 +134,7 @@ methods LazySeq T {
     }
   }
 
-  fn ensure_index(self: Self, index: i32) -> ?T {
+  fn ensure_index(self: Self, index: i64) -> ?T {
     if index < self.cache.len() {
       return self.cache.get(index)
     }

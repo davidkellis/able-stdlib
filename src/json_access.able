@@ -82,7 +82,7 @@ fn integer_of(value: ?JsonValue) -> ?i64 {
 
 methods JsonObject {
   ## The number of entries. O(1).
-  fn len(self: Self) -> i32 { self.object_entries.len() }
+  fn len(self: Self) -> i64 { self.object_entries.len() }
 
   ## The value for `key`, or nil. O(n) in the number of entries.
   fn get(self: Self, key: String) -> ?JsonValue {
@@ -157,15 +157,15 @@ methods JsonObject {
 
 methods JsonArray {
   ## The number of elements. O(1).
-  fn len(self: Self) -> i32 { self.array_values.len() }
+  fn len(self: Self) -> i64 { self.array_values.len() }
 
   ## The element at `index`, or nil. O(1).
-  fn get(self: Self, index: i32) -> ?JsonValue {
+  fn get(self: Self, index: i64) -> ?JsonValue {
     self.array_values.get(index)
   }
 
   ## The number at `index` as an f64; integers convert. O(1).
-  fn number(self: Self, index: i32) -> !f64 {
+  fn number(self: Self, index: i64) -> !f64 {
     value := self.get(index)
     if value == nil { return JsonError { message: `missing JSON number at index ${index}` } }
     number_of(value) match {
@@ -176,7 +176,7 @@ methods JsonArray {
 
   ## The integer at `index` as an i64; a float with an integral value is
   ## accepted. O(1).
-  fn integer(self: Self, index: i32) -> !i64 {
+  fn integer(self: Self, index: i64) -> !i64 {
     value := self.get(index)
     if value == nil { return JsonError { message: `missing JSON integer at index ${index}` } }
     integer_of(value) match {
@@ -186,7 +186,7 @@ methods JsonArray {
   }
 
   ## The string at `index`. O(1).
-  fn string(self: Self, index: i32) -> !String {
+  fn string(self: Self, index: i64) -> !String {
     self.get(index) match {
       case JsonString { string_value } => string_value,
       case nil => JsonError { message: `missing JSON string at index ${index}` },
@@ -195,7 +195,7 @@ methods JsonArray {
   }
 
   ## The bool at `index`. O(1).
-  fn bool(self: Self, index: i32) -> !bool {
+  fn bool(self: Self, index: i64) -> !bool {
     self.get(index) match {
       case JsonBool { bool_value } => bool_value,
       case nil => JsonError { message: `missing JSON bool at index ${index}` },
@@ -204,7 +204,7 @@ methods JsonArray {
   }
 
   ## The array at `index`. O(1).
-  fn array(self: Self, index: i32) -> !JsonArray {
+  fn array(self: Self, index: i64) -> !JsonArray {
     self.get(index) match {
       case value: JsonArray => value,
       case nil => JsonError { message: `missing JSON array at index ${index}` },
@@ -213,7 +213,7 @@ methods JsonArray {
   }
 
   ## The object at `index`. O(1).
-  fn object(self: Self, index: i32) -> !JsonObject {
+  fn object(self: Self, index: i64) -> !JsonObject {
     self.get(index) match {
       case value: JsonObject => value,
       case nil => JsonError { message: `missing JSON object at index ${index}` },

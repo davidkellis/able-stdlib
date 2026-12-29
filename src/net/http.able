@@ -66,7 +66,7 @@ methods Headers {
   fn new() -> Headers { Headers { entries: Array.new(), keys: Array.new() } }
 
   ## The number of fields (repeats count). O(1).
-  fn len(self: Self) -> i32 { self.entries.len() }
+  fn len(self: Self) -> i64 { self.entries.len() }
 
   ## True when there are no fields. O(1).
   fn is_empty(self: Self) -> bool { self.entries.is_empty() }
@@ -319,7 +319,7 @@ private fn ascii_lowercase(text: String) -> String {
   String.from_bytes_unchecked(out)
 }
 
-private fn bytes_text(bytes: Array u8, start: i32, end: i32) -> String {
+private fn bytes_text(bytes: Array u8, start: i64, end: i64) -> String {
   out: Array u8 := Array.with_capacity(end - start)
   index := start
   while index < end {

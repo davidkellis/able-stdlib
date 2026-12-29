@@ -53,7 +53,7 @@ describe("String methods") { suite =>
     text := s("a😀é")
     chars := text.chars() as SizedIterator char
     other := text.chars() as SizedIterator char
-    expect(chars.size()).to(eq(3_u64))
+    expect(chars.size()).to(eq(3))
     chars.next() match {
       case value: char => expect(value).to(eq('a')),
       case _: IteratorEnd => { raise RaisedText { message: "missing ASCII scalar" } }
@@ -62,16 +62,16 @@ describe("String methods") { suite =>
       case value: char => expect(value).to(eq('😀')),
       case _: IteratorEnd => { raise RaisedText { message: "missing supplementary scalar" } }
     }
-    expect(chars.size()).to(eq(1_u64))
-    expect(other.size()).to(eq(3_u64))
+    expect(chars.size()).to(eq(1))
+    expect(other.size()).to(eq(3))
     chars.next() match {
       case value: char => expect(value).to(eq('é')),
       case _: IteratorEnd => { raise RaisedText { message: "missing BMP scalar" } }
     }
-    expect(chars.size()).to(eq(0_u64))
+    expect(chars.size()).to(eq(0))
     other.close()
     other.close()
-    expect(other.size()).to(eq(0_u64))
+    expect(other.size()).to(eq(0))
     other.next() match {
       case _: IteratorEnd => {},
       case _: char => { raise RaisedText { message: "closed iterator returned a scalar" } }

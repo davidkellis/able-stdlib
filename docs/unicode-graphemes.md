@@ -14,7 +14,7 @@ state machine follows UAX #29 revision 45. Classifiers use primitive decision
 trees and algorithmic Hangul syllable categories, without allocating a table
 per call. Regeneration reproduces all frozen outputs.
 
-`SizedIterator T : Iterator T` adds a non-consuming `size() -> u64` capability.
+`SizedIterator T : Iterator T` adds a non-consuming `size() -> i64` capability.
 All six byte/scalar/grapheme cursor implementations support it. Repeated size
 queries preserve the cursor; close makes the remaining count zero. Scalar and
 grapheme size scan remaining bytes without cloning them. Ordinary generators

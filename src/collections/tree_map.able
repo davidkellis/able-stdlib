@@ -23,7 +23,7 @@ import able.collections.sorted_tree.{
 ## it leaves the iteration's results unspecified.
 struct TreeMap K V where K: Ord {
   root: SortedNode K V,
-  size: i32
+  size: i64
 }
 
 methods TreeMap K V where K: Ord {
@@ -39,7 +39,7 @@ methods TreeMap K V where K: Ord {
   }
 
   ## The number of entries. O(1).
-  fn len(self: Self) -> i32 { self.size }
+  fn len(self: Self) -> i64 { self.size }
 
   ## O(1).
   fn is_empty(self: Self) -> bool { self.size == 0 }
@@ -143,7 +143,7 @@ impl Map K V for TreeMap K V where K: Ord {
   fn set(self: Self, key: K, value: V) -> void { tree_map_set(self, key, value) }
   fn remove(self: Self, key: K) -> ?V { tree_map_remove(self, key) }
   fn contains(self: Self, key: K) -> bool { sorted_contains(self.root, key) }
-  fn len(self: Self) -> i32 { self.size }
+  fn len(self: Self) -> i64 { self.size }
 }
 
 impl Default for TreeMap K V where K: Ord {

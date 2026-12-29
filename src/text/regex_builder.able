@@ -102,7 +102,7 @@ fn regex_builder_clone_ranges(values: Array RegexCharRange) -> Array RegexCharRa
   result
 }
 
-fn regex_builder_shift_expression(expression: RegexExpression, offset: i32) -> RegexExpression {
+fn regex_builder_shift_expression(expression: RegexExpression, offset: i64) -> RegexExpression {
   if offset == 0 { return expression }
   expression.node match {
     case RegexEmptyExpression {} => expression,

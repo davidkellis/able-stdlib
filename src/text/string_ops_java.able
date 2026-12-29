@@ -106,7 +106,7 @@ extern java fn string_pad(value: String, width: i64, fill: char, at_start: bool)
   return out.toString();
 }
 
-extern java fn string_split_limit(value: String, delimiter: String, max_parts: i32) -> Array String {
+extern java fn string_split_limit(value: String, delimiter: String, max_parts: i64) -> Array String {
   java.util.ArrayList<String> parts = new java.util.ArrayList<>();
   int width = delimiter.length();
   int start = 0;

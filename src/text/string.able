@@ -13,7 +13,7 @@ import able.kernel.{__able_String_from_builtin, __able_String_to_builtin, __able
 ## (UTF-8 bytes), `_chars` (Unicode scalar values) or `_graphemes`.
 struct String {
   utf8: Array u8,
-  utf8_len: i32
+  utf8_len: i64
 }
 
 ## One extended grapheme cluster (a user-perceived character).
@@ -29,44 +29,44 @@ struct StringBuilder {
 }
 private struct StringBytesIter {
   bytes: Array u8,
-  offset: i32,
-  len_bytes: i32
+  offset: i64,
+  len_bytes: i64
 }
 private struct StringCharsIter {
   bytes: Array u8,
-  offset: i32,
-  len_bytes: i32
+  offset: i64,
+  len_bytes: i64
 }
 private struct StringGraphemesIter {
   bytes: Array u8,
-  offset: i32,
-  len_bytes: i32
+  offset: i64,
+  len_bytes: i64
 }
 private struct RawStringBytesIter {
   bytes: Array u8,
-  offset: i32,
-  len_bytes: i32
+  offset: i64,
+  len_bytes: i64
 }
 private struct RawStringCharsIter {
   bytes: Array u8,
-  offset: i32,
-  len_bytes: i32
+  offset: i64,
+  len_bytes: i64
 }
 private struct RawStringGraphemesIter {
   bytes: Array u8,
-  offset: i32,
-  len_bytes: i32
+  offset: i64,
+  len_bytes: i64
 }
 
 private struct Utf8DecodeResult {
   codepoint: char,
-  next_offset: i32
+  next_offset: i64
 }
 
 ## Invalid UTF-8 at byte `offset`.
 struct StringEncodingError {
   message: String,
-  offset: ?i32
+  offset: ?i64
 }
 
 impl Error for StringEncodingError {
@@ -106,7 +106,7 @@ methods String {
 
   ## A StringBuilder holding a copy of this string's bytes. O(n).
   fn to_builder(self: Self) -> StringBuilder {
-    builder := StringBuilder.with_capacity_bytes(self.len_bytes() as i32)
+    builder := StringBuilder.with_capacity_bytes(self.len_bytes())
     builder.push_bytes(__able_String_from_builtin(self))
     builder
   }
@@ -164,26 +164,22 @@ private fn unwrap_string(value: String) -> String {
   value.to_builtin() match { case err: Error => { raise err }, case text: String => text }
 }
 
-private fn to_u64(value: i32) -> u64 {
-  if value <= 0 { 0_u64 } else { value as u64 }
-}
-
 methods String {
   ## Number of UTF-8 bytes. O(n) (the JVM counts UTF-16 units).
-  fn len_bytes(self: Self) -> u64 {
-    string_byte_length(self) as u64
+  fn len_bytes(self: Self) -> i64 {
+    string_byte_length(self)
   }
 
   ## Number of chars (Unicode scalar values). O(n).
-  fn len_chars(self: Self) -> u64 {
+  fn len_chars(self: Self) -> i64 {
     bytes := validated_bytes(self)
-    to_u64(count_chars(bytes, bytes.len()))
+    count_chars(bytes, bytes.len())
   }
 
   ## Number of extended grapheme clusters (user-perceived characters). O(n).
-  fn len_graphemes(self: Self) -> u64 {
+  fn len_graphemes(self: Self) -> i64 {
     bytes := validated_bytes(self)
-    to_u64(count_graphemes(bytes, bytes.len()))
+    count_graphemes(bytes, bytes.len())
   }
 
   fn iterator(self: Self) -> (Iterator u8) {
@@ -329,7 +325,7 @@ impl Clone for Grapheme {
 }
 
 methods Grapheme {
-  fn len_bytes(self: Self) -> u64 { to_u64(self.utf8.len()) }
+  fn len_bytes(self: Self) -> i64 { self.utf8.len() }
   fn bytes(self: Self) -> Array u8 { self.utf8.clone() }
   fn as_string(self: Self) -> String { __able_String_to_builtin(self.utf8.clone()) }
 }
@@ -339,7 +335,7 @@ methods StringBuilder {
   fn new() -> StringBuilder { StringBuilder { buffer: Array.with_capacity(0) } }
 
   ## An empty builder with room for `capacity` bytes. O(capacity).
-  fn with_capacity_bytes(capacity: i32) -> StringBuilder {
+  fn with_capacity_bytes(capacity: i64) -> StringBuilder {
     StringBuilder { buffer: Array.with_capacity(capacity) }
   }
 
@@ -374,7 +370,7 @@ methods StringBuilder {
   }
 
   ## Number of bytes appended so far. O(1).
-  fn len_bytes(self: Self) -> u64 { to_u64(self.buffer.len()) }
+  fn len_bytes(self: Self) -> i64 { self.buffer.len() }
 
   ## The built String, or StringEncodingError when the bytes are not valid
   ## UTF-8. O(n).
@@ -429,7 +425,7 @@ impl SizedIterator u8 for RawStringBytesIter {
     }
   }
 
-  fn size(self: Self) -> u64 { to_u64(self.len_bytes - self.offset) }
+  fn size(self: Self) -> i64 { self.len_bytes - self.offset }
   fn close(self: Self) -> void { self.offset = self.len_bytes }
 }
 
@@ -452,7 +448,7 @@ impl SizedIterator u8 for StringBytesIter {
     }
   }
 
-  fn size(self: Self) -> u64 { to_u64(self.len_bytes - self.offset) }
+  fn size(self: Self) -> i64 { self.len_bytes - self.offset }
   fn close(self: Self) -> void { self.offset = self.len_bytes }
 }
 
@@ -482,7 +478,7 @@ impl SizedIterator char for RawStringCharsIter {
     }
   }
 
-  fn size(self: Self) -> u64 { remaining_chars(self.bytes, self.offset, self.len_bytes) }
+  fn size(self: Self) -> i64 { remaining_chars(self.bytes, self.offset, self.len_bytes) }
   fn close(self: Self) -> void { self.offset = self.len_bytes }
 }
 
@@ -509,7 +505,7 @@ impl SizedIterator char for StringCharsIter {
     }
   }
 
-  fn size(self: Self) -> u64 { remaining_chars(self.bytes, self.offset, self.len_bytes) }
+  fn size(self: Self) -> i64 { remaining_chars(self.bytes, self.offset, self.len_bytes) }
   fn close(self: Self) -> void { self.offset = self.len_bytes }
 }
 
@@ -529,7 +525,7 @@ impl SizedIterator Grapheme for RawStringGraphemesIter {
     self.offset = end
     Grapheme { utf8: slice_bytes(self.bytes, start, end) }
   }
-  fn size(self: Self) -> u64 { remaining_graphemes(self.bytes, self.offset, self.len_bytes) }
+  fn size(self: Self) -> i64 { remaining_graphemes(self.bytes, self.offset, self.len_bytes) }
   fn close(self: Self) -> void { self.offset = self.len_bytes }
 }
 
@@ -552,7 +548,7 @@ impl SizedIterator Grapheme for StringGraphemesIter {
     self.offset = end
     Grapheme { utf8: slice_bytes(self.bytes, start, end) }
   }
-  fn size(self: Self) -> u64 { remaining_graphemes(self.bytes, self.offset, self.len_bytes) }
+  fn size(self: Self) -> i64 { remaining_graphemes(self.bytes, self.offset, self.len_bytes) }
   fn close(self: Self) -> void { self.offset = self.len_bytes }
 }
 
@@ -574,7 +570,7 @@ fn utf8_validate(bytes: Array u8) -> ?StringEncodingError {
   nil
 }
 
-fn utf8_decode(bytes: Array u8, offset: i32, length: i32) -> Utf8DecodeResult | StringEncodingError {
+fn utf8_decode(bytes: Array u8, offset: i64, length: i64) -> Utf8DecodeResult | StringEncodingError {
   if offset >= length {
     return encoding_error("unexpected end of UTF-8 sequence", offset)
   }
@@ -609,12 +605,12 @@ fn utf8_decode(bytes: Array u8, offset: i32, length: i32) -> Utf8DecodeResult | 
 
 fn decode_multibyte(
   bytes: Array u8,
-  start: i32,
-  length: i32,
+  start: i64,
+  length: i64,
   initial: i32,
   required_continuations: i32,
   min_value: i32,
-  offset: i32,
+  offset: i64,
   max_value: i32
 ) -> Utf8DecodeResult | StringEncodingError {
   codepoint := initial
@@ -659,11 +655,11 @@ fn decode_multibyte(
   }
 }
 
-fn read_byte(bytes: Array u8, idx: i32) -> ?u8 {
+fn read_byte(bytes: Array u8, idx: i64) -> ?u8 {
   bytes.get(idx)
 }
 
-fn slice_bytes(bytes: Array u8, start: i32, end: i32) -> Array u8 {
+fn slice_bytes(bytes: Array u8, start: i64, end: i64) -> Array u8 {
   length := end - start
   if length <= 0 {
     return Array.with_capacity(0)
@@ -707,13 +703,13 @@ fn char_to_utf8(value: char) -> Array u8 {
   bytes
 }
 
-fn encoding_error(message: String, offset: ?i32) -> StringEncodingError {
+fn encoding_error(message: String, offset: ?i64) -> StringEncodingError {
   StringEncodingError { message, offset }
 }
 
-fn count_chars(bytes: Array u8, length: i32) -> i32 {
-  idx := 0
-  count := 0
+fn count_chars(bytes: Array u8, length: i64) -> i64 {
+  idx: i64 := 0
+  count: i64 := 0
   loop {
     if idx >= length { break }
     utf8_decode(bytes, idx, length) match {
@@ -727,6 +723,6 @@ fn count_chars(bytes: Array u8, length: i32) -> i32 {
   count
 }
 
-fn count_graphemes(bytes: Array u8, length: i32) -> i32 {
-  remaining_graphemes(bytes, 0, length) as i32
+fn count_graphemes(bytes: Array u8, length: i64) -> i64 {
+  remaining_graphemes(bytes, 0, length)
 }

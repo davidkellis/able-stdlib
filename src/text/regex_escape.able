@@ -49,11 +49,11 @@ fn regex_flags_copy(flags: RegexParseFlags) -> RegexParseFlags {
   }
 }
 
-struct RegexEscapeChar { value: char, next: i32 }
+struct RegexEscapeChar { value: char, next: i64 }
 ## A class escape: `ranges` (sorted, disjoint scalars), or their complement
 ## when `negated`.
-struct RegexEscapeClass { ranges: Array RegexCharRange, negated: bool, next: i32 }
-struct RegexEscapeAssertion { atom: RegexAtom, next: i32 }
+struct RegexEscapeClass { ranges: Array RegexCharRange, negated: bool, next: i64 }
+struct RegexEscapeAssertion { atom: RegexAtom, next: i64 }
 
 union RegexEscape = RegexEscapeChar | RegexEscapeClass | RegexEscapeAssertion
 
@@ -133,7 +133,7 @@ fn regex_ranges_from_flat(flat: Array i32) -> Array RegexCharRange {
 ## class escape. ASCII `\W` lists, under case folding, the scalars whose
 ## fold cycle meets `\w` (see `regex_word_ranges`) so that in a bracket class
 ## its complement stays disjoint from `\w`.
-fn regex_perl_class(letter: i32, flags: RegexParseFlags, next: i32) -> ?RegexEscapeClass {
+fn regex_perl_class(letter: i32, flags: RegexParseFlags, next: i64) -> ?RegexEscapeClass {
   if letter == 100 || letter == 68 {
     ranges := if flags.unicode { regex_ranges_from_flat(unicode_digit_ranges()) } else { regex_digit_ranges() }
     return RegexEscapeClass { ranges, negated: letter == 68, next }
@@ -164,7 +164,7 @@ fn regex_property_name_allowed(name: String) -> bool {
 ## `p` or `P`; `source` is the backslash.
 fn parse_regex_property_escape(
   chars: Array RegexCodePoint,
-  start: i32,
+  start: i64,
   source: RegexCodePoint
 ) -> RegexEscapeClass | RegexInvalidPattern {
   negated := regex_char_codepoint(chars.read_slot(start).value) == 80
@@ -203,7 +203,7 @@ fn parse_regex_property_escape(
 }
 
 ## The pattern text of `chars[first .. end)`.
-fn regex_codepoints_text(chars: Array RegexCodePoint, first: i32, end: i32) -> String {
+fn regex_codepoints_text(chars: Array RegexCodePoint, first: i64, end: i64) -> String {
   builder := StringBuilder.with_capacity_bytes(end - first)
   idx := first
   while idx < end {
@@ -229,7 +229,7 @@ fn regex_is_ascii_alnum(codepoint: i32) -> bool {
     (codepoint >= 97 && codepoint <= 122)
 }
 
-fn regex_scalar_escape(value: i32, next: i32, source: RegexCodePoint, last: RegexCodePoint) -> RegexEscapeChar | RegexInvalidPattern {
+fn regex_scalar_escape(value: i32, next: i64, source: RegexCodePoint, last: RegexCodePoint) -> RegexEscapeChar | RegexInvalidPattern {
   if value > 0x10FFFF || (value >= 0xD800 && value <= 0xDFFF) {
     return invalid_pattern("escape names an invalid Unicode scalar", source.start, last.end)
   }
@@ -237,7 +237,7 @@ fn regex_scalar_escape(value: i32, next: i32, source: RegexCodePoint, last: Rege
 }
 
 ## `\x{H...}` (one to six hex digits) or `\xHH` (exactly two). `start` indexes the `x`.
-fn parse_regex_hex_escape(chars: Array RegexCodePoint, start: i32, source: RegexCodePoint) -> RegexEscapeChar | RegexInvalidPattern {
+fn parse_regex_hex_escape(chars: Array RegexCodePoint, start: i64, source: RegexCodePoint) -> RegexEscapeChar | RegexInvalidPattern {
   idx := start + 1
   if idx < chars.len() && regex_char_codepoint(chars.read_slot(idx).value) == 123 {
     idx = idx + 1
@@ -274,7 +274,7 @@ fn parse_regex_hex_escape(chars: Array RegexCodePoint, start: i32, source: Regex
 }
 
 ## `\0` followed by up to two more octal digits. `start` indexes the `0`.
-fn parse_regex_octal_escape(chars: Array RegexCodePoint, start: i32) -> RegexEscapeChar {
+fn parse_regex_octal_escape(chars: Array RegexCodePoint, start: i64) -> RegexEscapeChar {
   value := 0
   idx := start + 1
   loop {
@@ -302,7 +302,7 @@ fn regex_control_escape(letter: i32) -> i32 {
 ## folded complement for ASCII `\W`.
 fn parse_regex_escape(
   chars: Array RegexCodePoint,
-  start: i32,
+  start: i64,
   in_class: bool,
   flags: RegexParseFlags
 ) -> RegexEscape | RegexInvalidPattern | RegexUnsupportedFeature {

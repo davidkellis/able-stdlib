@@ -17,7 +17,7 @@ struct Trickle {
 }
 
 impl Reader for Trickle {
-  fn read(self: Self, into: Array u8, max: i32) -> !i32 {
+  fn read(self: Self, into: Array u8, max: i64) -> !i64 {
     self.inner.read(into, if max < 2 { max } else { 2 })
   }
 }
@@ -162,7 +162,7 @@ describe("able.io streams") { suite =>
       expect(lines.len()).to(eq(1000))
       expect(lines.read_slot(999)).to(eq("line 999"))
       stream := Stream.new(fs.open(target, fs.read_only(), nil)!)
-      expect(stream.read_to_string()!.len_bytes()).to(eq(fs.stat(target)!.size as u64))
+      expect(stream.read_to_string()!.len_bytes()).to(eq(fs.stat(target)!.size))
       stream.close()!
       closed_again := stream.close() match { case IOError { kind: Closed } => true, case _ => false }
       expect(closed_again).to(be_truthy())

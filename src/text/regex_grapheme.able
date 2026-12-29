@@ -35,7 +35,7 @@ fn regex_cluster_starts(text: String, values: Array RegexCodePoint) -> Array boo
   boundary := 0
   idx := 0
   for cluster in text.graphemes() {
-    boundary = boundary + (cluster.len_bytes() as i32)
+    boundary = boundary + cluster.len_bytes()
     first := true
     while idx < values.len() && values.read_slot(idx).start < boundary {
       starts.push(first)
@@ -53,7 +53,7 @@ fn regex_needed_cluster_starts(index: RegexNFAIndex, text: String, values: Array
 }
 
 ## The cluster bits for the position before scalar `idx`.
-fn regex_cluster_mask_at(cluster_starts: Array bool, idx: i32) -> i32 {
+fn regex_cluster_mask_at(cluster_starts: Array bool, idx: i64) -> i32 {
   if idx >= cluster_starts.len() || cluster_starts.read_slot(idx) { REGEX_CLUSTER_BOUNDARY } else { REGEX_CLUSTER_INSIDE }
 }
 
@@ -68,7 +68,7 @@ fn regex_position_mask_at(
   index: RegexNFAIndex,
   values: Array RegexCodePoint,
   cluster_starts: Array bool,
-  idx: i32
+  idx: i64
 ) -> i32 {
   mask := if index.uses_word { regex_word_mask_at(values, idx) } else { 0 }
   if index.uses_clusters { mask + regex_cluster_mask_at(cluster_starts, idx) } else { mask }

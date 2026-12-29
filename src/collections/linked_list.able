@@ -21,7 +21,7 @@ struct LinkedListIterator T {
 struct LinkedList T {
   head: ?ListNode T,
   tail: ?ListNode T,
-  length: i32
+  length: i64
 }
 
 methods LinkedList T {
@@ -37,7 +37,7 @@ methods LinkedList T {
   }
 
   ## O(1).
-  fn len(self: Self) -> i32 { self.length }
+  fn len(self: Self) -> i64 { self.length }
 
   fn is_empty(self: Self) -> bool { self.length == 0 }
 
@@ -206,7 +206,7 @@ impl Eq for LinkedList T where T: Eq {
 
 impl Hash for LinkedList T where T: Hash {
   fn hash(self: Self, hasher: Hasher) -> void {
-    hasher.write_i32(self.length)
+    hasher.write_i32(self.length as i32)
     current := self.head
     loop {
       current match {

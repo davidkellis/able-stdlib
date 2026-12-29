@@ -19,13 +19,13 @@ position reached. Go runtimes currently copy the receiver's bytes once per call
 
 | Method | Result | Go runtimes | JVM |
 | --- | --- | --- | --- |
-| `len_bytes()` | `u64` | O(n) | O(n) |
-| `len_chars()` | `u64` | O(n) | O(n) |
-| `len_graphemes()` | `u64` | O(n) segmentation | O(n) segmentation |
-| `index_of_bytes(needle)` / `last_index_of_bytes` | `?u64` | O(n * m) worst, O(n) typical | search + O(p) to add up UTF-8 widths |
-| `index_of_chars(needle)` / `last_index_of_chars` | `?u64` | search + O(p) count | search + O(p) count (O(1) for Latin-1) |
-| `index_of_graphemes(needle)` | `?u64` | search + O(p) segmentation | same |
-| `last_index_of_graphemes(needle)` | `?u64` | search + O(n) segmentation, O(n) space | same |
+| `len_bytes()` | `i64` | O(n) | O(n) |
+| `len_chars()` | `i64` | O(n) | O(n) |
+| `len_graphemes()` | `i64` | O(n) segmentation | O(n) segmentation |
+| `index_of_bytes(needle)` / `last_index_of_bytes` | `?i64` | O(n * m) worst, O(n) typical | search + O(p) to add up UTF-8 widths |
+| `index_of_chars(needle)` / `last_index_of_chars` | `?i64` | search + O(p) count | search + O(p) count (O(1) for Latin-1) |
+| `index_of_graphemes(needle)` | `?i64` | search + O(p) segmentation | same |
+| `last_index_of_graphemes(needle)` | `?i64` | search + O(n) segmentation, O(n) space | same |
 | `substring_bytes(start, length?)` | `!String` | O(k) | O(start + k) |
 | `substring_chars(start, length?)` | `!String` | O(start + k) | O(start + k), O(k) for Latin-1 |
 | `substring_graphemes(start, length?)` | `!String` | O(start + k) segmentation | same |
@@ -52,6 +52,6 @@ Rules shared by every unit:
 | --- | --- |
 | `index_of(needle)` (chars) | `index_of_chars`, plus `index_of_bytes`, `index_of_graphemes` |
 | `last_index_of(needle)` (chars) | `last_index_of_chars`, plus `_bytes`, `_graphemes` |
-| `substring(start: i32, length: ?i32)` (chars), `subString` | `substring_chars(start: u64, length: ?u64)`, plus `_bytes`, `_graphemes` |
+| `substring(start: i32, length: ?i32)` (chars), `subString` | `substring_chars(start: i64, length: ?i64)`, plus `_bytes`, `_graphemes` |
 | `pad_start(width, fill?)`, `pad_end` (chars) | `pad_start_chars`, `pad_end_chars` |
 | `StringBuilder.with_capacity(capacity)` (bytes) | `StringBuilder.with_capacity_bytes` |

@@ -124,7 +124,7 @@ describe("able.io.glob matching") { suite =>
     expect({ => Glob.parse("")!! }).to(raise_error_with_message("invalid glob pattern \"\": it names no file"))
     expect({ => Glob.parse("/")!! }).to(raise_error_with_message("invalid glob pattern \"/\": it names no file"))
     expect({ => Glob.parse("{/a,b}")!! }).to(raise_error_with_message("invalid glob pattern \"{/a,b}\": it mixes absolute and relative alternatives"))
-    many := "{0,1,2,3,4,5,6,7,8,9}".repeat(3_u64)
+    many := "{0,1,2,3,4,5,6,7,8,9}".repeat(3)
     expect(Glob.parse(many)!.matches("905")).to(eq(true))
     expect({ => Glob.parse(`${many}{a,b}`)!! }).to(raise_error_with_message(`invalid glob pattern "${many}{a,b}": more than 1000 alternatives`))
   }

@@ -45,7 +45,7 @@ fn parse(text: String) -> !TomlTable {
 private struct TomlScope {
   table: TomlTable,
   slots: HashMap String TomlSlot,
-  origin: i32
+  origin: i64
 }
 
 ## What a key holds: with `scope`, a table that is still open (the last one of
@@ -55,7 +55,7 @@ private struct TomlSlot {
   tables: ?TomlArray
 }
 
-private fn new_scope(origin: i32) -> TomlScope {
+private fn new_scope(origin: i64) -> TomlScope {
   TomlScope { table: TomlTable.new(), slots: HashMap.new(), origin }
 }
 
@@ -65,7 +65,7 @@ methods TomlScope {
     self.table.table_entries.push(TomlEntry { key, entry_value: value })
   }
 
-  private fn add_scope(self: Self, key: String, origin: i32) -> TomlScope {
+  private fn add_scope(self: Self, key: String, origin: i64) -> TomlScope {
     scope := new_scope(origin)
     self.slots.set(key, TomlSlot { scope, tables: nil })
     self.table.table_entries.push(TomlEntry { key, entry_value: scope.table })
@@ -76,11 +76,11 @@ methods TomlScope {
 ## A cursor over the UTF-8 bytes of the text.
 private struct TomlParser {
   bytes: Array u8,
-  at: i32,
+  at: i64,
   root: TomlScope,
   current: TomlScope,
   ## Tables and arrays around the cursor.
-  depth: i32
+  depth: i64
 }
 
 methods TomlParser {
@@ -124,7 +124,7 @@ methods TomlParser {
     void
   }
 
-  private fn open_table(self: Self, parent: TomlScope, key: String, start: i32) -> !TomlScope {
+  private fn open_table(self: Self, parent: TomlScope, key: String, start: i64) -> !TomlScope {
     slot := parent.slots.get(key) or { return parent.add_scope(key, TOML_HEADER) }
     if slot.tables == nil {
       if scope: TomlScope = slot.scope {
@@ -137,7 +137,7 @@ methods TomlParser {
     self.fail_at(start, `"${key}" is already defined`)
   }
 
-  private fn open_array(self: Self, parent: TomlScope, key: String, start: i32) -> !TomlScope {
+  private fn open_array(self: Self, parent: TomlScope, key: String, start: i64) -> !TomlScope {
     scope := new_scope(TOML_HEADER)
     parent.slots.get(key) match {
       case nil => {
@@ -219,7 +219,7 @@ methods TomlParser {
     array
   }
 
-  private fn descend(self: Self, depth: i32) -> !void {
+  private fn descend(self: Self, depth: i64) -> !void {
     if depth > TOML_MAX_DEPTH { return self.fail("nested too deeply") }
     self.depth = depth
     void
@@ -311,7 +311,7 @@ methods TomlParser {
 
   ## Skips the opening quotes and a line end right after them; returns where
   ## the string starts.
-  private fn open_multiline(self: Self) -> i32 {
+  private fn open_multiline(self: Self) -> i64 {
     start := self.at
     self.at = self.at + 3
     if self.at_line_end() { self.skip_line_end() }
@@ -333,7 +333,7 @@ methods TomlParser {
   }
 
   ## The next byte of a multi-line string. Line ends are kept as written.
-  private fn multiline_byte(self: Self, start: i32) -> !i32 {
+  private fn multiline_byte(self: Self, start: i64) -> !i32 {
     byte := self.peek()
     if byte == TOML_END { return self.fail_at(start, "the string is not closed") }
     if is_control(byte) && !self.at_line_end() { return self.fail("control characters are not allowed in a string") }
@@ -418,7 +418,7 @@ methods TomlParser {
     }
   }
 
-  private fn number(self: Self, start: i32, text: String) -> !TomlValue {
+  private fn number(self: Self, start: i64, text: String) -> !TomlValue {
     stop := self.at
     digits := StringBuilder.new()
     radix := if self.byte_at(start) != 48 { 10 } else {
@@ -461,7 +461,7 @@ methods TomlParser {
     }
   }
 
-  private fn integer_from(self: Self, start: i32, text: String, parsed: !i64) -> !TomlValue {
+  private fn integer_from(self: Self, start: i64, text: String, parsed: !i64) -> !TomlValue {
     parsed match {
       case integer_value: i64 => TomlInteger { integer_value },
       case _: Error => self.fail_at(start, `the integer "${text}" does not fit in 64 bits`)
@@ -482,7 +482,7 @@ methods TomlParser {
     }
   }
 
-  private fn date_or_datetime(self: Self, start: i32) -> !TomlValue {
+  private fn date_or_datetime(self: Self, start: i64) -> !TomlValue {
     self.at = start
     year := self.fixed_digits(4)
     if !self.take(45) { return self.bad_date(start) }
@@ -521,7 +521,7 @@ methods TomlParser {
   }
 
   ## The time of day at `from`, on an arbitrary date.
-  private fn clock(self: Self, start: i32, from: i32) -> !DateTime {
+  private fn clock(self: Self, start: i64, from: i64) -> !DateTime {
     self.at = from
     hour := self.fixed_digits(2)
     if hour < 0 || !self.take(58) { return self.bad_date(start) }
@@ -545,16 +545,16 @@ methods TomlParser {
     }
   }
 
-  private fn bad_date(self: Self, start: i32) -> TomlError { self.fail_at(start, "malformed date or time") }
+  private fn bad_date(self: Self, start: i64) -> TomlError { self.fail_at(start, "malformed date or time") }
 
   ## The value must stop here, not run on.
-  private fn end_scalar(self: Self, start: i32) -> !void {
+  private fn end_scalar(self: Self, start: i64) -> !void {
     if is_scalar_byte(self.peek()) { return self.bad_date(start) }
     void
   }
 
   ## The number made of exactly `count` digits here, or -1.
-  private fn fixed_digits(self: Self, count: i32) -> i32 {
+  private fn fixed_digits(self: Self, count: i64) -> i32 {
     if !self.is_digit_run(self.at, count) { return -1 }
     value := 0
     for _ in 0...count {
@@ -564,7 +564,7 @@ methods TomlParser {
     value
   }
 
-  private fn is_digit_run(self: Self, from: i32, count: i32) -> bool {
+  private fn is_digit_run(self: Self, from: i64, count: i64) -> bool {
     for index in 0...count {
       byte := self.byte_at(from + index)
       if byte < 48 || byte > 57 { return false }
@@ -574,7 +574,7 @@ methods TomlParser {
 
   ## ---- The cursor ----
 
-  private fn byte_at(self: Self, index: i32) -> i32 {
+  private fn byte_at(self: Self, index: i64) -> i32 {
     if index < self.bytes.len() { self.bytes.read_slot(index) as i32 } else { TOML_END }
   }
 
@@ -634,14 +634,14 @@ methods TomlParser {
     }
   }
 
-  private fn text_from(self: Self, start: i32) -> String {
+  private fn text_from(self: Self, start: i64) -> String {
     String.from_bytes_unchecked(self.bytes.slice(start, self.at)!!)
   }
 
   private fn fail(self: Self, reason: String) -> TomlError { self.fail_at(self.at, reason) }
 
   ## An error at a byte offset; counts its line and column. O(offset).
-  private fn fail_at(self: Self, offset: i32, reason: String) -> TomlError {
+  private fn fail_at(self: Self, offset: i64, reason: String) -> TomlError {
     line := 1
     column := 1
     index := 0

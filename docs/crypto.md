@@ -20,7 +20,7 @@ fn main() -> !void {
   letters := "abcdefghijkmnpqrstuvwxyz23456789".split("")
   password := StringBuilder.new()
   for _ in 0...12 {
-    password.push_string(letters.read_slot(random.int_in(0, letters.len() as i64) as i32))
+    password.push_string(letters.read_slot(random.int_in(0, letters.len())))
   }
   print(`${password.finish()!.len_chars()} characters`)
 }

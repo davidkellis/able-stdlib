@@ -92,7 +92,7 @@ describe("PersistentMap operations") { suite =>
     expect(ok).to(be_truthy())
     counted := 0
     for _entry in map { counted = counted + 1 }
-    expect(counted).to(eq(map.len()))
+    expect(counted as i64).to(eq(map.len()))
     ## Removing everything leaves an empty map equal to a new one.
     for key in keys { map = map.remove(key) }
     expect(map.len()).to(eq(0))

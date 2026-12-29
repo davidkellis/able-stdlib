@@ -17,8 +17,8 @@ import able.time.{DateTime}
 ## chars; both are 0 unless the error comes from `parse`.
 struct TomlError {
   reason: String,
-  line: i32,
-  column: i32
+  line: i64,
+  column: i64
 }
 
 impl Error for TomlError {
@@ -83,7 +83,7 @@ methods TomlTable {
   fn new() -> TomlTable { TomlTable { table_entries: [] } }
 
   ## The number of entries. O(1).
-  fn len(self: Self) -> i32 { self.table_entries.len() }
+  fn len(self: Self) -> i64 { self.table_entries.len() }
 
   ## The value for `key`, or nil. A dot in `key` is part of the name, not a
   ## path. O(n) in the number of entries.
@@ -131,37 +131,37 @@ methods TomlTable {
 
 methods TomlArray {
   ## The number of elements. O(1).
-  fn len(self: Self) -> i32 { self.array_values.len() }
+  fn len(self: Self) -> i64 { self.array_values.len() }
 
   ## The element at `index`, or nil. O(1).
-  fn get(self: Self, index: i32) -> ?TomlValue { self.array_values.get(index) }
+  fn get(self: Self, index: i64) -> ?TomlValue { self.array_values.get(index) }
 
   ## The string at `index`. This and the accessors below return TomlError
   ## when there is no such element or it has another type. O(1).
-  fn string(self: Self, index: i32) -> !String { as_string(self.get(index), index_place(index)) }
+  fn string(self: Self, index: i64) -> !String { as_string(self.get(index), index_place(index)) }
 
   ## The integer at `index`. O(1).
-  fn integer(self: Self, index: i32) -> !i64 { as_integer(self.get(index), index_place(index)) }
+  fn integer(self: Self, index: i64) -> !i64 { as_integer(self.get(index), index_place(index)) }
 
   ## The float at `index`; an integer converts, with rounding. O(1).
-  fn number(self: Self, index: i32) -> !f64 { as_number(self.get(index), index_place(index)) }
+  fn number(self: Self, index: i64) -> !f64 { as_number(self.get(index), index_place(index)) }
 
   ## The bool at `index`. O(1).
-  fn bool(self: Self, index: i32) -> !bool { as_bool(self.get(index), index_place(index)) }
+  fn bool(self: Self, index: i64) -> !bool { as_bool(self.get(index), index_place(index)) }
 
   ## The instant at `index`, in UTC, from a date-time with an offset. O(1).
-  fn datetime(self: Self, index: i32) -> !DateTime { as_datetime(self.get(index), index_place(index)) }
+  fn datetime(self: Self, index: i64) -> !DateTime { as_datetime(self.get(index), index_place(index)) }
 
   ## The array at `index`. O(1).
-  fn array(self: Self, index: i32) -> !TomlArray { as_array(self.get(index), index_place(index)) }
+  fn array(self: Self, index: i64) -> !TomlArray { as_array(self.get(index), index_place(index)) }
 
   ## The table at `index`. O(1).
-  fn table(self: Self, index: i32) -> !TomlTable { as_table(self.get(index), index_place(index)) }
+  fn table(self: Self, index: i64) -> !TomlTable { as_table(self.get(index), index_place(index)) }
 }
 
 private fn key_place(key: String) -> String { `key "${key}"` }
 
-private fn index_place(index: i32) -> String { `index ${index}` }
+private fn index_place(index: i64) -> String { `index ${index}` }
 
 private fn as_string(value: ?TomlValue, place: String) -> !String {
   value match {

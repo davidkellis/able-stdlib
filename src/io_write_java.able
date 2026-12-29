@@ -3,7 +3,7 @@ package io
 ## The JVM keeps a BufferedWriter's pending bytes in a host buffer, so text is
 ## encoded straight into it (one copy for ASCII text) instead of first into
 ## its own Array u8. Other targets keep the Able buffer.
-fn io_write_state(capacity: i32) -> ?IoHandle { nil }
+fn io_write_state(capacity: i64) -> ?IoHandle { nil }
 
 prelude java {
 final class AbleWriteBuffer {
@@ -41,8 +41,8 @@ final class AbleWriteBuffer {
 }
 }
 
-extern java fn io_write_state(capacity: i32) -> ?IoHandle {
-  return new AbleWriteBuffer(capacity);
+extern java fn io_write_state(capacity: i64) -> ?IoHandle {
+  return new AbleWriteBuffer(Math.clamp(capacity, 0, 0x7ffffff7));
 }
 
 ## Appends `text`, and a "\n" with `newline`; false (nothing written) when the
@@ -56,7 +56,7 @@ extern java fn io_java_put_bytes(state: IoHandle, bytes: Array u8) -> bool {
   return ((AbleWriteBuffer)state).putBytes(bytes);
 }
 
-extern java fn io_java_pending(state: IoHandle) -> i32 {
+extern java fn io_java_pending(state: IoHandle) -> i64 {
   return ((AbleWriteBuffer)state).used;
 }
 

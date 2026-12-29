@@ -25,9 +25,9 @@ import able.text.automata.{NFA, NFAEpsilon, NFAStartAnchor, NFAEndAnchor, NFALin
 ## is in the list, which clears in O(1) by moving to a new generation.
 struct RegexPikeThreads {
   states: Array i32,
-  starts: Array i32,
+  starts: Array i64,
   captures: Array (Array RegexCaptureTag),
-  used: i32,
+  used: i64,
   mark: Array i32,
   generation: i32
 }
@@ -37,7 +37,7 @@ struct RegexPikeThreads {
 struct RegexPikeStack {
   states: Array i32,
   captures: Array (Array RegexCaptureTag),
-  top: i32
+  top: i64
 }
 
 fn regex_pike_threads_new(state_count: i32) -> RegexPikeThreads {
@@ -86,7 +86,7 @@ fn regex_pike_push(stack: RegexPikeStack, state: i32, captures: Array RegexCaptu
   stack.top = stack.top + 1
 }
 
-fn regex_pike_append(threads: RegexPikeThreads, state: i32, start: i32, captures: Array RegexCaptureTag) -> void {
+fn regex_pike_append(threads: RegexPikeThreads, state: i32, start: i64, captures: Array RegexCaptureTag) -> void {
   threads.mark.write_slot(state, threads.generation)
   slot := threads.used
   if slot < threads.states.len() {
@@ -111,10 +111,10 @@ fn regex_pike_add(
   stack: RegexPikeStack,
   threads: RegexPikeThreads,
   state: i32,
-  start: i32,
+  start: i64,
   captures: Array RegexCaptureTag,
-  boundary: i32,
-  input_end: i32,
+  boundary: i64,
+  input_end: i64,
   at_line_start: bool,
   at_line_end: bool,
   word: i32
@@ -162,17 +162,17 @@ fn regex_pike_add(
 }
 
 ## Whether position `idx` starts a line: the text start or just after U+000A.
-fn regex_pike_line_start(values: Array RegexCodePoint, idx: i32) -> bool {
+fn regex_pike_line_start(values: Array RegexCodePoint, idx: i64) -> bool {
   idx == 0 || (idx > 0 && idx <= values.len() && regex_is_newline(values.read_slot(idx - 1).value))
 }
 
 ## Whether position `idx` ends a line: just before U+000A.
-fn regex_pike_line_end(values: Array RegexCodePoint, idx: i32) -> bool {
+fn regex_pike_line_end(values: Array RegexCodePoint, idx: i64) -> bool {
   idx < values.len() && regex_is_newline(values.read_slot(idx).value)
 }
 
 ## The leftmost-first match starting at or after byte `start`, with captures.
-fn regex_pike_find(search: RegexSearch, nfa: NFA, index: RegexNFAIndex, start: i32) -> ?RegexNFAMatch {
+fn regex_pike_find(search: RegexSearch, nfa: NFA, index: RegexNFAIndex, start: i64) -> ?RegexNFAMatch {
   values := search.values
   count := values.len()
   idx := regex_search_start_index(search, start)

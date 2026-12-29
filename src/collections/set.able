@@ -3,7 +3,7 @@ import able.core.iteration.{Iterable}
 
 ## A mutable set that iterates its values. Implementations choose their
 ## element requirements and costs (HashSet: Hash + Eq, O(1) expected;
-## TreeSet: Ord, sorted; BitSet: small non-negative i32). The relations with
+## TreeSet: Ord, sorted; BitSet: small non-negative i64). The relations with
 ## bodies are written once here in terms of `contains`; concrete sets may
 ## answer them faster.
 interface Set T for S : Iterable T {
@@ -12,7 +12,7 @@ interface Set T for S : Iterable T {
   ## Removes the value; true when it was present.
   fn remove(self: Self, value: T) -> bool;
   fn contains(self: Self, value: T) -> bool;
-  fn len(self: Self) -> i32;
+  fn len(self: Self) -> i64;
   fn clear(self: Self) -> void;
   fn is_empty(self: Self) -> bool { self.len() == 0 }
 

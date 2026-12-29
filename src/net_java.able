@@ -212,21 +212,21 @@ extern java fn net_java_tcp_accept(listener: IoHandle) -> !IoHandle {
 extern java fn net_java_tcp_connect(ip: String, port: i32, timeout_nanos: i64) -> !IoHandle {
   try { return AbleNet.connect(ip, port, timeout_nanos); } catch (Exception error) { throw host_error(AbleNet.encode(error)); }
 }
-extern java fn net_java_tcp_read(stream: IoHandle, max_bytes: i32) -> !Array u8 {
-  try { return AbleNet.read(stream, max_bytes); } catch (Exception error) { throw host_error(AbleNet.encode(error)); }
+extern java fn net_java_tcp_read(stream: IoHandle, max_bytes: i64) -> !Array u8 {
+  try { return AbleNet.read(stream, Math.clamp(max_bytes, 0, 0x7ffffff7)); } catch (Exception error) { throw host_error(AbleNet.encode(error)); }
 }
-extern java fn net_java_tcp_read_into(stream: IoHandle, buffer: Array u8) -> !i32 {
+extern java fn net_java_tcp_read_into(stream: IoHandle, buffer: Array u8) -> !i64 {
   try {
     AbleNet.Conn conn = (AbleNet.Conn) stream;
     if (conn.socket.isClosed()) throw new java.net.SocketException("Socket closed");
     return Math.max(0, conn.in.read(buffer));
   } catch (Exception error) { throw host_error(AbleNet.encode(error)); }
 }
-extern java fn net_java_tcp_write_range(stream: IoHandle, bytes: Array u8, start: i32, end: i32) -> !void {
+extern java fn net_java_tcp_write_range(stream: IoHandle, bytes: Array u8, start: i64, end: i64) -> !void {
   try {
     AbleNet.Conn conn = (AbleNet.Conn) stream;
     if (conn.socket.isClosed()) throw new java.net.SocketException("Socket closed");
-    conn.out.write(bytes, start, end - start);
+    conn.out.write(bytes, (int) start, (int) (end - start));
   } catch (Exception error) { throw host_error(AbleNet.encode(error)); }
 }
 extern java fn net_java_tcp_write(stream: IoHandle, bytes: Array u8) -> !void {
@@ -249,11 +249,11 @@ extern java fn net_peer_addr(handle: IoHandle) -> String { return AbleNet.peerAd
 extern java fn net_java_udp_bind(ip: String, port: i32) -> !IoHandle {
   try { return AbleNet.udpBind(ip, port); } catch (Exception error) { throw host_error(AbleNet.encode(error)); }
 }
-extern java fn net_java_udp_send_to(socket: IoHandle, bytes: Array u8, ip: String, port: i32) -> !i32 {
+extern java fn net_java_udp_send_to(socket: IoHandle, bytes: Array u8, ip: String, port: i32) -> !i64 {
   try { return AbleNet.udpSendTo(socket, bytes, ip, port); } catch (Exception error) { throw host_error(AbleNet.encode(error)); }
 }
-extern java fn net_java_udp_recv_from(socket: IoHandle, max_bytes: i32) -> !Array u8 {
-  try { return AbleNet.udpRecvFrom(socket, max_bytes); } catch (Exception error) { throw host_error(AbleNet.encode(error)); }
+extern java fn net_java_udp_recv_from(socket: IoHandle, max_bytes: i64) -> !Array u8 {
+  try { return AbleNet.udpRecvFrom(socket, Math.clamp(max_bytes, 0, 0x7ffffff7)); } catch (Exception error) { throw host_error(AbleNet.encode(error)); }
 }
 
 ## The NetError a Java bridge failure encodes as "Kind<TAB>message".
@@ -305,14 +305,14 @@ private fn net_tcp_accept(listener: IoHandle) -> NetError | IoHandle { net_java_
 private fn net_tcp_connect(ip: String, port: i32, timeout_nanos: i64) -> NetError | IoHandle {
   net_java_handle(net_java_tcp_connect(ip, port, timeout_nanos))
 }
-private fn net_tcp_read(stream: IoHandle, max_bytes: i32) -> NetError | Array u8 { net_java_bytes(net_java_tcp_read(stream, max_bytes)) }
-private fn net_tcp_read_into(stream: IoHandle, buffer: Array u8) -> NetError | i32 {
+private fn net_tcp_read(stream: IoHandle, max_bytes: i64) -> NetError | Array u8 { net_java_bytes(net_java_tcp_read(stream, max_bytes)) }
+private fn net_tcp_read_into(stream: IoHandle, buffer: Array u8) -> NetError | i64 {
   net_java_tcp_read_into(stream, buffer) match {
     case error: Error => net_java_error(error),
-    case count: i32 => count
+    case count: i64 => count
   }
 }
-private fn net_tcp_write_range(stream: IoHandle, bytes: Array u8, start: i32, end: i32) -> NetError | void {
+private fn net_tcp_write_range(stream: IoHandle, bytes: Array u8, start: i64, end: i64) -> NetError | void {
   net_java_void(net_java_tcp_write_range(stream, bytes, start, end))
 }
 private fn net_tcp_write(stream: IoHandle, bytes: Array u8) -> NetError | void { net_java_void(net_java_tcp_write(stream, bytes)) }
@@ -321,10 +321,10 @@ private fn net_tcp_shutdown(stream: IoHandle, how: i32) -> NetError | void { net
 private fn net_tcp_set_nodelay(stream: IoHandle, enabled: bool) -> NetError | void { net_java_void(net_java_tcp_set_nodelay(stream, enabled)) }
 private fn net_set_read_timeout(handle: IoHandle, nanos: i64) -> NetError | void { net_java_void(net_java_set_read_timeout(handle, nanos)) }
 private fn net_udp_bind(ip: String, port: i32) -> NetError | IoHandle { net_java_handle(net_java_udp_bind(ip, port)) }
-private fn net_udp_send_to(socket: IoHandle, bytes: Array u8, ip: String, port: i32) -> NetError | i32 {
+private fn net_udp_send_to(socket: IoHandle, bytes: Array u8, ip: String, port: i32) -> NetError | i64 {
   net_java_udp_send_to(socket, bytes, ip, port) match {
     case error: Error => net_java_error(error),
-    case count: i32 => count
+    case count: i64 => count
   }
 }
-private fn net_udp_recv_from(socket: IoHandle, max_bytes: i32) -> NetError | Array u8 { net_java_bytes(net_java_udp_recv_from(socket, max_bytes)) }
+private fn net_udp_recv_from(socket: IoHandle, max_bytes: i64) -> NetError | Array u8 { net_java_bytes(net_java_udp_recv_from(socket, max_bytes)) }

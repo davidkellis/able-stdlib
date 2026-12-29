@@ -35,7 +35,7 @@ methods PersistentSortedSet T where T: Ord {
   }
 
   ## The number of values. O(1).
-  fn len(self: Self) -> i32 { self.map.len() }
+  fn len(self: Self) -> i64 { self.map.len() }
 
   ## O(1).
   fn is_empty(self: Self) -> bool { self.map.is_empty() }

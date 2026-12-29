@@ -23,11 +23,11 @@ import able.core.iteration.{Iterator, IteratorEnd}
 ## ones from copies, so both kinds can use them.
 
 ## The most keys a node holds; a node that grows past it splits in two.
-fn sorted_node_max() -> i32 { 32 }
+fn sorted_node_max() -> i64 { 32 }
 
 ## The fewest keys a node other than the root holds; a node that shrinks
 ## below it borrows from or merges with a sibling.
-fn sorted_node_min() -> i32 { 16 }
+fn sorted_node_min() -> i64 { 16 }
 
 ## A leaf: keys in ascending order and their values at the same positions.
 struct SortedLeaf K V {
@@ -59,7 +59,7 @@ fn sorted_empty<K, V>() -> SortedNode K V {
 }
 
 ## The number of keys in the node itself, not counting its subtree.
-fn sorted_node_len<K, V>(node: SortedNode K V) -> i32 {
+fn sorted_node_len<K, V>(node: SortedNode K V) -> i64 {
   node match {
     case leaf: SortedLeaf K V => leaf.keys.len(),
     case branch: SortedBranch K V => branch.keys.len()
@@ -67,7 +67,7 @@ fn sorted_node_len<K, V>(node: SortedNode K V) -> i32 {
 }
 
 ## The first position whose key is not less than `key`. O(log m) for m keys.
-fn sorted_lower_bound<K>(keys: Array K, key: K) -> i32 where K: Ord {
+fn sorted_lower_bound<K>(keys: Array K, key: K) -> i64 where K: Ord {
   low := 0
   high := keys.len()
   while low < high {
@@ -79,7 +79,7 @@ fn sorted_lower_bound<K>(keys: Array K, key: K) -> i32 where K: Ord {
 
 ## The first position whose key is greater than `key`; in a branch, the child
 ## that would hold `key`. O(log m) for m keys.
-fn sorted_upper_bound<K>(keys: Array K, key: K) -> i32 where K: Ord {
+fn sorted_upper_bound<K>(keys: Array K, key: K) -> i64 where K: Ord {
   low := 0
   high := keys.len()
   while low < high {
@@ -118,7 +118,7 @@ fn sorted_contains<K, V>(root: SortedNode K V, key: K) -> bool where K: Ord {
   index < leaf.keys.len() && leaf.keys.read_slot(index).cmp(key) == Equal
 }
 
-fn sorted_leaf_entry<K, V>(leaf: SortedLeaf K V, index: i32) -> MapEntry K V {
+fn sorted_leaf_entry<K, V>(leaf: SortedLeaf K V, index: i64) -> MapEntry K V {
   MapEntry { key: leaf.keys.read_slot(index), value: leaf.values.read_slot(index) }
 }
 
@@ -260,9 +260,9 @@ fn sorted_copy<K, V>(node: SortedNode K V) -> SortedNode K V {
 ## cursor's results unspecified.
 struct SortedCursor K V {
   path: Array (SortedBranch K V),
-  slots: Array i32,
+  slots: Array i64,
   leaf: SortedLeaf K V,
-  index: i32,
+  index: i64,
   limit: ?K,
   limit_inclusive: bool,
   finished: bool
@@ -271,7 +271,7 @@ struct SortedCursor K V {
 ## A cursor at the smallest key.
 fn sorted_cursor<K, V>(root: SortedNode K V) -> SortedCursor K V {
   path: Array (SortedBranch K V) := Array.new()
-  slots: Array i32 := Array.new()
+  slots: Array i64 := Array.new()
   node := root
   loop {
     node match {
@@ -291,7 +291,7 @@ fn sorted_cursor<K, V>(root: SortedNode K V) -> SortedCursor K V {
 ## `key`). O(log n).
 fn sorted_cursor_at<K, V>(root: SortedNode K V, key: K, strict: bool) -> SortedCursor K V where K: Ord {
   path: Array (SortedBranch K V) := Array.new()
-  slots: Array i32 := Array.new()
+  slots: Array i64 := Array.new()
   node := root
   loop {
     node match {
@@ -442,7 +442,7 @@ fn sorted_keys_equal<K, V>(left: SortedNode K V, right: SortedNode K V) -> bool 
 
 ## Hashes the entries as the hash-based maps do: entry hashes combined with
 ## XOR, then the count. O(n).
-fn sorted_hash_entries<K, V>(root: SortedNode K V, count: i32, hasher: Hasher) -> void where K: Hash, V: Hash {
+fn sorted_hash_entries<K, V>(root: SortedNode K V, count: i64, hasher: Hasher) -> void where K: Hash, V: Hash {
   combined: u64 := 0_u64
   sorted_each_entry(root, fn(entry: MapEntry K V) -> void {
     element := KernelHasher.new()
@@ -450,20 +450,20 @@ fn sorted_hash_entries<K, V>(root: SortedNode K V, count: i32, hasher: Hasher) -
     entry.value.hash(element)
     combined = combined .^ element.finish()
   })
-  hasher.write_i32(count)
+  hasher.write_i32(count as i32)
   hasher.write_u64(combined)
 }
 
 ## Hashes the keys as the hash-based sets do: key hashes combined with XOR,
 ## then the count. O(n).
-fn sorted_hash_keys<K, V>(root: SortedNode K V, count: i32, hasher: Hasher) -> void where K: Hash {
+fn sorted_hash_keys<K, V>(root: SortedNode K V, count: i64, hasher: Hasher) -> void where K: Hash {
   combined: u64 := 0_u64
   sorted_each_key(root, fn(key: K) -> void {
     element := KernelHasher.new()
     key.hash(element)
     combined = combined .^ element.finish()
   })
-  hasher.write_i32(count)
+  hasher.write_i32(count as i32)
   hasher.write_u64(combined)
 }
 
@@ -492,7 +492,7 @@ fn sorted_keys_text<K, V>(root: SortedNode K V) -> String where K: Display {
 }
 
 ## Inserts `value` at `index`, moving later elements up. O(m) for m elements.
-fn sorted_array_insert<T>(items: Array T, index: i32, value: T) -> void {
+fn sorted_array_insert<T>(items: Array T, index: i64, value: T) -> void {
   count := items.len()
   items.push(value)
   position := count
@@ -505,7 +505,7 @@ fn sorted_array_insert<T>(items: Array T, index: i32, value: T) -> void {
 
 ## Removes and returns the element at `index`, moving later elements down.
 ## O(m) for m elements.
-fn sorted_array_remove<T>(items: Array T, index: i32) -> T {
+fn sorted_array_remove<T>(items: Array T, index: i64) -> T {
   removed := items.read_slot(index)
   count := items.len()
   position := index + 1
@@ -518,7 +518,7 @@ fn sorted_array_remove<T>(items: Array T, index: i32) -> T {
 }
 
 ## A new array of `items[start, end)`.
-fn sorted_array_slice<T>(items: Array T, start: i32, end: i32) -> Array T {
+fn sorted_array_slice<T>(items: Array T, start: i64, end: i64) -> Array T {
   result: Array T := Array.with_capacity(end - start)
   position := start
   while position < end {
@@ -529,7 +529,7 @@ fn sorted_array_slice<T>(items: Array T, start: i32, end: i32) -> Array T {
 }
 
 ## A new array of `items` with `value` inserted at `index`.
-fn sorted_array_inserted<T>(items: Array T, index: i32, value: T) -> Array T {
+fn sorted_array_inserted<T>(items: Array T, index: i64, value: T) -> Array T {
   count := items.len()
   result: Array T := Array.with_capacity(count + 1)
   position := 0
@@ -546,7 +546,7 @@ fn sorted_array_inserted<T>(items: Array T, index: i32, value: T) -> Array T {
 }
 
 ## A new array of `items` without the element at `index`.
-fn sorted_array_removed<T>(items: Array T, index: i32) -> Array T {
+fn sorted_array_removed<T>(items: Array T, index: i64) -> Array T {
   count := items.len()
   result: Array T := Array.with_capacity(count - 1)
   position := 0
@@ -558,7 +558,7 @@ fn sorted_array_removed<T>(items: Array T, index: i32) -> Array T {
 }
 
 ## A new array of `items` with the element at `index` replaced by `value`.
-fn sorted_array_replaced<T>(items: Array T, index: i32, value: T) -> Array T {
+fn sorted_array_replaced<T>(items: Array T, index: i64, value: T) -> Array T {
   result := items.clone_shallow()
   result.write_slot(index, value)
   result
@@ -629,7 +629,7 @@ fn sorted_shrunk_root<K, V>(root: SortedNode K V) -> SortedNode K V {
 ## sibling that can spare one or else merges with a sibling. Siblings are
 ## copied, never changed, so persistent trees can share them. O(m) for the
 ## node size m.
-fn sorted_rebalanced<K, V>(branch: SortedBranch K V, index: i32, child: SortedNode K V) -> SortedBranch K V {
+fn sorted_rebalanced<K, V>(branch: SortedBranch K V, index: i64, child: SortedNode K V) -> SortedBranch K V {
   keys := branch.keys
   children := branch.children
   if index > 0 && sorted_node_len(children.read_slot(index - 1)) > sorted_node_min() {

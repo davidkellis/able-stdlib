@@ -575,7 +575,7 @@ extern go fn fs_read_lines_fast(path: String) -> IOError | Array String {
   return parts
 }
 
-extern typescript fn fs_read_lines_prefix_text_fast(path: String, count: i32) -> IOError | String {
+extern typescript fn fs_read_lines_prefix_text_fast(path: String, count: i64) -> IOError | String {
   return (async () => {
     let handle;
     try {
@@ -617,7 +617,7 @@ extern typescript fn fs_read_lines_prefix_text_fast(path: String, count: i32) ->
   })();
 }
 
-extern go fn fs_read_lines_prefix_text_fast(path: String, count: i32) -> IOError | String {
+extern go fn fs_read_lines_prefix_text_fast(path: String, count: i64) -> IOError | String {
   file, err := os.Open(path)
   if err != nil {
     return fsErrorFrom(err, &path)

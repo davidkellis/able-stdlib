@@ -17,7 +17,7 @@ private fn grapheme_join(previous: i32, current: i32, regional: i32, pictographi
   left == 6 && right == 6 && regional % 2 == 1
 }
 
-private fn next_grapheme_boundary(bytes: Array u8, start: i32, length: i32) -> i32 {
+private fn next_grapheme_boundary(bytes: Array u8, start: i64, length: i64) -> i64 {
   if start >= length { return length }
   first := utf8_decode(bytes, start, length) match {
     case err: StringEncodingError => { raise err },
@@ -51,25 +51,25 @@ private fn next_grapheme_boundary(bytes: Array u8, start: i32, length: i32) -> i
   length
 }
 
-private fn remaining_graphemes(bytes: Array u8, start: i32, length: i32) -> u64 {
+private fn remaining_graphemes(bytes: Array u8, start: i64, length: i64) -> i64 {
   offset := start
-  count := 0_u64
+  count: i64 := 0
   while offset < length {
     offset = next_grapheme_boundary(bytes, offset, length)
-    count = count + 1_u64
+    count = count + 1
   }
   count
 }
 
-private fn remaining_chars(bytes: Array u8, start: i32, length: i32) -> u64 {
+private fn remaining_chars(bytes: Array u8, start: i64, length: i64) -> i64 {
   offset := start
-  count := 0_u64
+  count: i64 := 0
   while offset < length {
     utf8_decode(bytes, offset, length) match {
       case err: StringEncodingError => { raise err },
       case result: Utf8DecodeResult => { offset = result.next_offset }
     }
-    count = count + 1_u64
+    count = count + 1
   }
   count
 }

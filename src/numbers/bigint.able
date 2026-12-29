@@ -224,25 +224,20 @@ fn bigint_pad_group_str(value: i64) -> string {
 
 fn bigint_pad_group(value: i64) -> String {
   text := `${value}`
-  len := text.len_bytes().to_i32()
-  len match {
-    case count: i32 => {
-      if count >= BIGINT_GROUP_DIGITS {
-        return text
-      }
-      builder := StringBuilder.with_capacity_bytes(BIGINT_GROUP_DIGITS)
-      zeros := BIGINT_GROUP_DIGITS - count
-      i := 0
-      loop {
-        if i >= zeros { break }
-        builder.push_char('0')
-        i = i + 1
-      }
-      builder.push_string(text)
-      bigint_finish_builder(builder)
-    },
-    case err: Error => { raise err }
+  count := text.len_bytes()
+  if count >= BIGINT_GROUP_DIGITS {
+    return text
   }
+  builder := StringBuilder.with_capacity_bytes(BIGINT_GROUP_DIGITS)
+  zeros := BIGINT_GROUP_DIGITS - count
+  i := 0
+  loop {
+    if i >= zeros { break }
+    builder.push_char('0')
+    i = i + 1
+  }
+  builder.push_string(text)
+  bigint_finish_builder(builder)
 }
 
 fn bigint_to_i64_with_limit(digits: Array i64, limit: i64, label: String) -> !i64 {

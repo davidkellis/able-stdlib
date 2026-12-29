@@ -9,13 +9,12 @@ import able.collections.array
 
 methods String {
   ## Splits on `delimiter` into at most `limit` parts; the last part holds the
-  ## unsplit rest. A limit of 0 gives an empty array. An empty delimiter splits
+  ## unsplit rest. A limit below 1 gives an empty array. An empty delimiter splits
   ## into grapheme clusters, as `split` does.
-  fn split_limit(self: Self, delimiter: String, limit: u64) -> Array String {
-    if limit == 0_u64 { return Array.new() }
-    max_parts := if limit > 2147483647_u64 { 2147483647 } else { limit as i32 }
-    if delimiter.is_empty() { return string_split_graphemes_limit(self, max_parts) }
-    string_split_limit(self, delimiter, max_parts)
+  fn split_limit(self: Self, delimiter: String, limit: i64) -> Array String {
+    if limit <= 0 { return Array.new() }
+    if delimiter.is_empty() { return string_split_graphemes_limit(self, limit) }
+    string_split_limit(self, delimiter, limit)
   }
 
   ## Splits at every char for which `predicate` is true, dropping those chars.
@@ -48,7 +47,7 @@ methods String {
   fn lines(self: Self) -> Array String { string_lines(self) }
 }
 
-private fn string_split_graphemes_limit(value: String, max_parts: i32) -> Array String {
+private fn string_split_graphemes_limit(value: String, max_parts: i64) -> Array String {
   bytes := __able_String_from_builtin(value)
   total := bytes.len()
   parts: Array String := Array.new()
@@ -65,7 +64,7 @@ private fn string_split_graphemes_limit(value: String, max_parts: i32) -> Array 
   parts
 }
 
-private fn string_split_limit(value: String, delimiter: String, max_parts: i32) -> Array String {
+private fn string_split_limit(value: String, delimiter: String, max_parts: i64) -> Array String {
   hay := __able_String_from_builtin(value)
   needle := __able_String_from_builtin(delimiter)
   parts: Array String := Array.new()

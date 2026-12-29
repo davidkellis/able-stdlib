@@ -24,33 +24,33 @@ import able.core.errors.{RangeError}
 methods String {
   ## UTF-8 bytes before the first occurrence of `needle`, or nil. An empty
   ## needle is found at 0. O(n * m) worst case.
-  fn index_of_bytes(self: Self, needle: String) -> ?u64 {
+  fn index_of_bytes(self: Self, needle: String) -> ?i64 {
     found_position(string_index_bytes(self, needle, false))
   }
 
   ## Chars before the first occurrence of `needle`, or nil. An empty needle is
   ## found at 0. O(n * m) worst case, plus O(position) to count chars.
-  fn index_of_chars(self: Self, needle: String) -> ?u64 {
+  fn index_of_chars(self: Self, needle: String) -> ?i64 {
     found_position(string_index_chars(self, needle, false))
   }
 
   ## Graphemes before the first occurrence of `needle` that starts and ends on
   ## grapheme boundaries, or nil ("e" is not found in "e\u{301}"). An empty
   ## needle is found at 0. O(n * m) worst case, plus segmentation of the prefix.
-  fn index_of_graphemes(self: Self, needle: String) -> ?u64 {
+  fn index_of_graphemes(self: Self, needle: String) -> ?i64 {
     bytes := __able_String_from_builtin(self)
     found_position(grapheme_index_of(bytes, __able_String_from_builtin(needle)))
   }
 
   ## UTF-8 bytes before the last occurrence of `needle`, or nil. An empty
   ## needle is found at `len_bytes()`. O(n * m) worst case.
-  fn last_index_of_bytes(self: Self, needle: String) -> ?u64 {
+  fn last_index_of_bytes(self: Self, needle: String) -> ?i64 {
     found_position(string_index_bytes(self, needle, true))
   }
 
   ## Chars before the last occurrence of `needle`, or nil. An empty needle is
   ## found at `len_chars()`. O(n * m) worst case, plus O(position).
-  fn last_index_of_chars(self: Self, needle: String) -> ?u64 {
+  fn last_index_of_chars(self: Self, needle: String) -> ?i64 {
     found_position(string_index_chars(self, needle, true))
   }
 
@@ -58,7 +58,7 @@ methods String {
   ## grapheme boundaries, or nil. An empty needle is found at
   ## `len_graphemes()`. O(n * m) worst case; segments the whole receiver and
   ## keeps its boundaries (O(n) space).
-  fn last_index_of_graphemes(self: Self, needle: String) -> ?u64 {
+  fn last_index_of_graphemes(self: Self, needle: String) -> ?i64 {
     bytes := __able_String_from_builtin(self)
     found_position(grapheme_last_index_of(bytes, __able_String_from_builtin(needle)))
   }
@@ -67,8 +67,9 @@ methods String {
   ## RangeError when the range is out of bounds or either end splits a code
   ## point. O(k) for a result of k bytes on byte-backed hosts; the JVM also
   ## scans the prefix (O(start)).
-  fn substring_bytes(self: Self, start: u64, length: ?u64) -> !String {
-    string_slice_bytes(self, position_arg(start), length_arg(length)) match {
+  fn substring_bytes(self: Self, start: i64, length: ?i64) -> !String {
+    if negative_range(start, length) { return substring_error(self, start, length, "bytes") }
+    string_slice_bytes(self, start, length or { -1 }) match {
       case text: String => text,
       case nil => substring_error(self, start, length, "bytes")
     }
@@ -77,8 +78,9 @@ methods String {
   ## The `length` chars (default: the rest) starting at char `start`.
   ## RangeError when the range is out of bounds. O(start + k) for a result of
   ## k bytes.
-  fn substring_chars(self: Self, start: u64, length: ?u64) -> !String {
-    string_slice_chars(self, position_arg(start), length_arg(length)) match {
+  fn substring_chars(self: Self, start: i64, length: ?i64) -> !String {
+    if negative_range(start, length) { return substring_error(self, start, length, "chars") }
+    string_slice_chars(self, start, length or { -1 }) match {
       case text: String => text,
       case nil => substring_error(self, start, length, "chars")
     }
@@ -87,58 +89,50 @@ methods String {
   ## The `length` graphemes (default: the rest) starting at grapheme `start`.
   ## RangeError when the range is out of bounds. O(start + k) segmentation
   ## for a result of k bytes.
-  fn substring_graphemes(self: Self, start: u64, length: ?u64) -> !String {
+  fn substring_graphemes(self: Self, start: i64, length: ?i64) -> !String {
+    if negative_range(start, length) { return substring_error(self, start, length, "graphemes") }
     bytes := __able_String_from_builtin(self)
-    total := bytes.len()
-    begin := skip_graphemes(bytes, 0, position_arg(start))
-    end := if begin < 0 { -1 } else { span_end(bytes, begin, length_arg(length), skip_graphemes) }
+    begin := skip_graphemes(bytes, 0, start)
+    end := if begin < 0 { -1 } else { span_end(bytes, begin, length or { -1 }, skip_graphemes) }
     if end < 0 { return substring_error(self, start, length, "graphemes") }
     string_from_range(bytes, begin, end)
   }
 }
 
-private fn found_position(found: i64) -> ?u64 {
-  if found < 0_i64 { nil } else { found as u64 }
+private fn found_position(found: i64) -> ?i64 {
+  if found < 0 { nil } else { found }
 }
 
-## A u64 position as i64; positions past i64 are out of range anyway.
-private fn position_arg(value: u64) -> i64 {
-  if value > 9223372036854775807_u64 { 9223372036854775807_i64 } else { value as i64 }
-}
-
-## A substring length as i64, with -1 for "to the end".
-private fn length_arg(value: ?u64) -> i64 {
-  value match {
-    case nil => -1_i64,
-    case count => position_arg(count)
-  }
+## True when `start` or a given `length` is negative, which no range has.
+private fn negative_range(start: i64, length: ?i64) -> bool {
+  start < 0 || (length or { 0 }) < 0
 }
 
 ## Why a substring request failed; only called once the fast path said no.
-private fn substring_error(value: String, start: u64, length: ?u64, unit: String) -> RangeError {
+private fn substring_error(value: String, start: i64, length: ?i64, unit: String) -> RangeError {
   total := if unit == "bytes" { value.len_bytes() }
     elsif unit == "chars" { value.len_chars() }
     else { value.len_graphemes() }
-  if start > total { return RangeError { message: `substring_${unit} start out of range` } }
+  if start < 0 || start > total { return RangeError { message: `substring_${unit} start out of range` } }
   length match {
     case nil => {},
     case count => {
-      if count > total - start { return RangeError { message: `substring_${unit} range out of bounds` } }
+      if count < 0 || count > total - start { return RangeError { message: `substring_${unit} range out of bounds` } }
     }
   }
   RangeError { message: `substring_${unit} boundary splits a code point` }
 }
 
 ## Byte offset `length` units after `begin` (the rest when length < 0), or -1.
-private fn span_end(bytes: Array u8, begin: i32, length: i64, skip: (Array u8, i32, i64) -> i32) -> i32 {
-  if length < 0_i64 { bytes.len() } else { skip(bytes, begin, length) }
+private fn span_end(bytes: Array u8, begin: i64, length: i64, skip: (Array u8, i64, i64) -> i64) -> i64 {
+  if length < 0 { bytes.len() } else { skip(bytes, begin, length) }
 }
 
 ## Byte offset of the first (or last) match of `needle`, or -1.
 private fn string_index_bytes(value: String, needle: String, last: bool) -> i64 {
   hay := __able_String_from_builtin(value)
   target := __able_String_from_builtin(needle)
-  bytes_find(hay, target, if last { hay.len() } else { 0 }, last) as i64
+  bytes_find(hay, target, if last { hay.len() } else { 0 }, last)
 }
 
 ## Chars before the first (or last) match of `needle`, or -1.
@@ -146,19 +140,19 @@ private fn string_index_chars(value: String, needle: String, last: bool) -> i64 
   hay := __able_String_from_builtin(value)
   target := __able_String_from_builtin(needle)
   found := bytes_find(hay, target, if last { hay.len() } else { 0 }, last)
-  if found < 0 { -1_i64 } else { utf8_count_chars(hay, found) as i64 }
+  if found < 0 { -1 } else { utf8_count_chars(hay, found) }
 }
 
 ## Bytes [start, start + length) (the rest when length < 0) when both ends are
 ## in range and on code point boundaries, else nil.
 private fn string_slice_bytes(value: String, start: i64, length: i64) -> ?String {
   bytes := __able_String_from_builtin(value)
-  total := bytes.len() as i64
-  if start > total { return nil }
+  total := bytes.len()
+  if start < 0 || start > total { return nil }
   if length > total - start { return nil }
-  end := if length < 0_i64 { total } else { start + length }
-  if !utf8_starts_char(bytes, start as i32) || !utf8_starts_char(bytes, end as i32) { return nil }
-  string_from_range(bytes, start as i32, end as i32)
+  end := if length < 0 { total } else { start + length }
+  if !utf8_starts_char(bytes, start) || !utf8_starts_char(bytes, end) { return nil }
+  string_from_range(bytes, start, end)
 }
 
 ## Chars [start, start + length) (the rest when length < 0), else nil.
@@ -172,40 +166,40 @@ private fn string_slice_chars(value: String, start: i64, length: i64) -> ?String
 }
 
 ## True when byte `offset` starts a char or is the end of the bytes.
-private fn utf8_starts_char(bytes: Array u8, offset: i32) -> bool {
+private fn utf8_starts_char(bytes: Array u8, offset: i64) -> bool {
   offset >= bytes.len() || (bytes.read_slot(offset) .& 0xC0_u8) != 0x80_u8
 }
 
 ## Byte offset `count` chars after `from`, or -1 when fewer remain.
-private fn skip_chars(bytes: Array u8, from: i32, count: i64) -> i32 {
+private fn skip_chars(bytes: Array u8, from: i64, count: i64) -> i64 {
   total := bytes.len()
-  if count > (total - from) as i64 { return -1 }
+  if count > total - from { return -1 }
   idx := from
   left := count
-  while left > 0_i64 {
+  while left > 0 {
     if idx >= total { return -1 }
     idx = idx + utf8_width(bytes.read_slot(idx))
-    left = left - 1_i64
+    left = left - 1
   }
   idx
 }
 
 ## Byte offset `count` graphemes after `from`, or -1 when fewer remain.
-private fn skip_graphemes(bytes: Array u8, from: i32, count: i64) -> i32 {
+private fn skip_graphemes(bytes: Array u8, from: i64, count: i64) -> i64 {
   total := bytes.len()
-  if count > (total - from) as i64 { return -1 }
+  if count > total - from { return -1 }
   idx := from
   left := count
-  while left > 0_i64 {
+  while left > 0 {
     if idx >= total { return -1 }
     idx = next_grapheme_boundary(bytes, idx, total)
-    left = left - 1_i64
+    left = left - 1
   }
   idx
 }
 
 ## True when segmenting from the boundary `from` lands exactly on `end`.
-private fn grapheme_ends_at(bytes: Array u8, from: i32, end: i32) -> bool {
+private fn grapheme_ends_at(bytes: Array u8, from: i64, end: i64) -> bool {
   total := bytes.len()
   idx := from
   while idx < end { idx = next_grapheme_boundary(bytes, idx, total) }
@@ -216,14 +210,14 @@ private fn grapheme_ends_at(bytes: Array u8, from: i32, end: i32) -> bool {
 private fn grapheme_index_of(hay: Array u8, needle: Array u8) -> i64 {
   total := hay.len()
   boundary := 0
-  count := 0_i64
+  count := 0
   from := 0
   loop {
     found := bytes_find(hay, needle, from, false)
-    if found < 0 { return -1_i64 }
+    if found < 0 { return -1 }
     while boundary < found {
       boundary = next_grapheme_boundary(hay, boundary, total)
-      count = count + 1_i64
+      count = count + 1
     }
     if boundary == found && grapheme_ends_at(hay, found, found + needle.len()) { return count }
     from = found + 1
@@ -233,7 +227,7 @@ private fn grapheme_index_of(hay: Array u8, needle: Array u8) -> i64 {
 ## Graphemes before the last boundary-aligned match of `needle`, or -1.
 private fn grapheme_last_index_of(hay: Array u8, needle: Array u8) -> i64 {
   total := hay.len()
-  bounds: Array i32 := Array.new()
+  bounds: Array i64 := Array.new()
   offset := 0
   while offset < total {
     bounds.push(offset)
@@ -243,16 +237,16 @@ private fn grapheme_last_index_of(hay: Array u8, needle: Array u8) -> i64 {
   from := total
   while from >= 0 {
     found := bytes_find(hay, needle, from, true)
-    if found < 0 { return -1_i64 }
+    if found < 0 { return -1 }
     at := boundary_index(bounds, found)
-    if at >= 0 && boundary_index(bounds, found + needle.len()) >= 0 { return at as i64 }
+    if at >= 0 && boundary_index(bounds, found + needle.len()) >= 0 { return at }
     from = found - 1
   }
-  -1_i64
+  -1
 }
 
 ## Index of `offset` in the sorted `bounds`, or -1. O(log n).
-private fn boundary_index(bounds: Array i32, offset: i32) -> i32 {
+private fn boundary_index(bounds: Array i64, offset: i64) -> i64 {
   low := 0
   high := bounds.len() - 1
   while low <= high {

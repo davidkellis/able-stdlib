@@ -22,7 +22,7 @@ describe("able.encoding.hex") { suite =>
       i = i + 1
     }
     text := hex.encode(all)
-    expect(text.len_bytes()).to(eq(512_u64))
+    expect(text.len_bytes()).to(eq(512))
     expect(hex.encode(__able_String_from_builtin("hi\u{0}"))).to(eq("686900"))
     expect(hex.encode_upper(__able_String_from_builtin("\u{ff}"))).to(eq("C3BF"))
     expect(hex.encode_string("é")).to(eq("c3a9"))

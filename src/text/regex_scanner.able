@@ -35,22 +35,22 @@ struct RegexScanner {
   values: Array RegexCodePoint,
   ## `regex_cluster_starts` for `values`; empty outside `grapheme_mode`.
   cluster_starts: Array bool,
-  byte_base: i32,
+  byte_base: i64,
   ## The scalar just before `values[0]`; nil at the start of the text.
   before: ?char,
   ## Index in `values` of the next position to process.
-  pos: i32,
+  pos: i64,
   roots: RegexPikeThreads,
   spare_roots: RegexPikeThreads,
   threads: RegexPikeThreads,
   stack: RegexPikeStack,
   found: bool,
-  best_start: i32,
-  best_end: i32,
+  best_start: i64,
+  best_end: i64,
   initial_captures: Array RegexCaptureTag,
   best_captures: Array RegexCaptureTag,
   ready: Array Match,
-  ready_offset: i32,
+  ready_offset: i64,
   ## Set once a search at the end of the flushed text is done.
   exhausted: bool,
   finished: bool
@@ -85,11 +85,11 @@ fn regex_scanner_new(regex: Regex, haystack: String) -> RegexScanner {
   scanner
 }
 
-fn regex_scanner_input_end(scanner: RegexScanner) -> i32 {
+fn regex_scanner_input_end(scanner: RegexScanner) -> i64 {
   scanner.byte_base + scanner.bytes.len()
 }
 
-fn regex_scanner_local_offset(scanner: RegexScanner, offset: i32) -> i32 {
+fn regex_scanner_local_offset(scanner: RegexScanner, offset: i64) -> i64 {
   offset - scanner.byte_base
 }
 
@@ -111,7 +111,7 @@ fn regex_scanner_build_capture_groups(
           regex_scanner_local_offset(scanner, capture.start),
           regex_scanner_local_offset(scanner, capture.end)
         )),
-        span: Span { start: to_u64(capture.start), end: to_u64(capture.end) }
+        span: Span { start: capture.start, end: capture.end }
       })
     } else {
       groups.push(Group { name, value: nil, span: nil })
@@ -133,13 +133,13 @@ fn regex_scanner_build_match(
       regex_scanner_local_offset(scanner, span.start),
       regex_scanner_local_offset(scanner, span.end)
     )),
-    span: Span { start: to_u64(span.start), end: to_u64(span.end) },
+    span: Span { start: span.start, end: span.end },
     groups,
     named_groups: build_named_capture_groups(groups)
   }
 }
 
-fn regex_scanner_earliest_capture_start(captures: Array RegexCaptureTag, fallback: i32) -> i32 {
+fn regex_scanner_earliest_capture_start(captures: Array RegexCaptureTag, fallback: i64) -> i64 {
   result := fallback
   idx := 0
   loop {
@@ -152,7 +152,7 @@ fn regex_scanner_earliest_capture_start(captures: Array RegexCaptureTag, fallbac
 }
 
 ## Index in `values` where the last retained cluster starts; 0 if none.
-fn regex_scanner_last_cluster(scanner: RegexScanner) -> i32 {
+fn regex_scanner_last_cluster(scanner: RegexScanner) -> i64 {
   idx := scanner.cluster_starts.len() - 1
   while idx > 0 && !scanner.cluster_starts.read_slot(idx) { idx = idx - 1 }
   if idx < 0 { 0 } else { idx }
@@ -172,7 +172,7 @@ fn regex_scanner_segment(scanner: RegexScanner) -> void {
 }
 
 ## The first byte a later match, capture or restart may still need.
-fn regex_scanner_retained_start(scanner: RegexScanner) -> i32 {
+fn regex_scanner_retained_start(scanner: RegexScanner) -> i64 {
   result := regex_scanner_input_end(scanner)
   if scanner.pos < scanner.values.len() { result = scanner.values.read_slot(scanner.pos).start }
   if scanner.found {
@@ -252,7 +252,7 @@ fn regex_scanner_emit(scanner: RegexScanner) -> void {
   scanner.pos = regex_input_start_index(scanner.values, next_start)
 }
 ## The scalar at `pos`, or U+0000 past the end (only read when present).
-fn regex_scanner_value_at(values: Array RegexCodePoint, pos: i32) -> char {
+fn regex_scanner_value_at(values: Array RegexCodePoint, pos: i64) -> char {
   if pos < values.len() { values.read_slot(pos).value } else { __able_char_from_codepoint(0) }
 }
 

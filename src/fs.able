@@ -300,7 +300,7 @@ fn read_lines(path: Path | String) -> !Array String {
 ## Reads only the requested prefix instead of eagerly materializing the whole
 ## file. Lines use the same normalization rules as lines() and read_lines().
 ## Raises IOError (spec §6.12.4).
-fn read_lines_prefix(path: Path | String, count: i32) -> Array String {
+fn read_lines_prefix(path: Path | String, count: i64) -> Array String {
   fs_read_lines_prefix_fast(fs_path(path), count)
 }
 
@@ -376,9 +376,9 @@ methods Path {
   }
 }
 
-fn fs_read_lines_prefix_native(path: String, count: i32) -> !(?Array String) { nil }
+fn fs_read_lines_prefix_native(path: String, count: i64) -> !(?Array String) { nil }
 
-fn fs_read_lines_prefix_fast(path: String, count: i32) -> Array String {
+fn fs_read_lines_prefix_fast(path: String, count: i64) -> Array String {
   fs_read_lines_prefix_native(path, count) match {
     case error: Error => { raise fs_java_error(error.message(), path) },
     case lines: Array String => { return lines },

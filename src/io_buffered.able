@@ -19,9 +19,9 @@ import able.text.string.{String}
 struct BufferedReader {
   source: Reader,
   buffer: Array u8,
-  offset: i32,
+  offset: i64,
   eof: bool,
-  chunk_size: i32,
+  chunk_size: i64,
   line_state: ?IoHandle
 }
 
@@ -32,13 +32,13 @@ struct BufferedLines {
   done: bool
 }
 
-private fn buffer_size(size: ?i32) -> i32 {
-  size match { case nil => 4096, case n: i32 => if n <= 0 { 4096 } else { n } }
+private fn buffer_size(size: ?i64) -> i64 {
+  size match { case nil => 4096, case n: i64 => if n <= 0 { 4096 } else { n } }
 }
 
 methods BufferedReader {
   ## Buffers reads from a host handle. `chunk_size` defaults to 4096 bytes.
-  fn new(handle: IoHandle, chunk_size: ?i32) -> BufferedReader {
+  fn new(handle: IoHandle, chunk_size: ?i64) -> BufferedReader {
     size := buffer_size(chunk_size)
     BufferedReader {
       source: Stream { handle },
@@ -51,7 +51,7 @@ methods BufferedReader {
   }
 
   ## Buffers reads from any Reader. `chunk_size` defaults to 4096 bytes.
-  fn wrap(source: Reader, chunk_size: ?i32) -> BufferedReader {
+  fn wrap(source: Reader, chunk_size: ?i64) -> BufferedReader {
     BufferedReader { source, buffer: Array.new(), offset: 0, eof: false, chunk_size: buffer_size(chunk_size), line_state: nil }
   }
 
@@ -112,7 +112,7 @@ methods BufferedReader {
 impl Reader for BufferedReader {
   ## Serves buffered bytes first. A request of at least `chunk_size` bytes
   ## with an empty buffer reads straight from the source.
-  fn read(self: Self, into: Array u8, max: i32) -> !i32 {
+  fn read(self: Self, into: Array u8, max: i64) -> !i64 {
     if max <= 0 { return 0 }
     self.line_state match {
       case state: IoHandle => { return io_native_read(state, into, max) },
@@ -167,19 +167,19 @@ impl Iterator String for BufferedLines {
 struct BufferedWriter {
   sink: Writer,
   buffer: Array u8,
-  capacity: i32,
+  capacity: i64,
   host_buffer: ?IoHandle
 }
 
 methods BufferedWriter {
   ## Buffers writes to a host handle. `capacity` defaults to 4096 bytes.
-  fn new(handle: IoHandle, capacity: ?i32) -> BufferedWriter {
+  fn new(handle: IoHandle, capacity: ?i64) -> BufferedWriter {
     size := buffer_size(capacity)
     buffered_writer(Stream { handle }, size)
   }
 
   ## Buffers writes to any Writer. `capacity` defaults to 4096 bytes.
-  fn wrap(sink: Writer, capacity: ?i32) -> BufferedWriter {
+  fn wrap(sink: Writer, capacity: ?i64) -> BufferedWriter {
     size := buffer_size(capacity)
     buffered_writer(sink, size)
   }
@@ -188,7 +188,7 @@ methods BufferedWriter {
   fn write_bytes(self: Self, bytes: Array u8) -> !void { self.write(bytes) }
 
   ## Bytes waiting in the buffer.
-  fn buffered(self: Self) -> i32 {
+  fn buffered(self: Self) -> i64 {
     self.host_buffer match {
       case state: IoHandle => io_java_pending(state),
       case nil => self.buffer.len()
@@ -251,7 +251,7 @@ impl Writer for BufferedWriter {
   }
 }
 
-private fn buffered_writer(sink: Writer, size: i32) -> BufferedWriter {
+private fn buffered_writer(sink: Writer, size: i64) -> BufferedWriter {
   host_buffer := io_write_state(size)
   buffer: Array u8 := host_buffer match {
     case _: IoHandle => Array.new(),

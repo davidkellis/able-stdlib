@@ -6,28 +6,28 @@ import able.kernel.{Array}
 
 struct RegexCountParse {
   value: i32,
-  next: i32
+  next: i64
 }
 
 struct RegexQuantifierParse {
   min: i32,
   max: i32,
   greedy: bool,
-  next: i32
+  next: i64
 }
 
 struct RegexClassParse {
   atom: RegexAtom,
-  next: i32
+  next: i64
 }
 
 ## `(?flags)` parsed up to `next`; it has already updated the flags.
-struct RegexFlagChange { next: i32 }
+struct RegexFlagChange { next: i64 }
 
 struct RegexExpressionParse {
   expression: RegexExpression,
-  next: i32,
-  next_group: i32
+  next: i64,
+  next_group: i64
 }
 
 fn regex_is_quantifier(value: char) -> bool {
@@ -37,13 +37,13 @@ fn regex_is_quantifier(value: char) -> bool {
 
 ## Whether pattern scalar `idx` continues the literal cluster before it.
 ## Syntax is ASCII, so apart from U+000A an ASCII scalar never does.
-fn regex_continues_cluster(chars: Array RegexCodePoint, idx: i32, flags: RegexParseFlags) -> bool {
+fn regex_continues_cluster(chars: Array RegexCodePoint, idx: i64, flags: RegexParseFlags) -> bool {
   if idx >= flags.cluster_starts.len() || flags.cluster_starts.read_slot(idx) { return false }
   codepoint := regex_char_codepoint(chars.read_slot(idx).value)
   codepoint >= 128 || codepoint == 10
 }
 
-fn parse_regex_count(chars: Array RegexCodePoint, start: i32) -> ?RegexCountParse {
+fn parse_regex_count(chars: Array RegexCodePoint, start: i64) -> ?RegexCountParse {
   idx := start
   if idx >= chars.len() { return nil }
   digit := regex_char_codepoint(chars.read_slot(idx).value)
@@ -59,7 +59,7 @@ fn parse_regex_count(chars: Array RegexCodePoint, start: i32) -> ?RegexCountPars
   RegexCountParse { value, next: idx }
 }
 
-fn parse_regex_class(chars: Array RegexCodePoint, start: i32, flags: RegexParseFlags) -> RegexClassParse | RegexInvalidPattern | RegexUnsupportedFeature {
+fn parse_regex_class(chars: Array RegexCodePoint, start: i64, flags: RegexParseFlags) -> RegexClassParse | RegexInvalidPattern | RegexUnsupportedFeature {
   opening := chars.read_slot(start)
   idx := start + 1
   if idx >= chars.len() {
@@ -154,7 +154,7 @@ fn parse_regex_class(chars: Array RegexCodePoint, start: i32, flags: RegexParseF
 ## follows it.
 fn parse_regex_quantifier(
   chars: Array RegexCodePoint,
-  start: i32
+  start: i64
 ) -> RegexQuantifierParse | RegexInvalidPattern {
   parse_regex_greedy_quantifier(chars, start) match {
     case err: RegexInvalidPattern => err,
@@ -169,7 +169,7 @@ fn parse_regex_quantifier(
 
 fn parse_regex_greedy_quantifier(
   chars: Array RegexCodePoint,
-  start: i32
+  start: i64
 ) -> RegexQuantifierParse | RegexInvalidPattern {
   if start >= chars.len() {
     return RegexQuantifierParse { min: 1, max: 1, greedy: true, next: start }
@@ -239,8 +239,8 @@ fn regex_repeat_expression(expression: RegexExpression, min: i32, max: i32, gree
 
 fn parse_regex_term(
   chars: Array RegexCodePoint,
-  start: i32,
-  next_group: i32,
+  start: i64,
+  next_group: i64,
   capture_infos: Array RegexCaptureInfo,
   flags: RegexParseFlags
 ) -> RegexExpressionParse | RegexInvalidPattern | RegexUnsupportedFeature {
@@ -425,8 +425,8 @@ fn parse_regex_term(
 
 fn parse_regex_concat(
   chars: Array RegexCodePoint,
-  start: i32,
-  next_group: i32,
+  start: i64,
+  next_group: i64,
   capture_infos: Array RegexCaptureInfo,
   flags: RegexParseFlags
 ) -> RegexExpressionParse | RegexInvalidPattern | RegexUnsupportedFeature {
@@ -455,8 +455,8 @@ fn parse_regex_concat(
 
 fn parse_regex_alternation(
   chars: Array RegexCodePoint,
-  start: i32,
-  next_group: i32,
+  start: i64,
+  next_group: i64,
   capture_infos: Array RegexCaptureInfo,
   flags: RegexParseFlags
 ) -> RegexExpressionParse | RegexInvalidPattern | RegexUnsupportedFeature {
@@ -529,9 +529,9 @@ fn parse_regex_expression(pattern: String, options: RegexOptions) -> !RegexParse
 ## a `RegexFlagChange`; `(?flags:re)` parses `re` with changed copies.
 fn parse_regex_flag_group(
   chars: Array RegexCodePoint,
-  start: i32,
+  start: i64,
   source: RegexCodePoint,
-  next_group: i32,
+  next_group: i64,
   capture_infos: Array RegexCaptureInfo,
   flags: RegexParseFlags
 ) -> RegexExpressionParse | RegexFlagChange | RegexInvalidPattern | RegexUnsupportedFeature {

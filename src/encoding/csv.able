@@ -48,8 +48,8 @@ impl Default for CsvOptions {
 ## whole row.
 struct CsvError {
   reason: String,
-  line: i32,
-  column: i32
+  line: i64,
+  column: i64
 }
 
 impl Error for CsvError {
@@ -63,13 +63,13 @@ impl Error for CsvError {
 ## The column names of a CSV text, shared by its rows.
 struct CsvHeader {
   names: Array String,
-  positions: HashMap String i32
+  positions: HashMap String i64
 }
 
 methods CsvHeader {
   ## A header over `names`. Of equal names the first one counts. O(n).
   fn new(names: Array String) -> CsvHeader {
-    positions: HashMap String i32 := HashMap.new()
+    positions: HashMap String i64 := HashMap.new()
     index := 0
     for name in names {
       if !positions.contains(name) { positions.set(name, index) }
@@ -82,16 +82,16 @@ methods CsvHeader {
 ## One row: its fields in order, and the line it starts on.
 struct CsvRow {
   fields: Array String,
-  line: i32,
+  line: i64,
   header: ?CsvHeader
 }
 
 methods CsvRow {
   ## The number of fields. O(1).
-  fn len(self: Self) -> i32 { self.fields.len() }
+  fn len(self: Self) -> i64 { self.fields.len() }
 
   ## The field at `index`, or nil. O(1).
-  fn get(self: Self, index: i32) -> ?String { self.fields.get(index) }
+  fn get(self: Self, index: i64) -> ?String { self.fields.get(index) }
 
   ## The field in the column called `name` (exact match). Returns CsvError
   ## when there is no such column, the text was read without `header`, or
@@ -139,13 +139,13 @@ struct CsvReader {
   separator: i32,
   quote: i32,
   buffer: Array u8,
-  offset: i32,
+  offset: i64,
   started: bool,
   finished: bool,
   failure: ?Error,
-  line: i32,
-  column: i32,
-  width: i32,
+  line: i64,
+  column: i64,
+  width: i64,
   header: ?CsvHeader
 }
 
@@ -313,7 +313,7 @@ methods CsvReader {
         self.failure = error
         false
       },
-      case count: i32 => count > 0
+      case count: i64 => count > 0
     }
   }
 
@@ -340,7 +340,7 @@ methods CsvReader {
     while self.buffer.len() < 3 && self.failure == nil {
       self.source.read(self.buffer, CSV_CHUNK) match {
         case error: Error => { self.failure = error },
-        case count: i32 => { if count == 0 { break } }
+        case count: i64 => { if count == 0 { break } }
       }
     }
     if self.buffer.len() < 3 { return }
@@ -370,7 +370,7 @@ private fn is_line_end(byte: i32) -> bool { byte == CSV_LF || byte == CSV_CR }
 
 private fn is_blank(byte: i32) -> bool { byte == 32 || byte == 9 }
 
-private fn field_text(bytes: Array u8, line: i32, column: i32) -> !String {
+private fn field_text(bytes: Array u8, line: i64, column: i64) -> !String {
   decode_utf8(bytes) or { CsvError { reason: "the field is not valid UTF-8", line, column } }
 }
 
