@@ -1,0 +1,262 @@
+package sql
+
+## The messages of PostgreSQL's protocol, version 3: a byte for the kind, a
+## length of four bytes that counts itself, and the content.
+
+import able.collections.array
+import able.core.interfaces.{Error}
+import able.encoding.binary.{BigEndian, FixedWidth, append, read_at, write_at}
+import able.kernel.{Array, __able_String_from_builtin, __able_char_from_codepoint}
+import able.net.{Closed::NetClosed, NetError, TcpStream, TimedOut::NetTimedOut}
+import able.text.string.{String}
+
+private PG_BUFFER := 16384_i64
+## The server's limit for one value is 1 GB.
+private PG_LONGEST := 1200000000_i64
+
+private struct PgMessage {
+  kind: char,
+  body: Array u8,
+  ## Where to read on in the body.
+  at: i64
+}
+
+methods PgMessage {
+  private fn number<T>(self: Self) -> !T where T: FixedWidth {
+    value := read_at<T>(self.body, self.at, BigEndian) or { return pg_garbled("a message ends too early") }
+    self.at = self.at + T.byte_count()
+    value
+  }
+
+  private fn bytes(self: Self, count: i64) -> !Array u8 {
+    part := self.body.slice(self.at, self.at + count) or { return pg_garbled("a message ends too early") }
+    self.at = self.at + count
+    part
+  }
+
+  ## Text up to a zero byte.
+  private fn text(self: Self) -> !String {
+    end := self.at
+    while end < self.body.len() && self.body.read_slot(end) != 0_u8 { end = end + 1 }
+    if end >= self.body.len() { return pg_garbled("a text does not end") }
+    found := pg_text(self.bytes(end - self.at)!)!
+    self.at = end + 1
+    found
+  }
+
+  private fn rest(self: Self) -> Array u8 { self.bytes(self.body.len() - self.at) or { [] } }
+}
+
+private fn pg_byte(letter: String) -> u8 { __able_String_from_builtin(letter).read_slot(0) }
+private fn pg_letter(byte: u8) -> char { __able_char_from_codepoint(byte as i32) }
+
+private fn pg_text(bytes: Array u8) -> !String {
+  String.from_bytes(bytes) match { case text: String => text, case _ => pg_garbled("a text is not UTF-8") }
+}
+
+private fn pg_garbled(what: String) -> SqlError { sql_error(ConnectionLost, `the server does not speak the PostgreSQL protocol: ${what}`) }
+
+private struct PgStream {
+  tcp: TcpStream,
+  buffer: Array u8,
+  start: i64,
+  end: i64,
+  ## Messages to send, collected until `send`.
+  out: Array u8,
+  ## No message can be read or written any more.
+  broken: bool,
+  ## The server ended the connection.
+  gone: bool
+}
+
+methods PgStream {
+  private fn new(tcp: TcpStream) -> PgStream {
+    PgStream { tcp, buffer: Array.filled(PG_BUFFER, 0_u8), start: 0, end: 0, out: [], broken: false, gone: false }
+  }
+
+  ## Adds a message whose content `fill` writes. The first message of a
+  ## connection has no kind.
+  private fn put(self: Self, kind: ?String, fill: Array u8 -> void) -> void {
+    if letter: String = kind { self.out.push(pg_byte(letter)) }
+    start := self.out.len()
+    append<i32>(self.out, 0, BigEndian)
+    fill(self.out)
+    write_at<i32>(self.out, start, (self.out.len() - start) as i32, BigEndian)!!
+  }
+
+  private fn send(self: Self) -> !void {
+    if self.out.is_empty() { return void }
+    bytes := self.out
+    self.out = []
+    self.guard { => self.tcp.write(bytes) }
+  }
+
+  private fn receive(self: Self) -> !PgMessage {
+    self.fill(5)!
+    kind := pg_letter(self.buffer.read_slot(self.start))
+    length := read_at<i32>(self.buffer, self.start + 1, BigEndian)! as i64
+    if length < 4 || length > PG_LONGEST {
+      self.broken = true
+      return pg_garbled(`a message of ${length} bytes`)
+    }
+    self.start = self.start + 5
+    PgMessage { kind, body: self.take(length - 4)!, at: 0 }
+  }
+
+  ## Makes sure that `count` bytes, no more than the buffer has, are in it.
+  private fn fill(self: Self, count: i64) -> !void {
+    if self.end - self.start >= count { return void }
+    waiting := self.end - self.start
+    for index in 0...waiting { self.buffer.write_slot(index, self.buffer.read_slot(self.start + index)) }
+    self.start = 0
+    self.end = waiting
+    while self.end < count {
+      if self.end == 0 {
+        self.end = self.read_into(self.buffer)!
+      } else {
+        more := self.read(PG_BUFFER - self.end)!
+        for byte in more {
+          self.buffer.write_slot(self.end, byte)
+          self.end = self.end + 1
+        }
+      }
+    }
+    void
+  }
+
+  private fn take(self: Self, count: i64) -> !Array u8 {
+    buffered := self.end - self.start
+    if count <= buffered {
+      self.start = self.start + count
+      return self.buffer.slice(self.start - count, self.start)
+    }
+    bytes := self.buffer.slice(self.start, self.end)!
+    self.start = 0
+    self.end = 0
+    while bytes.len() < count { bytes.push_all(self.read(count - bytes.len())!) }
+    bytes
+  }
+
+  private fn read(self: Self, limit: i64) -> !Array u8 {
+    most := if limit > 65536 { 65536_i64 } else { limit }
+    bytes := self.guard { => self.tcp.read(most) }!
+    if bytes.is_empty() { return self.lost() }
+    bytes
+  }
+
+  private fn read_into(self: Self, buffer: Array u8) -> !i64 {
+    count := self.guard { => self.tcp.read_into(buffer) }!
+    if count == 0 { return self.lost() }
+    count
+  }
+
+  private fn leave(self: Self) -> void {
+    self.broken = true
+    self.gone = true
+  }
+
+  private fn lost(self: Self) -> SqlError {
+    self.leave()
+    sql_error(ConnectionLost, "the server closed the connection")
+  }
+
+  ## After any failure of the network, and when the task is cancelled in the
+  ## middle, nobody knows what comes next on the connection.
+  private fn guard<T>(self: Self, work: () -> !T) -> !T {
+    if self.broken { return sql_error(ConnectionLost, "the connection was lost") }
+    done := false
+    do {
+      work() match {
+        case error: NetError => pg_network_error(error),
+        case error: Error => error,
+        case value: T => {
+          done = true
+          value
+        }
+      }
+    } ensure { if !done { self.broken = true } }
+  }
+}
+
+## A cancelled task finds its socket closed.
+private fn pg_network_error(error: NetError) -> SqlError {
+  { first::kind, second::text } := error.kind match {
+    case NetClosed {} => Pair { first: Interrupted, second: "the query was cancelled" },
+    case NetTimedOut {} => Pair { first: TimedOut, second: "the server did not answer in time" },
+    case _ => Pair { first: ConnectionLost, second: `the connection was lost: ${error.message}` }
+  }
+  SqlError { kind, message: text, code: "", cause: error }
+}
+
+## Adds a text and the zero byte after it.
+private fn pg_put_text(out: Array u8, text: String) -> void {
+  out.push_all(__able_String_from_builtin(text))
+  out.push(0_u8)
+}
+
+## An ErrorResponse as SqlError, and whether the server ends the connection.
+private struct PgFailure { error: SqlError, is_fatal: bool }
+
+private fn pg_failure(message: PgMessage) -> !PgFailure {
+  severity := ""
+  code := ""
+  text := ""
+  detail := ""
+  hint := ""
+  position := ""
+  loop {
+    field := message.number<u8>()!
+    if field == 0_u8 { break }
+    value := message.text()!
+    pg_letter(field) match {
+      case 'S' => { if severity == "" { severity = value } },
+      ## The same, never translated.
+      case 'V' => { severity = value },
+      case 'C' => { code = value },
+      case 'M' => { text = value },
+      case 'D' => { detail = value },
+      case 'H' => { hint = value },
+      case 'P' => { position = value },
+      case _ => {}
+    }
+  }
+  if position != "" { text = `${text} at character ${position}` }
+  if detail != "" { text = `${text}: ${detail}` }
+  if hint != "" { text = `${text} (${hint})` }
+  PgFailure {
+    error: SqlError { kind: pg_error_kind(code), message: text, code, cause: nil },
+    is_fatal: severity == "FATAL" || severity == "PANIC"
+  }
+}
+
+## By appendix A of PostgreSQL's manual.
+private fn pg_error_kind(code: String) -> SqlErrorKind {
+  code match {
+    case "23505" => UniqueViolation,
+    case "23503" => ForeignKeyViolation,
+    case "40001" => SerializationFailure,
+    ## Deadlock.
+    case "40P01" => SerializationFailure,
+    ## statement_timeout, lock_timeout.
+    case "57014" => TimedOut,
+    case "55P03" => TimedOut,
+    ## No permission.
+    case "42501" => Other,
+    ## The server shuts down, or has too many connections.
+    case "57P01" => ConnectionLost,
+    case "57P02" => ConnectionLost,
+    case "57P03" => ConnectionLost,
+    case "53300" => ConnectionLost,
+    case _ => {
+      if code.starts_with("23") {
+        ConstraintViolation
+      } elsif code.starts_with("42") {
+        InvalidSql
+      } elsif code.starts_with("08") {
+        ConnectionLost
+      } else {
+        Other
+      }
+    }
+  }
+}

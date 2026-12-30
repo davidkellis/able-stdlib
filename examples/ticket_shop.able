@@ -1,0 +1,89 @@
+package ticket_shop
+
+## A ticket shop that keeps its books in SQLite: nobody gets a seat twice, and
+## an order is complete or does not happen.
+
+import able.collections.array
+import able.io.temp
+import able.numbers.decimal.{Decimal}
+import able.sql.{Database, FromRow, Queries, Row, SqlError, UniqueViolation, with_database}
+import able.text.string
+
+TABLES := "
+  create table concerts (id integer primary key, title text not null, price text not null);
+  create table tickets (
+    concert integer not null references concerts (id),
+    seat text not null,
+    buyer text not null,
+    unique (concert, seat)
+  );
+"
+
+struct Concert { id: i64, title: String, price: Decimal }
+
+impl FromRow for Concert {
+  fn from_row(row: Row) -> !Concert {
+    Concert { id: row.read<i64>("id")!, title: row.read<String>("title")!, price: row.read<Decimal>("price")! }
+  }
+}
+
+struct SeatTaken { seat: String }
+impl Error for SeatTaken {
+  fn message(self: Self) -> String { `seat ${self.seat} is taken` }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+## Books all seats or, when one is taken, none. Returns the price.
+fn order(db: Database, concert: Concert, buyer: String, seats: Array String) -> !Decimal {
+  db.transaction { tx =>
+    for seat in seats { book(tx, concert, buyer, seat)! }
+    concert.price * seats.len()
+  }
+}
+
+fn book(on: Queries, concert: Concert, buyer: String, seat: String) -> !void {
+  on.execute("insert into tickets (concert, seat, buyer) values (?, ?, ?)", [concert.id, seat, buyer]) match {
+    case error: SqlError => if error.kind == UniqueViolation { SeatTaken { seat } } else { error },
+    case _ => void
+  }
+}
+
+fn main() -> !void {
+  temp.with_dir { dir =>
+    with_database(dir / "shop.db") { db =>
+      db.execute_script(TABLES)!
+      add := db.prepare("insert into concerts (title, price) values (?, ?)")!
+      add.execute(["Goldberg Variations", Decimal.new(35_50, 2)])!
+      add.execute(["Winterreise", Decimal.new(28_00, 2)])!
+
+      concerts := db.query("select * from concerts order by title")!.read_all<Concert>()!
+      for { title, price } in concerts { print(`${title}: ${price}`) }
+
+      bach := concerts[0]!
+      orders: Array (Pair String (Array String)) := [
+        Pair { first: "Ada", second: ["A1", "A2"] },
+        Pair { first: "Bob", second: ["A3", "A2"] },
+        Pair { first: "Robert'); drop table tickets; --", second: ["B1"] }
+      ]
+      for { first::buyer, second::seats } in orders {
+        order(db, bach, buyer, seats) match {
+          case error: Error => print(`${buyer}: ${error.message()}`),
+          case price: Decimal => print(`${buyer}: ${seats.join(", ")} for ${price}`)
+        }
+      }
+
+      sold := "select title, count(seat) as sold from concerts left join tickets on concert = id group by id order by sold desc"
+      for row in db.query(sold)! { print(`${row.string("title")!}: ${row.integer("sold")!} sold`) }
+      void
+    }
+  }
+}
+
+## Prints:
+##   Goldberg Variations: 35.50
+##   Winterreise: 28.00
+##   Ada: A1, A2 for 71.00
+##   Bob: seat A2 is taken
+##   Robert'); drop table tickets; --: B1 for 35.50
+##   Goldberg Variations: 3 sold
+##   Winterreise: 0 sold

@@ -1,0 +1,200 @@
+package sql
+
+import able.core.interfaces.{Error}
+import able.core.options.{Optional}
+import able.kernel.{Array, __able_String_from_builtin}
+import able.numbers.decimal.{Decimal}
+import able.numbers.parse
+import able.text.string.{String}
+import able.time.{DateTime, ParsedTime, SystemTime, parse_iso8601_local}
+import able.uuid.{Uuid}
+
+## What can be an argument of a statement. A type of your own can say what it
+## is in the database:
+##
+##     impl ToSql for Color { fn to_sql(self: Self) -> SqlValue { self.name } }
+interface ToSql for T {
+  fn to_sql(self: Self) -> SqlValue
+}
+
+## What `row.read<T>` can read:
+##
+##     impl FromSql for Color {
+##       fn from_sql(value: SqlValue) -> !Color { Color.parse(String.from_sql(value)!) }
+##     }
+##
+## It is never asked about NULL by `row.optional`. An error it returns gets
+## the name of the column added.
+interface FromSql for T {
+  fn from_sql(value: SqlValue) -> !Self
+}
+
+## What `rows.read_all<T>()` makes of a row, usually a struct of your own:
+##
+##     impl FromRow for User {
+##       fn from_row(row: Row) -> !User {
+##         User { id: row.read<i64>("id")!, email: row.optional<String>("email")!.value }
+##       }
+##     }
+interface FromRow for T {
+  fn from_row(row: Row) -> !Self
+}
+
+impl FromRow for Row { fn from_row(row: Row) -> !Row { row } }
+
+## The error for a value that is not of the expected type, for a `from_sql`
+## of your own: `sql_mismatch("a color", value)`.
+fn sql_mismatch(expected: String, found: SqlValue) -> SqlError {
+  got := found match {
+    case SqlNull => "NULL",
+    case _: bool => "a bool",
+    case _: i64 => "an integer",
+    case _: f64 => "a float",
+    case _: String => "a text",
+    case _: Array u8 => "bytes",
+    case _: Decimal => "a decimal",
+    case _: DateTime => "a time",
+    case _: Uuid => "a UUID"
+  }
+  sql_error(WrongType, `expected ${expected}, got ${got}`)
+}
+
+## ---- Into the database ----
+
+impl ToSql for SqlValue { fn to_sql(self: Self) -> SqlValue { self } }
+impl ToSql for SqlNull { fn to_sql(self: Self) -> SqlValue { self } }
+impl ToSql for nil { fn to_sql(self: Self) -> SqlValue { SqlNull } }
+impl ToSql for ?T where T: ToSql {
+  fn to_sql(self: Self) -> SqlValue { self match { case nil => SqlNull, case value: T => value.to_sql() } }
+}
+impl ToSql for bool { fn to_sql(self: Self) -> SqlValue { self } }
+impl ToSql for i8 { fn to_sql(self: Self) -> SqlValue { self as i64 } }
+impl ToSql for i16 { fn to_sql(self: Self) -> SqlValue { self as i64 } }
+impl ToSql for i32 { fn to_sql(self: Self) -> SqlValue { self as i64 } }
+impl ToSql for i64 { fn to_sql(self: Self) -> SqlValue { self } }
+impl ToSql for u8 { fn to_sql(self: Self) -> SqlValue { self as i64 } }
+impl ToSql for u16 { fn to_sql(self: Self) -> SqlValue { self as i64 } }
+impl ToSql for u32 { fn to_sql(self: Self) -> SqlValue { self as i64 } }
+impl ToSql for f32 { fn to_sql(self: Self) -> SqlValue { self as f64 } }
+impl ToSql for f64 { fn to_sql(self: Self) -> SqlValue { self } }
+impl ToSql for String { fn to_sql(self: Self) -> SqlValue { self } }
+impl ToSql for char { fn to_sql(self: Self) -> SqlValue { `${self}` } }
+impl ToSql for Array u8 { fn to_sql(self: Self) -> SqlValue { self } }
+impl ToSql for Decimal { fn to_sql(self: Self) -> SqlValue { self } }
+impl ToSql for DateTime { fn to_sql(self: Self) -> SqlValue { self } }
+impl ToSql for SystemTime { fn to_sql(self: Self) -> SqlValue { self.to_datetime() } }
+impl ToSql for Uuid { fn to_sql(self: Self) -> SqlValue { self } }
+
+## ---- Out of the database ----
+
+impl FromSql for SqlValue { fn from_sql(value: SqlValue) -> !SqlValue { value } }
+
+## 0 and 1 count: SQLite has no bools.
+impl FromSql for bool {
+  fn from_sql(value: SqlValue) -> !bool {
+    value match {
+      case flag: bool => flag,
+      case 0_i64 => false,
+      case 1_i64 => true,
+      case number: i64 => sql_error(WrongType, `expected a bool, got ${number}`),
+      case _ => sql_mismatch("a bool", value)
+    }
+  }
+}
+
+## A decimal without a fraction counts: PostgreSQL has them for `sum(bigint)`.
+impl FromSql for i64 {
+  fn from_sql(value: SqlValue) -> !i64 {
+    value match {
+      case number: i64 => number,
+      case number: Decimal => number.to_i64(),
+      case _ => sql_mismatch("an integer", value)
+    }
+  }
+}
+
+private fn sql_integer_between(value: SqlValue, low: i64, high: i64) -> !i64 {
+  number := i64.from_sql(value)!
+  if number < low || number > high { return sql_error(WrongType, `expected an integer from ${low} to ${high}, got ${number}`) }
+  number
+}
+
+impl FromSql for i8 { fn from_sql(value: SqlValue) -> !i8 { sql_integer_between(value, -128, 127)! as i8 } }
+impl FromSql for i16 { fn from_sql(value: SqlValue) -> !i16 { sql_integer_between(value, -32768, 32767)! as i16 } }
+impl FromSql for i32 { fn from_sql(value: SqlValue) -> !i32 { sql_integer_between(value, -2147483648, 2147483647)! as i32 } }
+impl FromSql for u8 { fn from_sql(value: SqlValue) -> !u8 { sql_integer_between(value, 0, 255)! as u8 } }
+impl FromSql for u16 { fn from_sql(value: SqlValue) -> !u16 { sql_integer_between(value, 0, 65535)! as u16 } }
+impl FromSql for u32 { fn from_sql(value: SqlValue) -> !u32 { sql_integer_between(value, 0, 4294967295)! as u32 } }
+
+impl FromSql for f64 {
+  fn from_sql(value: SqlValue) -> !f64 {
+    value match {
+      case number: f64 => number,
+      case number: i64 => number as f64,
+      case number: Decimal => number.to_f64(),
+      case _ => sql_mismatch("a number", value)
+    }
+  }
+}
+impl FromSql for f32 { fn from_sql(value: SqlValue) -> !f32 { f64.from_sql(value)! as f32 } }
+
+impl FromSql for String {
+  fn from_sql(value: SqlValue) -> !String { value match { case text: String => text, case _ => sql_mismatch("a text", value) } }
+}
+
+impl FromSql for Array u8 {
+  fn from_sql(value: SqlValue) -> !Array u8 { value match { case bytes: Array u8 => bytes, case _ => sql_mismatch("bytes", value) } }
+}
+
+## From a decimal, an integer, a text such as "19.90" or a float; of a float
+## the first 15 significant digits are sure.
+impl FromSql for Decimal {
+  fn from_sql(value: SqlValue) -> !Decimal {
+    value match {
+      case number: Decimal => number,
+      case number: i64 => Decimal.from_i64(number),
+      case number: f64 => Decimal.from_f64(number),
+      case text: String => Decimal.parse(text),
+      case _ => sql_mismatch("a decimal", value)
+    }
+  }
+}
+
+## From a time, or a text in ISO 8601 or as SQLite's `current_timestamp` has
+## it, "2026-12-30 09:00:00". Without an offset it is in UTC.
+impl FromSql for DateTime {
+  fn from_sql(value: SqlValue) -> !DateTime {
+    value match {
+      case time: DateTime => time,
+      case text: String => sql_time(text),
+      case _ => sql_mismatch("a time", value)
+    }
+  }
+}
+impl FromSql for SystemTime { fn from_sql(value: SqlValue) -> !SystemTime { DateTime.from_sql(value)!.to_system_time() } }
+
+private fn sql_time(text: String) -> !DateTime {
+  parse_iso8601_local(text) match {
+    case error: Error => parse_iso8601_local(completed_offset(text)) match { case parsed: ParsedTime => parsed.to_utc(), case _: Error => error },
+    case parsed: ParsedTime => parsed.to_utc()
+  }
+}
+
+## Databases leave out the offset, or its minutes: "2026-12-30 09:00:00+02".
+private fn completed_offset(text: String) -> String {
+  bytes := __able_String_from_builtin(text)
+  sign := if bytes.len() > 3 { bytes.read_slot(bytes.len() - 3) } else { 0_u8 }
+  if sign == 43_u8 || sign == 45_u8 { `${text}:00` } else { `${text}Z` }
+}
+
+## From a UUID, its text or its 16 bytes.
+impl FromSql for Uuid {
+  fn from_sql(value: SqlValue) -> !Uuid {
+    value match {
+      case id: Uuid => id,
+      case text: String => Uuid.parse(text),
+      case bytes: Array u8 => if bytes.len() == 16 { Uuid.from_bytes(bytes) } else { sql_error(WrongType, `expected 16 bytes, got ${bytes.len()}`) },
+      case _ => sql_mismatch("a UUID", value)
+    }
+  }
+}

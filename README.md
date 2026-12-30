@@ -60,7 +60,7 @@ fn main() -> !void {
 - A path parameter takes a `Path` or a `String`; `dir / "name"` joins.
 - `with_...` functions close or remove what they open when their block ends.
 
-[examples](examples) has twenty-six small programs, from a word count to a web
+[examples](examples) has twenty-seven small programs, from a word count to a web
 crawler; each ends with what it prints. `able run examples/todo.able` runs one.
 
 ## Imports
@@ -106,6 +106,7 @@ needs no import. [docs/collections.md](docs/collections.md) says which is which.
 | `compress.*` | `gzip`, `zlib`, `deflate`, `zip` | [compress](docs/compress.md) |
 | `crypto.*`, `hash.crc32`, `uuid` | digests, HMAC, secure random bytes; checksums; UUIDs v4 and v7 | [crypto](docs/crypto.md) |
 | `net`, `net.url`, `net.http` | addresses, TCP, UDP; URLs; an HTTP server, router and client | |
+| `sql` | SQLite files and PostgreSQL servers: rows, transactions, a pool of connections | [sql](docs/sql.md) |
 | `concurrency` | `Channel`, `Mutex`, `with_tasks`, `parallel_map`, `retry`, `with_timeout`, `RateLimiter`, semaphores, atomics | [concurrency](docs/concurrency.md) |
 | `spec` | `describe`, `it` and `expect` for `able test` | [testing](docs/testing.md) |
 

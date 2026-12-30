@@ -1,0 +1,244 @@
+package sql
+
+## Reaching a PostgreSQL server: the URL, the first messages, and proving to
+## know the password (SCRAM-SHA-256 of RFC 5802 and 7677, or md5).
+
+import able.collections.array
+import able.core.interfaces.{Error}
+import able.crypto.hmac
+import able.crypto.md5
+import able.crypto.random
+import able.crypto.sha256
+import able.encoding.base64
+import able.encoding.binary.{BigEndian, append}
+import able.encoding.url.{decode::percent_decode}
+import able.kernel.{Array, __able_String_from_builtin}
+import able.net.{NetError, SocketAddr, TcpStream, TimedOut::NetTimedOut, resolve}
+import able.net.url.{Url}
+import able.numbers.parse
+import able.os
+import able.text.string.{String}
+import able.time.{Duration}
+
+private struct PgAddress {
+  host: String,
+  port: i32,
+  user: String,
+  password: String,
+  database: String,
+  application: String
+}
+
+private fn pg_address(text: String) -> !PgAddress {
+  ## The error of Url would show the password.
+  url := Url.parse(text) or { return sql_error(Misuse, "this is not a URL such as postgres://user:password@host:5432/name; write special characters in it as %XX") }
+  application := "able"
+  settings := url.query_params() or { return sql_error(Misuse, "the parameters of the database URL are not well-formed") }
+  for { name, value } in settings {
+    name match {
+      case "application_name" => { application = value },
+      case "sslmode" => check_sslmode(value)!,
+      case _ => { return sql_error(Misuse, `unknown parameter "${name}" in the database URL: there are sslmode and application_name`) }
+    }
+  }
+  user := url.username or { os.env("USER") or { "postgres" } }
+  name := percent_decode(url.path.strip_prefix("/") or { "" }) or { return sql_error(Misuse, "the name of the database in the URL is not well-formed") }
+  PgAddress {
+    host: if url.host == "" { "localhost" } else { url.host },
+    port: url.port or { 5432 },
+    user,
+    password: url.password or { "" },
+    database: if name == "" { user } else { name },
+    application
+  }
+}
+
+private fn check_sslmode(mode: String) -> !void {
+  mode match {
+    case "disable" => void,
+    case "allow" => void,
+    case "prefer" => void,
+    case "require" => sql_error(Misuse, "sslmode=require: able.sql cannot encrypt connections yet"),
+    case "verify-ca" => sql_error(Misuse, "sslmode=verify-ca: able.sql cannot encrypt connections yet"),
+    case "verify-full" => sql_error(Misuse, "sslmode=verify-full: able.sql cannot encrypt connections yet"),
+    case _ => sql_error(Misuse, `sslmode cannot be "${mode}"`)
+  }
+}
+
+private fn pg_reach(address: PgAddress, timeout: Duration) -> !TcpStream {
+  place := `${address.host}:${address.port}`
+  addresses := resolve(address.host, address.port) match {
+    case error: Error => { return SqlError { kind: ConnectionLost, message: `cannot reach ${place}: ${error.message()}`, code: "", cause: error } },
+    case found: Array SocketAddr => found
+  }
+  failure: ?SqlError := nil
+  for candidate in addresses {
+    TcpStream.connect_timeout(candidate, timeout) match {
+      case tcp: TcpStream => { return tcp },
+      case error: Error => {
+        kind: SqlErrorKind := error match {
+          case NetError { kind::reason } => reason match { case NetTimedOut {} => TimedOut, case _ => ConnectionLost },
+          case _ => ConnectionLost
+        }
+        failure = SqlError { kind, message: `cannot reach ${place}: ${error.message()}`, code: "", cause: error }
+      }
+    }
+  }
+  failure or { sql_error(ConnectionLost, `cannot reach ${place}`) }
+}
+
+## What a cancel request has to name.
+private struct PgBackend { process: i32, secret: Array u8 }
+
+## The first messages, up to the server's "ready".
+private fn pg_login(stream: PgStream, address: PgAddress, read_only: bool) -> !PgBackend {
+  stream.put(nil) { out =>
+    append<i32>(out, 196608, BigEndian)
+    settings := [
+      ["user", address.user], ["database", address.database], ["application_name", address.application],
+      ["client_encoding", "UTF8"], ["DateStyle", "ISO"], ["TimeZone", "UTC"],
+      ["default_transaction_read_only", if read_only { "on" } else { "off" }]
+    ]
+    for pair in settings { for text in pair { pg_put_text(out, text) } }
+    out.push(0_u8)
+  }
+  stream.send()!
+  backend := PgBackend { process: 0, secret: [] }
+  scram: ?ScramClient := nil
+  loop {
+    message := stream.receive()!
+    message.kind match {
+      case 'E' => { return pg_failure(message)!.error },
+      case 'K' => { backend = PgBackend { process: message.number<i32>()!, secret: message.rest() } },
+      case 'Z' => { return backend },
+      case 'R' => message.number<i32>()! match {
+        case 0 => {
+          if client: ScramClient = scram { if !client.server_proved { return pg_garbled("it did not prove to know the password") } }
+        },
+        case 3 => {
+          if !stream.tcp.peer_addr().ip.is_loopback() {
+            return sql_error(Misuse, "the server asks for the password in clear text, and the connection is not encrypted: let it use scram-sha-256")
+          }
+          stream.put("p") { out => pg_put_text(out, address.password) }
+          stream.send()!
+        },
+        case 5 => {
+          answer := md5_answer(address, message.bytes(4)!)
+          stream.put("p") { out => pg_put_text(out, answer) }
+          stream.send()!
+        },
+        case 10 => {
+          client := start_scram(message, address.password)!
+          scram = client
+          first := client.first_message()
+          stream.put("p") { out =>
+            pg_put_text(out, "SCRAM-SHA-256")
+            append<i32>(out, first.len_bytes() as i32, BigEndian)
+            out.push_all(__able_String_from_builtin(first))
+          }
+          stream.send()!
+        },
+        case 11 => {
+          client := scram or { return pg_garbled("SCRAM goes on before it began") }
+          final := client.answer(pg_text(message.rest())!)!
+          stream.put("p") { out => out.push_all(__able_String_from_builtin(final)) }
+          stream.send()!
+        },
+        case 12 => {
+          client := scram or { return pg_garbled("SCRAM ends before it began") }
+          client.check(pg_text(message.rest())!)!
+        },
+        case method: i32 => { return sql_error(Other, `the server wants a way to log in that able.sql does not know (${method}): scram-sha-256 and md5 work`) }
+      },
+      ## Settings and notices.
+      case _ => {}
+    }
+  }
+}
+
+private fn md5_answer(address: PgAddress, salt: Array u8) -> String {
+  inner := __able_String_from_builtin(md5.hex_string(`${address.password}${address.user}`))
+  inner.push_all(salt)
+  `md5${md5.hex(inner)}`
+}
+
+## One login with SCRAM-SHA-256.
+private struct ScramClient {
+  password: String,
+  nonce: String,
+  ## What the server must answer at the end.
+  expected: Array u8,
+  server_proved: bool
+}
+
+private fn start_scram(message: PgMessage, password: String) -> !ScramClient {
+  offered := false
+  while message.at < message.body.len() - 1 { if message.text()! == "SCRAM-SHA-256" { offered = true } }
+  if !offered { return sql_error(Other, "the server offers no way to log in that able.sql knows: scram-sha-256 and md5 work") }
+  if password == "" { return sql_error(Other, "the server wants a password, and the URL has none") }
+  ScramClient { password: scram_password(password), nonce: base64.encode(random.bytes(18)), expected: [], server_proved: false }
+}
+
+methods ScramClient {
+  ## The server takes the user from the first message of the connection.
+  private fn first_message(self: Self) -> String { `n,,n=,r=${self.nonce}` }
+
+  ## The proof, for the server's salt and number of rounds.
+  private fn answer(self: Self, server_first: String) -> !String {
+    nonce := scram_field(server_first, "r=")!
+    salt := base64.decode(scram_field(server_first, "s=")!) or { return pg_garbled("a SCRAM salt that is not base64") }
+    rounds := i64.parse(scram_field(server_first, "i=")!) or { 0_i64 }
+    if !nonce.starts_with(self.nonce) || nonce == self.nonce { return pg_garbled("a SCRAM answer to somebody else") }
+    ## More would only keep this program busy.
+    if rounds < 1 || rounds > 10000000 { return pg_garbled(`${rounds} rounds of SCRAM`) }
+    salted := scram_salted(__able_String_from_builtin(self.password), salt, rounds)
+    client_key := hmac.sha256(salted, __able_String_from_builtin("Client Key"))
+    without_proof := `c=biws,r=${nonce}`
+    signed := __able_String_from_builtin(`n=,r=${self.nonce},${server_first},${without_proof}`)
+    proof := combined(client_key, hmac.sha256(sha256.digest(client_key), signed))
+    self.expected = hmac.sha256(hmac.sha256(salted, __able_String_from_builtin("Server Key")), signed)
+    `${without_proof},p=${base64.encode(proof)}`
+  }
+
+  ## The server knows the password as well, or it is not the server.
+  private fn check(self: Self, server_final: String) -> !void {
+    signature := base64.decode(scram_field(server_final, "v=")!) or { return pg_garbled("a SCRAM signature that is not base64") }
+    if self.expected.is_empty() || !hmac.equal(signature, self.expected) { return pg_garbled("it did not prove to know the password") }
+    self.server_proved = true
+    void
+  }
+}
+
+private fn scram_field(message: String, name: String) -> !String {
+  for part in message.split(",") { if value: String = part.strip_prefix(name) { return value } }
+  pg_garbled(`a SCRAM message without ${name}`)
+}
+
+## PBKDF2 with HMAC-SHA-256, for one block.
+private fn scram_salted(password: Array u8, salt: Array u8, rounds: i64) -> Array u8 {
+  block: Array u8 := []
+  block.push_all(salt)
+  append<i32>(block, 1, BigEndian)
+  last := hmac.sha256(password, block)
+  sum := last
+  for _ in 1...rounds {
+    last = hmac.sha256(password, last)
+    sum = combined(sum, last)
+  }
+  sum
+}
+
+private fn combined(left: Array u8, right: Array u8) -> Array u8 {
+  out: Array u8 := Array.with_capacity(left.len())
+  for index in 0...left.len() { out.push(left.read_slot(index) .^ right.read_slot(index)) }
+  out
+}
+
+## SASLprep (RFC 4013) as far as it changes passwords that people have: other
+## spaces become a space, and characters their compatible form. PostgreSQL
+## takes a password as it is when SASLprep refuses it.
+extern java fn scram_password(password: String) -> String {
+  String spaces = password.replaceAll("[\\u00A0\\u1680\\u2000-\\u200B\\u202F\\u205F\\u3000]", " ")
+    .replaceAll("[\\u00AD\\u034F\\u1806\\u180B-\\u180D\\u200C\\u200D\\u2060\\uFE00-\\uFE0F\\uFEFF]", "");
+  return java.text.Normalizer.normalize(spaces, java.text.Normalizer.Form.NFKC);
+}

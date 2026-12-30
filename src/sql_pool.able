@@ -1,0 +1,150 @@
+package sql
+
+## What a kind of database provides, and the pool that shares connections
+## between tasks.
+
+import able.collections.array
+import able.concurrency.{despite_cancellation, receive_timeout, with_lock, Mutex}
+import able.core.interfaces.{Error}
+import able.kernel.{Array, Channel::KernelChannel}
+import able.time.{Duration}
+
+## One connection. One task uses it at a time. Several statements may be
+## running on it, each with its own cursor.
+private interface SqlConnection for Self {
+  ## Runs a statement up to its first row.
+  fn start(self: Self, sql: String, args: Array SqlValue) -> !SqlCursor
+  fn execute(self: Self, sql: String, args: Array SqlValue) -> !Executed
+  fn execute_script(self: Self, sql: String) -> !void
+  ## Has the database read a statement without running it.
+  fn check(self: Self, sql: String) -> !void
+  ## The statement that begins a transaction.
+  fn begin_text(self: Self) -> String
+  ## An error when the open transaction cannot go on, or is gone.
+  fn check_transaction(self: Self) -> !void
+  ## Ends the cursors that are still open.
+  fn finish_cursors(self: Self) -> void
+  ## Whether it still works after a time of not being used.
+  fn is_alive(self: Self) -> bool
+  ## Whether it works and no transaction is open.
+  fn is_idle(self: Self) -> bool
+  ## Ends what is still open; whether others can use the connection then.
+  fn recover(self: Self) -> bool
+  fn close(self: Self) -> void
+}
+
+## The rows of a running statement.
+private interface SqlCursor for Self {
+  fn columns(self: Self) -> Array String
+  fn next(self: Self) -> !(?(Array SqlValue))
+  ## Ends the statement, so that the connection can do something else.
+  fn finish(self: Self) -> void
+}
+
+## Rows that were all read already.
+private struct KeptRows { names: Array String, rows: Array (Array SqlValue), at: i64 }
+
+impl SqlCursor for KeptRows {
+  fn columns(self: Self) -> Array String { self.names }
+  fn next(self: Self) -> !(?(Array SqlValue)) {
+    if self.at >= self.rows.len() { return nil }
+    self.at = self.at + 1
+    self.rows.read_slot(self.at - 1)
+  }
+  fn finish(self: Self) -> void { self.rows = [] }
+}
+
+private struct ConnectionPool {
+  connect: () -> !SqlConnection,
+  ## Whether there can be only one connection, which must stay open.
+  is_single: bool,
+  size: i64,
+  wait_timeout: Duration,
+  ## One for each connection that may be taken.
+  permits: KernelChannel bool,
+  ## Guards the two fields below it.
+  lock: Mutex,
+  idle: Array SqlConnection,
+  closed: bool
+}
+
+methods ConnectionPool {
+  private fn new(options: DatabaseOptions, is_single: bool, connect: () -> !SqlConnection) -> ConnectionPool {
+    size := if is_single { 1 } else { options.max_connections }
+    permits: KernelChannel bool := KernelChannel.new(size)
+    for _ in 0...size { permits.try_send(true) }
+    ConnectionPool { connect, is_single, size, wait_timeout: options.wait_timeout, permits, lock: Mutex.new(), idle: [], closed: false }
+  }
+
+  private fn with_connection<T>(self: Self, work: SqlConnection -> !T) -> !T {
+    connection := self.take()!
+    do { work(connection) } ensure { self.give(connection) }
+  }
+
+  ## `with_connection` for work that must not leave a transaction open: on
+  ## which connection would it go on?
+  private fn with_whole_statements<T>(self: Self, work: SqlConnection -> !T) -> !T {
+    self.with_connection { connection =>
+      done := work(connection)!
+      if connection.is_idle() { done } else { sql_error(Misuse, "the statement leaves a transaction open: use `transaction`") }
+    }
+  }
+
+  ## A connection for the calling task alone, until it is given back.
+  private fn take(self: Self) -> !SqlConnection {
+    self.wait_for_permit()!
+    taken := false
+    do {
+      kept := self.next_idle()
+      connection := kept match { case found: SqlConnection => found, case nil => (self.connect)()! }
+      taken = true
+      connection
+    } ensure { if !taken { self.permits.try_send(true) } }
+  }
+
+  ## The connection used last, so that the others can be left alone.
+  private fn next_idle(self: Self) -> ?SqlConnection {
+    loop {
+      kept := with_lock(self.lock) { => self.idle.pop() }
+      connection := kept or { return nil }
+      if connection.is_alive() { return connection }
+      connection.close()
+    }
+  }
+
+  private fn wait_for_permit(self: Self) -> !void {
+    if self.closed { return sql_error(Misuse, "the database is closed") }
+    if self.permits.try_receive() == true { return void }
+    receive_timeout(self.permits, self.wait_timeout) match {
+      case _: bool => void,
+      case nil => sql_error(Misuse, "the database is closed"),
+      case _ => {
+        in_use := if self.size == 1 { "the only connection was" } else { `all ${self.size} connections were` }
+        sql_error(TimedOut, `${in_use} in use for ${self.wait_timeout}. A transaction block and rows that are neither read to their end nor closed keep one`)
+      }
+    }
+  }
+
+  ## Takes a connection back, also from a cancelled task.
+  private fn give(self: Self, connection: SqlConnection) -> void {
+    despite_cancellation { =>
+      kept := connection.recover() && with_lock(self.lock) { =>
+        if self.closed { false } else { self.idle.push(connection); true }
+      }
+      if !kept { connection.close() }
+      if !self.permits.is_closed() { self.permits.try_send(true) }
+    }
+  }
+
+  private fn close(self: Self) -> void {
+    despite_cancellation { =>
+      idle: Array SqlConnection := with_lock(self.lock) { =>
+        was_idle := self.idle
+        self.idle = []
+        if !self.closed { self.closed = true; self.permits.close() }
+        was_idle
+      }
+      for connection in idle { connection.close() }
+    }
+  }
+}

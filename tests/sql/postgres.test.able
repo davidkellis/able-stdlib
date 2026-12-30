@@ -1,0 +1,746 @@
+package postgres_specs
+
+## PostgreSQL without a server: `Peer` speaks the server's side of the
+## protocol as chapter 55 of PostgreSQL's manual describes it, and answers
+## statements from a script. It is strict about the order of messages: after an
+## error it skips everything up to Sync, and a portal is gone after a Sync
+## outside a transaction.
+
+import able.collections.array
+import able.collections.hash_map.{HashMap}
+import able.concurrency.{AtomicBool, Mutex, parallel_map, with_lock, with_timeout}
+import able.core.errors.{RangeError}
+import able.crypto.hmac
+import able.crypto.sha256
+import able.encoding.base64
+import able.encoding.binary.{BigEndian, append, read_at}
+import able.kernel.{Array, __able_String_from_builtin}
+import able.net.{SocketAddr, TcpListener, TcpStream}
+import able.numbers.decimal.{Decimal}
+import able.numbers.parse
+import able.spec.*
+import able.sql.{
+  ConnectionLost, ConstraintViolation, Database, DatabaseOptions, Executed, ForeignKeyViolation, InvalidSql, Misuse, Other, Row,
+  SerializationFailure, SqlError, SqlErrorKind, TimedOut, UniqueViolation
+}
+import able.text.string
+import able.time.{DateTime, Duration, sleep}
+import able.uuid.{Uuid}
+
+## What the peer answers to a statement.
+struct Reply {
+  names: Array String,
+  types: Array i64,
+  rows: Array (Array ?String),
+  tag: String,
+  ## An error instead of all that: SQLSTATE and message.
+  error: ?(Pair String String),
+  ## "drop" ends the connection, "hang" never answers.
+  trouble: String
+}
+
+fn done(tag: String) -> Reply { Reply { names: [], types: [], rows: [], tag, error: nil, trouble: "" } }
+fn failure(code: String, message: String) -> Reply { Reply { ...done(""), error: Pair { first: code, second: message } } }
+fn table(names: Array String, types: Array i64, rows: Array (Array ?String)) -> Reply {
+  Reply { ...done(`SELECT ${rows.len()}`), names, types, rows }
+}
+
+struct Peer {
+  listener: TcpListener,
+  auth: String,
+  script: (String, Array ?String) -> Reply,
+  lock: Mutex,
+  log: Array String
+}
+
+struct Session {
+  peer: Peer,
+  tcp: TcpStream,
+  out: Array u8,
+  state: String,
+  statements: HashMap String String,
+  portal: ?Reply,
+  sent: i64,
+  skipping: bool
+}
+
+methods Peer {
+  fn start(auth: String, script: (String, Array ?String) -> Reply) -> !Peer {
+    peer := Peer { listener: TcpListener.bind(SocketAddr.localhost(0))!, auth, script, lock: Mutex.new(), log: [] }
+    spawn {
+      loop {
+        tcp := peer.listener.accept() or { break }
+        spawn {
+          session := Session { peer, tcp, out: [], state: "I", statements: HashMap.new(), portal: nil, sent: 0, skipping: false }
+          do { session.run() or { error => peer.note(`end: ${error.message()}`) } } ensure { tcp.close() or { void } }
+        }
+      }
+    }
+    peer
+  }
+
+  fn note(self: Self, text: String) -> void { with_lock(self.lock) { => self.log.push(text) } }
+  fn notes(self: Self) -> Array String { with_lock(self.lock) { => self.log.clone() } }
+  fn forget(self: Self) -> void { with_lock(self.lock) { => self.log.clear() } }
+  fn url(self: Self, rest: String) -> String { rest.replace("HOST", `${self.listener.local_addr()}`) }
+}
+
+fn bytes_of(text: String) -> Array u8 { __able_String_from_builtin(text) }
+fn zero_text(text: String) -> Array u8 { bytes := bytes_of(text); bytes.push(0_u8); bytes }
+fn text_of(bytes: Array u8) -> String { String.from_bytes(bytes)!! }
+
+fn exactly(tcp: TcpStream, count: i64) -> !Array u8 {
+  bytes: Array u8 := []
+  while bytes.len() < count {
+    more := tcp.read(count - bytes.len())!
+    if more.is_empty() { return RangeError { message: "closed" } }
+    bytes.push_all(more)
+  }
+  bytes
+}
+
+## The texts that end with a zero byte; what comes after them is no text.
+fn texts(bytes: Array u8) -> Array String {
+  out: Array String := []
+  part: Array u8 := []
+  for byte in bytes {
+    if byte == 0_u8 {
+      out.push(String.from_bytes(part) or { "" })
+      part = []
+    } else { part.push(byte) }
+  }
+  out
+}
+
+methods Session {
+  fn put(self: Self, kind: String, parts: Array (Array u8)) -> void {
+    body: Array u8 := []
+    for part in parts { body.push_all(part) }
+    self.out.push_all(bytes_of(kind))
+    append<i32>(self.out, (body.len() + 4) as i32, BigEndian)
+    self.out.push_all(body)
+  }
+
+  fn flush(self: Self) -> !void {
+    bytes := self.out
+    self.out = []
+    self.tcp.write(bytes)
+  }
+
+  fn number(self: Self, value: i32) -> Array u8 { out: Array u8 := []; append<i32>(out, value, BigEndian); out }
+  fn short(self: Self, value: i64) -> Array u8 { out: Array u8 := []; append<i16>(out, value as i16, BigEndian); out }
+
+  fn put_error(self: Self, severity: String, code: String, message: String) -> void {
+    fields := zero_text(`S${severity}`)
+    for part in [`V${severity}`, `C${code}`, `M${message}`, "Rparse.c"] { fields.push_all(zero_text(part)) }
+    fields.push(0_u8)
+    self.put("E", [fields])
+    if self.state == "T" { self.state = "E" }
+  }
+
+  fn receive(self: Self) -> !(Pair String (Array u8)) {
+    kind := text_of(exactly(self.tcp, 1)!)
+    length := read_at<i32>(exactly(self.tcp, 4)!, 0, BigEndian)! as i64
+    Pair { first: kind, second: exactly(self.tcp, length - 4)! }
+  }
+
+  fn run(self: Self) -> !void {
+    length := read_at<i32>(exactly(self.tcp, 4)!, 0, BigEndian)! as i64
+    start := exactly(self.tcp, length - 4)!
+    version := read_at<i32>(start, 0, BigEndian)!
+    if version == 80877102 {
+      self.peer.note(`cancel ${read_at<i32>(start, 4, BigEndian)!} ${read_at<i32>(start, 8, BigEndian)!}`)
+      return void
+    }
+    self.peer.note(`start ${version} ${texts(start.slice(4, start.len())!).take(6).join(" ")}`)
+    if !self.log_in()! { return void }
+    self.put("R", [self.number(0)])
+    self.put("S", [zero_text("server_version"), zero_text("17.2")])
+    self.put("N", [zero_text("SNOTICE"), zero_text("Mhello"), [0_u8]])
+    self.put("K", [self.number(4711), self.number(815)])
+    self.ready()!
+    loop {
+      { first::kind, second::body } := self.receive()!
+      if kind == "X" { self.peer.note("bye"); return void }
+      if self.skipping && kind != "S" { continue }
+      if !self.answer(kind, body)! { return void }
+    }
+  }
+
+  fn ready(self: Self) -> !void {
+    self.put("Z", [bytes_of(self.state)])
+    self.flush()
+  }
+
+  fn log_in(self: Self) -> !bool {
+    self.peer.auth match {
+      case "md5" => {
+        self.put("R", [self.number(5), [1_u8, 2_u8, 250_u8, 4_u8]])
+        self.flush()!
+        given := texts(self.receive()!.second)[0]!
+        self.peer.note(given)
+        ## md5(md5("s3cret pässword" + "ada") + salt), from Python's hashlib.
+        given == "md506468885e64a1ad03283304efd0836b6" || self.refuse()!
+      },
+      case "clear" => {
+        self.put("R", [self.number(3)])
+        self.flush()!
+        self.peer.note(`clear ${texts(self.receive()!.second)[0]!}`)
+        true
+      },
+      case "gss" => {
+        self.put("R", [self.number(7)])
+        self.flush()!
+        false
+      },
+      case "trust" => true,
+      case kind => self.scram(kind == "scram")
+    }
+  }
+
+  fn refuse(self: Self) -> !bool {
+    self.put_error("FATAL", "28P01", "password authentication failed for user \"ada\"")
+    self.flush()!
+    false
+  }
+
+  ## The server's side of SCRAM, which has no password but these two keys,
+  ## computed with Python's hashlib for 4096 rounds.
+  fn scram(self: Self, honest: bool) -> !bool {
+    stored_key := base64.decode("gnRh+xSiCE4sraM7kO+r0wC5O0PGoqe5SoX0OKsxyRg=")!
+    server_key := base64.decode("a6tUyEHBN15RGWiFtqDu6uHU4+v5RzruJU/Wt9yyb2I=")!
+    self.put("R", [self.number(10), zero_text("SCRAM-SHA-256-PLUS"), zero_text("SCRAM-SHA-256"), [0_u8]])
+    self.flush()!
+    first := self.receive()!.second
+    [mechanism, rest] := text_of(first).split_limit("\u{0}", 2) else { return false }
+    self.peer.note(mechanism)
+    length := read_at<i32>(first, 14, BigEndian)! as i64
+    client_first := text_of(first.slice(18, first.len())!)
+    if client_first.len_bytes() != length || !client_first.starts_with("n,,n=,r=") { return false }
+    bare := client_first.strip_prefix("n,,") or { "" }
+    nonce := `${bare.strip_prefix("n=,r=") or { "" }}server`
+    server_first := `r=${nonce},s=AAECAwQFBgcICQoLDA0ODw==,i=4096`
+    self.put("R", [self.number(11), bytes_of(server_first)])
+    self.flush()!
+    final := text_of(self.receive()!.second)
+    [without_proof, proof] := final.split(",p=") else { return false }
+    if without_proof != `c=biws,r=${nonce}` { return false }
+    signed := bytes_of(`${bare},${server_first},${without_proof}`)
+    signature := hmac.sha256(stored_key, signed)
+    client_key: Array u8 := []
+    for { first::a, second::b } in base64.decode(proof)!.zip(signature) { client_key.push(a .^ b) }
+    if sha256.digest(client_key) != stored_key { return self.refuse() }
+    signed_back := hmac.sha256(server_key, if honest { signed } else { stored_key })
+    self.put("R", [self.number(12), bytes_of(`v=${base64.encode(signed_back)}`)])
+    true
+  }
+
+  ## A server sends an error at once.
+  fn fail(self: Self, code: String, message: String) -> bool {
+    self.put_error("ERROR", code, message)
+    self.flush() or { void }
+    self.skipping = true
+    true
+  }
+
+  fn describe(self: Self, sql: String) -> void {
+    count := 0_i64
+    for n in 1..9 { if sql.contains(`$${n}`) { count = n } }
+    parts := [self.short(count)]
+    for _ in 0...count { parts.push(self.number(25)) }
+    self.put("t", parts)
+    reply := (self.peer.script)(sql, [])
+    if reply.names.is_empty() {
+      self.put("n", [])
+      return
+    }
+    columns := [self.short(reply.names.len())]
+    for index in 0...reply.names.len() {
+      columns.push(zero_text(reply.names[index]!!))
+      columns.push(self.number(0))
+      columns.push(self.short(0))
+      columns.push(self.number(reply.types[index]!! as i32))
+      columns.push(self.short(-1))
+      columns.push(self.number(-1))
+      columns.push(self.short(0))
+    }
+    self.put("T", columns)
+  }
+
+  fn put_rows(self: Self, reply: Reply, most: i64) -> bool {
+    sent := 0_i64
+    while self.sent < reply.rows.len() {
+      if most > 0 && sent == most { return false }
+      row := reply.rows[self.sent]!!
+      parts := [self.short(row.len())]
+      for value in row {
+        value match {
+          case nil => parts.push(self.number(-1)),
+          case text: String => {
+            parts.push(self.number(text.len_bytes() as i32))
+            parts.push(bytes_of(text))
+          }
+        }
+      }
+      self.put("D", parts)
+      self.sent = self.sent + 1
+      sent = sent + 1
+    }
+    true
+  }
+
+  ## Whether the connection goes on.
+  fn answer(self: Self, kind: String, body: Array u8) -> !bool {
+    kind match {
+      case "P" => {
+        parts := texts(body)
+        self.peer.note(`P ${parts[0]!}: ${parts[1]!}`)
+        if self.state == "E" { return self.fail("25P02", "current transaction is aborted") }
+        reply := (self.peer.script)(parts[1]!, [])
+        if error: Pair String String = reply.error { if error.first.starts_with("42") { return self.fail(error.first, error.second) } }
+        self.statements.set(parts[0]!, parts[1]!)
+        self.put("1", [])
+      },
+      case "D" => self.describe(self.statements.get(texts(body)[0]!.replace("S", "")) or { return self.fail("26000", "no such statement") }),
+      case "B" => {
+        parts := texts(body)
+        name := parts[1]!
+        sql := self.statements.get(name) or { return self.fail("26000", `prepared statement "${name}" does not exist`) }
+        at := name.len_bytes() + 4
+        args: Array ?String := []
+        count := read_at<i16>(body, at, BigEndian)!
+        at = at + 2
+        for _ in 0...count {
+          length := read_at<i32>(body, at, BigEndian)! as i64
+          at = at + 4
+          if length < 0 { args.push(nil) } else {
+            args.push(text_of(body.slice(at, at + length)!))
+            at = at + length
+          }
+        }
+        if at + 2 != body.len() { return self.fail("08P01", "invalid message format") }
+        shown: Array String := []
+        for arg in args { shown.push(arg or { "NULL" }) }
+        self.peer.note(`B ${name} ${shown}`)
+        if self.state == "E" { return self.fail("25P02", "current transaction is aborted") }
+        reply := (self.peer.script)(sql, args)
+        self.sent = 0
+        self.portal = reply
+        self.put("2", [])
+      },
+      case "E" => {
+        reply := self.portal or { return self.fail("34000", "portal \"\" does not exist") }
+        most := read_at<i32>(body, 1, BigEndian)! as i64
+        self.peer.note(`E ${most}`)
+        return self.play(reply, most)
+      },
+      case "H" => self.flush()!,
+      case "C" => {
+        name := texts(body)[0]!.replace("S", "")
+        self.peer.note(`C ${name}`)
+        self.statements.remove(name)
+        self.put("3", [])
+      },
+      case "S" => {
+        self.skipping = false
+        if self.state == "I" { self.portal = nil }
+        self.ready()!
+      },
+      case "Q" => {
+        sql := texts(body)[0]!
+        self.peer.note(`Q ${sql}`)
+        first := sql.split_whitespace()[0]!
+        if self.state == "E" && first != "rollback" {
+          if first == "commit" { self.put("C", [zero_text("ROLLBACK")]); self.state = "I" } else { self.put_error("ERROR", "25P02", "current transaction is aborted") }
+        } else {
+          first match {
+            case "begin" => { self.state = "T"; self.put("C", [zero_text("BEGIN")]) },
+            case "commit" => { self.state = "I"; self.portal = nil; self.put("C", [zero_text("COMMIT")]) },
+            case "rollback" => {
+              self.state = if sql.contains(" to ") { "T" } else { "I" }
+              self.put("C", [zero_text("ROLLBACK")])
+            },
+            case _ => {
+              if first == "copy" {
+                ## COPY FROM STDIN: the server wants data, or CopyFail.
+                self.put("G", [[0_u8], self.short(1), self.short(0)])
+                self.flush()!
+                if self.receive()!.first != "f" { return false }
+              }
+              reply := (self.peer.script)(sql, [])
+              self.sent = 0
+              if !self.play(reply, 0)! { return false }
+              self.skipping = false
+            }
+          }
+        }
+        self.ready()!
+      },
+      case _ => { return self.fail("08P01", `unknown message ${kind}`) }
+    }
+    true
+  }
+
+  fn play(self: Self, reply: Reply, most: i64) -> !bool {
+    reply.trouble match {
+      case "drop" => { return false },
+      case "hang" => { exactly(self.tcp, 1000000)!; return false },
+      case "shutdown" => {
+        self.put_error("FATAL", "57P01", "terminating connection due to administrator command")
+        self.flush()!
+        return false
+      },
+      case _ => {}
+    }
+    if self.put_rows(reply, most) {
+      reply.error match {
+        case error: Pair String String => { return self.fail(error.first, error.second) },
+        case nil => self.put("C", [zero_text(reply.tag)])
+      }
+    } else {
+      self.put("s", [])
+    }
+    true
+  }
+}
+
+fn numbers(count: i64) -> Reply {
+  rows: Array (Array ?String) := []
+  for n in 1..count {
+    row: Array ?String := [`${n}`]
+    rows.push(row)
+  }
+  table(["n"], [23], rows)
+}
+
+fn script(sql: String, args: Array ?String) -> Reply {
+  if sql.starts_with("numbers ") { return numbers(i64.parse(sql.split(" ")[1]!!)!!) }
+  sql match {
+    case "echo $1, $2, $3" => {
+      row: Array ?String := if args.is_empty() { ["", "", ""] } else { args }
+      table(["a", "b", "c"], [25, 25, 25], [row])
+    },
+    case "types" => {
+      row: Array ?String := [
+        "t", "-9223372036854775808", "0.1", "19.90", "\\x00ff27", "2026-12-30 09:05:07.25+00", "2026-12-30 09:05:07", "2026-12-30",
+        "919108f7-52d1-4320-9bac-f847db4148a8", "{\"a\": 1}", nil, "NaN", "zw\u{f6}lf", "-Infinity", "2026-12-30 09:05:07+05:30"
+      ]
+      table(
+        ["bool", "int8", "float8", "numeric", "bytea", "timestamptz", "timestamp", "date", "uuid", "jsonb", "null", "nan", "text", "inf", "zone"],
+        [16, 20, 701, 1700, 17, 1184, 1114, 1082, 2950, 3802, 25, 1700, 25, 701, 1184], [row])
+    },
+    case "insert" => done("INSERT 0 5"),
+    case "update" => done("UPDATE 3"),
+    case "create" => done("CREATE TABLE"),
+    case "unique" => failure("23505", "duplicate key value violates unique constraint \"users_name_key\""),
+    case "foreign" => failure("23503", "insert or update on table \"posts\" violates foreign key constraint"),
+    case "check" => failure("23514", "new row violates check constraint"),
+    case "serial" => failure("40001", "could not serialize access due to concurrent update"),
+    case "syntax" => failure("42601", "syntax error at or near \"syntax\""),
+    case "slow" => failure("57014", "canceling statement due to statement timeout"),
+    case "copy users from stdin" => failure("57014", "COPY from stdin failed: able.sql cannot copy"),
+    case "late" => Reply { ...numbers(700), error: Pair { first: "22012", second: "division by zero" } },
+    case "empty" => table(["n"], [23], []),
+    case "drop" => Reply { ...done(""), trouble: "drop" },
+    case "hang" => Reply { ...done(""), trouble: "hang" },
+    case "shutdown" => Reply { ...done(""), trouble: "shutdown" },
+    case _ => done("OK")
+  }
+}
+
+URL := "postgres://ada:s3cret%20p%C3%A4ssword@HOST/shop"
+
+fn with_peer(auth: String, body: (Peer, Database) -> !void) -> !void {
+  peer := Peer.start(auth, script)!
+  db := Database.open(peer.url(URL), DatabaseOptions { ...DatabaseOptions.default(), max_connections: 2, wait_timeout: Duration.from_millis(200) })!
+  do { body(peer, db) } ensure {
+    db.close() or { void }
+    peer.listener.close() or { void }
+  }
+}
+
+fn kind_of<T>(outcome: !T) -> SqlErrorKind {
+  outcome match {
+    case error: SqlError => error.kind,
+    case error: Error => { raise error },
+    case _ => { raise RangeError { message: "expected an error" } }
+  }
+}
+
+## The peer notes what happens at its own pace.
+fn eventually(peer: Peer, note: String) -> bool {
+  for _ in 0...200 {
+    if peer.notes().contains(note) { return true }
+    sleep(Duration.from_millis(10))
+  }
+  false
+}
+
+fn sum_of(rows: Iterable Row) -> i64 { rows.fold(0_i64) { sum, row => sum + row.integer("n")!! } }
+
+describe("able.sql login to PostgreSQL") { suite =>
+  suite.it("proves the password with SCRAM-SHA-256") { _ =>
+    with_peer("scram") { peer, db =>
+      expect(peer.notes()).to(eq(["start 196608 user ada database shop application_name able", "SCRAM-SHA-256"]))
+      expect(sum_of(db.query("numbers 3")!)).to(eq(6_i64))
+      void
+    }
+  }
+
+  suite.it("notices a server that does not know the password") { _ =>
+    expect(with_peer("liar") { _peer, _db => void }).to(fail_with("the server does not speak the PostgreSQL protocol: it did not prove to know the password"))
+  }
+
+  suite.it("proves the password with md5") { _ =>
+    with_peer("md5") { _, db => expect(sum_of(db.query("numbers 3")!)).to(eq(6_i64)); void }
+  }
+
+  suite.it("sends a clear password only to this machine") { _ =>
+    with_peer("clear") { peer, _db => expect(peer.notes().contains("clear s3cret p\u{e4}ssword")).to(be_truthy()); void }
+  }
+
+  suite.it("reports what the server refuses") { _ =>
+    peer := Peer.start("scram", script)!
+    wrong := Database.open(peer.url("postgres://ada:wrong@HOST/shop"))
+    expect(wrong).to(fail_with("password authentication failed for user \"ada\""))
+    expect(wrong match { case error: SqlError => error.code, case _ => "" }).to(eq("28P01"))
+    expect(Database.open(peer.url("postgres://ada@HOST/shop"))).to(fail_with("the server wants a password, and the URL has none"))
+    peer.listener.close()!
+    expect(kind_of(Database.open(peer.url(URL))) == ConnectionLost).to(be_truthy())
+    expect(with_peer("gss") { _peer, _db => void }).to(fail_with("the server wants a way to log in that able.sql does not know (7): scram-sha-256 and md5 work"))
+  }
+
+  suite.it("checks the URL and never shows it") { _ =>
+    expect(Database.open("postgres://ada:pw@localhost/shop?sslmode=verify-full")).to(fail_with("sslmode=verify-full: able.sql cannot encrypt connections yet"))
+    expect(Database.open("postgres://ada:pw@localhost/shop?ssl=1")).to(fail_with("unknown parameter \"ssl\" in the database URL: there are sslmode and application_name"))
+    bad := Database.open("postgres://ada:top secret@localhost/shop") match { case error: Error => error.message(), case _ => "" }
+    expect(bad.contains("secret")).to(eq(false))
+    expect(bad.contains("this is not a URL")).to(be_truthy())
+  }
+
+  suite.it("asks for a read-only session") { _ =>
+    peer := Peer.start("trust", script)!
+    options := DatabaseOptions { ...DatabaseOptions.default(), read_only: true }
+    db := Database.open(peer.url("postgresql://ada@HOST?application_name=till&sslmode=prefer"), options)!
+    expect(peer.notes()).to(eq(["start 196608 user ada database ada application_name till"]))
+    db.close()!
+    peer.listener.close()
+  }
+}
+
+describe("able.sql queries on PostgreSQL") { suite =>
+  suite.it("sends arguments apart from the statement") { _ =>
+    with_peer("trust") { peer, db =>
+      peer.forget()
+      evil := "'); drop table users; --"
+      row := db.query_one("echo $1, $2, $3", [evil, 7, nil])!
+      expect(row.string("a")!).to(eq(evil))
+      expect(row.string("b")!).to(eq("7"))
+      expect(row.optional<String>("c")!.value).to(be_nil())
+      expect(peer.notes()).to(eq(["P able_1: echo $1, $2, $3", `B able_1 ['); drop table users; --, 7, NULL]`, "E 500"]))
+      void
+    }
+  }
+
+  suite.it("writes each type as the server reads it") { _ =>
+    with_peer("trust") { peer, db =>
+      bytes: Array u8 := [0_u8, 255_u8]
+      db.query_one("echo $1, $2, $3", [bytes, true, DateTime.new(2026, 12, 30, 9, 5, 7, 250_000_000)!])!
+      db.query_one("echo $1, $2, $3", [Decimal.new(19_90, 2), 0.5, Uuid.parse("919108f7-52d1-4320-9bac-f847db4148a8")!])!
+      sent := peer.notes().filter { note => note.starts_with("B") }
+      expect(sent).to(eq(["B able_1 [\\x00ff, true, 2026-12-30T09:05:07.25Z]", "B able_1 [19.90, 0.5, 919108f7-52d1-4320-9bac-f847db4148a8]"]))
+      void
+    }
+  }
+
+  suite.it("reads each type") { _ =>
+    with_peer("trust") { _, db =>
+      row := db.query_one("types")!
+      bytes: Array u8 := [0_u8, 255_u8, 39_u8]
+      expect(row.bool("bool")!).to(be_truthy())
+      expect(row.integer("int8")!).to(eq(-9223372036854775808_i64))
+      expect(row.number("float8")!).to(eq(0.1))
+      expect(row.read<Decimal>("numeric")!.to_string()).to(eq("19.90"))
+      expect(row.read<Array u8>("bytea")! == bytes).to(be_truthy())
+      expect(row.read<DateTime>("timestamptz")!.to_iso8601()).to(eq("2026-12-30T09:05:07.25Z"))
+      expect(row.read<DateTime>("timestamp")!.to_iso8601()).to(eq("2026-12-30T09:05:07Z"))
+      expect(row.string("date")!).to(eq("2026-12-30"))
+      expect(row.read<DateTime>("date")!.to_iso8601()).to(eq("2026-12-30T00:00:00Z"))
+      expect(row.read<Uuid>("uuid")!.to_string()).to(eq("919108f7-52d1-4320-9bac-f847db4148a8"))
+      expect(row.string("jsonb")!).to(eq("{\"a\": 1}"))
+      expect(row.integer("null")).to(fail_with("column \"null\": expected an integer, got NULL"))
+      expect(row.string("nan")!).to(eq("NaN"))
+      expect(row.string("text")!).to(eq("zw\u{f6}lf"))
+      expect(row.number("inf")! < -1.0e308).to(be_truthy())
+      expect(row.read<DateTime>("zone")!.to_iso8601()).to(eq("2026-12-30T03:35:07Z"))
+      void
+    }
+  }
+
+  suite.it("counts the rows of a change") { _ =>
+    with_peer("trust") { _, db =>
+      expect(db.execute("insert")!.rows_affected).to(eq(5_i64))
+      expect(db.execute("update")!.rows_affected).to(eq(3_i64))
+      expect(db.execute("create")!.rows_affected).to(eq(0_i64))
+      expect(db.execute("numbers 9")!.rows_affected).to(eq(0_i64))
+      expect(db.query("insert")!.to_array().len()).to(eq(0_i64))
+      expect(db.query("empty")!.columns).to(eq(["n"]))
+      expect(db.execute("echo $1, $2, $3", [1])).to(fail_with("the statement takes 3 arguments, got 1"))
+      void
+    }
+  }
+
+  suite.it("prepares a statement once for each connection") { _ =>
+    with_peer("trust") { peer, db =>
+      peer.forget()
+      for _ in 0...3 { db.execute("insert")! }
+      expect(peer.notes().filter { note => note.starts_with("P") }).to(eq(["P able_1: insert"]))
+      for n in 0...70 { db.execute(`statement ${n}`)! }
+      expect(peer.notes().filter { note => note.starts_with("C") }.len()).to(eq(7_i64))
+      db.execute("insert")!
+      void
+    }
+  }
+
+  suite.it("reads many rows in portions, and stops early") { _ =>
+    with_peer("trust") { peer, db =>
+      expect(sum_of(db.query("numbers 1000")!)).to(eq(500500_i64))
+      peer.forget()
+      for row in db.query("numbers 100000")! { if row.integer(0)! == 501 { break } }
+      expect(peer.notes()).to(eq(["P able_2: numbers 100000", "B able_2 []", "E 500", "E 500"]))
+      expect(sum_of(db.query("numbers 500")!)).to(eq(125250_i64))
+      expect(sum_of(db.query("numbers 100000")!)).to(eq(5000050000_i64))
+      void
+    }
+  }
+
+  suite.it("goes on after an error in a later row") { _ =>
+    with_peer("trust") { _, db =>
+      expect(db.query("late")!.read_all<Row>()).to(fail_with("division by zero"))
+      expect(sum_of(db.query("numbers 3")!)).to(eq(6_i64))
+      void
+    }
+  }
+
+  suite.it("tells errors apart") { _ =>
+    with_peer("trust") { peer, db =>
+      expect(kind_of(db.execute("unique")) == UniqueViolation).to(be_truthy())
+      expect(kind_of(db.execute("foreign")) == ForeignKeyViolation).to(be_truthy())
+      expect(kind_of(db.execute("check")) == ConstraintViolation).to(be_truthy())
+      expect(kind_of(db.query("serial")) == SerializationFailure).to(be_truthy())
+      expect(kind_of(db.query("syntax")) == InvalidSql).to(be_truthy())
+      expect(kind_of(db.execute_script("slow")) == TimedOut).to(be_truthy())
+      expect(db.execute_script("copy users from stdin")).to(fail_with("COPY from stdin failed: able.sql cannot copy"))
+      ## All of it on one connection.
+      expect(peer.notes().filter { note => note.starts_with("start") }.len()).to(eq(1_i64))
+      void
+    }
+  }
+}
+
+describe("able.sql statements that PostgreSQL has forgotten") { suite =>
+  suite.it("are prepared again") { _ =>
+    changed := AtomicBool.new(false)
+    peer := Peer.start("trust") { sql, args =>
+      ## As after `alter table` between two uses of the statement.
+      if sql == "changing" && args.is_empty() && changed.swap(false) {
+        failure("0A000", "cached plan must not change result type")
+      } else { script("numbers 3", args) }
+    }!
+    db := Database.open(peer.url(URL))!
+    expect(sum_of(db.query("changing")!)).to(eq(6_i64))
+    changed.store(true)
+    expect(sum_of(db.query("changing")!)).to(eq(6_i64))
+    expect(peer.notes().filter { note => note.starts_with("P") || note.starts_with("C") }).to(eq(["P able_1: changing", "C able_1", "P able_2: changing"]))
+    db.close()!
+    peer.listener.close()
+  }
+}
+
+describe("able.sql transactions on PostgreSQL") { suite =>
+  suite.it("commit or roll back") { _ =>
+    with_peer("trust") { peer, db =>
+      peer.forget()
+      db.transaction { tx => tx.execute("insert")!; void }!
+      expect(db.transaction { tx => tx.execute("unique")!; void }).to(fail_with("duplicate key value violates unique constraint \"users_name_key\""))
+      notes := peer.notes().filter { note => note.starts_with("Q") }
+      expect(notes).to(eq(["Q begin", "Q commit", "Q begin", "Q rollback"]))
+      void
+    }
+  }
+
+  suite.it("do not commit after an error that was ignored") { _ =>
+    with_peer("trust") { _, db =>
+      outcome := db.transaction { tx =>
+        tx.execute("unique") or { nil }
+        void
+      }
+      expect(outcome).to(fail_with("an earlier error has ended the transaction: put what may fail into a transaction of its own inside it"))
+      nested := db.transaction { tx =>
+        tx.transaction { part => part.execute("unique")!; void } or { void }
+        tx.execute("insert")!.rows_affected
+      }!
+      expect(nested).to(eq(5_i64))
+      void
+    }
+  }
+
+  suite.it("run statements beside unread rows") { _ =>
+    with_peer("trust") { _, db =>
+      total := db.transaction { tx =>
+        sum := 0_i64
+        for row in tx.query("numbers 1200")! {
+          sum = sum + row.integer(0)!
+          if sum == 1 { tx.execute("insert")! }
+        }
+        sum
+      }!
+      expect(total).to(eq(720600_i64))
+      void
+    }
+  }
+}
+
+describe("able.sql connections to PostgreSQL") { suite =>
+  suite.it("are replaced when the server drops them") { _ =>
+    with_peer("trust") { peer, db =>
+      expect(kind_of(db.execute("drop")) == ConnectionLost).to(be_truthy())
+      expect(db.query("shutdown")).to(fail_with("terminating connection due to administrator command"))
+      expect(sum_of(db.query("numbers 3")!)).to(eq(6_i64))
+      expect(peer.notes().filter { note => note.starts_with("start") }.len()).to(eq(3_i64))
+      void
+    }
+  }
+
+  suite.it("are given up when a query is cancelled, and the query is stopped") { _ =>
+    with_peer("trust") { peer, db =>
+      for _ in 0...3 {
+        stopped: !Executed := with_timeout(Duration.from_millis(50)) { => db.execute("hang") }
+        expect(stopped match { case _: Error => true, case _ => false }).to(be_truthy())
+      }
+      in_transaction: !Executed := with_timeout(Duration.from_millis(50)) { => db.transaction { tx => tx.execute("hang") } }
+      expect(in_transaction match { case _: Error => true, case _ => false }).to(be_truthy())
+      expect(eventually(peer, "cancel 4711 815")).to(be_truthy())
+      expect(sum_of(db.query("numbers 3")!)).to(eq(6_i64))
+      void
+    }
+  }
+
+  suite.it("are shared by many tasks") { _ =>
+    with_peer("trust") { peer, db =>
+      sums := parallel_map((1..40).to_array(), 20) { n => sum_of(db.query(`numbers ${n * 20}`)!!) }
+      expect(sums[39]!).to(eq(320400_i64))
+      starts := peer.notes().filter { note => note.starts_with("start") }.len()
+      expect(starts <= 2).to(be_truthy())
+      void
+    }
+  }
+
+  suite.it("say goodbye") { _ =>
+    peer := Peer.start("trust", script)!
+    db := Database.open(peer.url(URL))!
+    db.close()!
+    expect(eventually(peer, "bye")).to(be_truthy())
+    peer.listener.close()
+  }
+}
