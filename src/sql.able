@@ -1,0 +1,209 @@
+package sql
+
+## SQL databases: SQLite files and PostgreSQL servers behind one API.
+##
+##     db := Database.open("sqlite:notes.db")!
+##     db.execute("insert into notes (text) values (?)", ["buy milk"])!
+##     for row in db.query("select id, text from notes")! {
+##       print(`${row.integer("id")!} ${row.string("text")!}`)
+##     }
+##
+## This file has errors, values and rows; sql_convert.able what goes in and
+## comes out as which type, sql_database.able `Database` and what it can do,
+## sql_pool.able its connections. sql_sqlite.able and sql_postgres.able know
+## the two kinds of database.
+
+import able.collections.array
+import able.core.interfaces.{Display, Error}
+import able.encoding.hex
+import able.kernel.{Array}
+import able.numbers.decimal.{Decimal}
+import able.text.string.{String}
+import able.time.{DateTime}
+import able.uuid.{Uuid}
+
+## Another row has the same value in a unique column.
+struct UniqueViolation;
+## A row refers to one that does not exist, or is still referred to.
+struct ForeignKeyViolation;
+## Another constraint does not hold: `not null`, `check`, ...
+struct ConstraintViolation;
+## Transactions got in each other's way. The same transaction, run again from
+## its start, may succeed.
+struct SerializationFailure;
+## The database does not understand the SQL, or knows no such table, column or
+## function.
+struct InvalidSql;
+## The database cannot be reached, or no longer.
+struct ConnectionLost;
+## A lock, a free connection or an answer took too long.
+struct TimedOut;
+## The task was cancelled during the call.
+struct Interrupted;
+## `query_one` found nothing.
+struct NoRow;
+## A row has no such column, or its value is NULL or of another type.
+struct WrongType;
+## A Database, a Transaction or Rows were used in a way that cannot work:
+## after they had ended, or with a wrong number of arguments.
+struct Misuse;
+struct Other;
+
+## What went wrong, to branch on.
+union SqlErrorKind =
+  UniqueViolation |
+  ForeignKeyViolation |
+  ConstraintViolation |
+  SerializationFailure |
+  InvalidSql |
+  ConnectionLost |
+  TimedOut |
+  Interrupted |
+  NoRow |
+  WrongType |
+  Misuse |
+  Other
+
+## The error of everything in `able.sql`.
+struct SqlError {
+  kind: SqlErrorKind,
+  message: String,
+  ## What the database calls it: the SQLSTATE of PostgreSQL ("23505"), the
+  ## extended result code of SQLite ("2067"). Empty for errors that no
+  ## database reported.
+  code: String,
+  ## The error below it, such as a NetError.
+  cause: ?Error
+}
+
+impl Error for SqlError {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { self.cause }
+}
+
+private fn sql_error(kind: SqlErrorKind, message: String) -> SqlError { SqlError { kind, message, code: "", cause: nil } }
+
+## SQL's NULL.
+struct SqlNull;
+
+impl Display for SqlNull { fn to_string(self: Self) -> String { "null" } }
+
+## A value as a database has it. SQLite knows only NULL, integers, floats,
+## texts and bytes; the others are texts there (and bools 0 and 1). A type of
+## PostgreSQL that is not here arrives as its text.
+union SqlValue = SqlNull | bool | i64 | f64 | String | Array u8 | Decimal | DateTime | Uuid
+
+## What a statement did.
+struct Executed {
+  ## How many rows it inserted, updated or deleted.
+  rows_affected: i64,
+  ## The id of the last row that it inserted, on SQLite. PostgreSQL gives none:
+  ## there, write `insert ... returning id` and use `query_one`.
+  last_id: ?i64
+}
+
+## One row of a result: `row.read<String>("name")!`. It stays valid after the
+## next one is read.
+struct Row {
+  columns: Array String,
+  values: Array SqlValue
+}
+
+## The name of a column or its position, counted from 0.
+interface ColumnKey for T {
+  fn position(self: Self, columns: Array String) -> !i64
+}
+
+impl ColumnKey for String {
+  fn position(self: Self, columns: Array String) -> !i64 {
+    found := -1_i64
+    for index in 0...columns.len() {
+      if columns.read_slot(index) == self {
+        if found >= 0 { return sql_error(WrongType, `more than one column is called "${self}": rename one with "as", or use its position`) }
+        found = index
+      }
+    }
+    if found < 0 { return sql_error(WrongType, `no column "${self}": there is ${column_list(columns)}`) }
+    found
+  }
+}
+impl ColumnKey for i64 {
+  fn position(self: Self, columns: Array String) -> !i64 {
+    if self < 0 || self >= columns.len() { return sql_error(WrongType, `no column ${self}: there are ${columns.len()}, counted from 0`) }
+    self
+  }
+}
+impl ColumnKey for i32 {
+  fn position(self: Self, columns: Array String) -> !i64 { (self as i64).position(columns) }
+}
+
+private fn column_list(columns: Array String) -> String {
+  if columns.is_empty() { "none" } else { columns.map { name => `"${name}"` }.join(", ") }
+}
+
+## Every `at` is the name of a column or its position from 0. The errors name
+## the column: `column "born": expected an integer, got a text`.
+methods Row {
+  ## The value at `at` as the database gave it; a NULL is SqlNull.
+  fn get(self: Self, at: ColumnKey) -> !SqlValue { self.values.read_slot(at.position(self.columns)!) }
+
+  ## The value at `at` as a T: `row.read<i64>("id")!`. A NULL is an error; see
+  ## `optional`.
+  fn read<T>(self: Self, at: ColumnKey) -> !T where T: FromSql {
+    position := at.position(self.columns)!
+    T.from_sql(self.values.read_slot(position)) match {
+      case error: Error => in_column(self.columns.read_slot(position), error),
+      case value: T => value
+    }
+  }
+
+  ## The value at `at` as a T or, for a NULL, nil, in the `value` of an
+  ## Optional: `row.optional<String>("email")!.value`.
+  fn optional<T>(self: Self, at: ColumnKey) -> !Optional T where T: FromSql {
+    position := at.position(self.columns)!
+    self.values.read_slot(position) match {
+      case SqlNull => Optional { value: nil },
+      case _ => self.read<T>(position) match { case error: Error => error, case value: T => Optional { value } }
+    }
+  }
+
+  ## The text at `at`.
+  fn string(self: Self, at: ColumnKey) -> !String { self.read<String>(at) }
+  ## The integer at `at`.
+  fn integer(self: Self, at: ColumnKey) -> !i64 { self.read<i64>(at) }
+  ## The number at `at`; an integer or a decimal converts, with rounding.
+  fn number(self: Self, at: ColumnKey) -> !f64 { self.read<f64>(at) }
+  ## The bool at `at`. SQLite has none: there, 0 is false and 1 is true.
+  fn bool(self: Self, at: ColumnKey) -> !bool { self.read<bool>(at) }
+
+  ## The number of columns.
+  fn len(self: Self) -> i64 { self.values.len() }
+}
+
+## `id=1 name=Ada`, for logs.
+impl Display for Row {
+  fn to_string(self: Self) -> String {
+    parts: Array String := []
+    for index in 0...self.values.len() { parts.push(`${self.columns.read_slot(index)}=${value_text(self.values.read_slot(index))}`) }
+    parts.join(" ")
+  }
+}
+
+private fn value_text(value: SqlValue) -> String {
+  value match {
+    case SqlNull => "null",
+    case bytes: Array u8 => `x'${hex.encode(bytes)}'`,
+    case flag: bool => `${flag}`,
+    case number: i64 => `${number}`,
+    case number: f64 => `${number}`,
+    case text: String => text,
+    case number: Decimal => `${number}`,
+    case time: DateTime => `${time}`,
+    case id: Uuid => `${id}`
+  }
+}
+
+private fn in_column(name: String, error: Error) -> SqlError {
+  cause: ?Error := error match { case known: SqlError => known.cause, case _ => error }
+  SqlError { kind: WrongType, message: `column "${name}": ${error.message()}`, code: "", cause }
+}

@@ -49,6 +49,10 @@ lock, a timer or another task, and `with_tasks` lets the tasks finish their
 `ensure` blocks. A task that only computes should look at
 `future_cancelled()` now and then, or the group waits for it.
 
+Waiting in an `ensure` block of a cancelled task would raise the cancellation
+again. `despite_cancellation { => server.write(goodbye) }` runs such a last step
+to its end.
+
 `tasks.cancel()` cancels the tasks but not the block, for when the first
 answer is enough. A task that may fail without ending the group handles its
 error itself: `tasks.run { => load(url) or { fallback } }`.

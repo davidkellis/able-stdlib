@@ -1,0 +1,367 @@
+package sql
+
+import able.collections.array
+import able.concurrency.{despite_cancellation}
+import able.core.interfaces.{Default, Error}
+import able.core.iteration.{Iterator, IteratorEnd}
+import able.io.{Close}
+import able.io.path.{Path}
+import able.kernel.{Array}
+import able.text.string.{String}
+import able.time.{Duration}
+
+## How a Database is opened. Change what matters:
+## `DatabaseOptions { ...DatabaseOptions.default(), max_connections: 4 }`.
+struct DatabaseOptions {
+  ## At most this many connections at a time; 10. A database in memory has one.
+  max_connections: i64,
+  ## How long to wait for a connection when all are in use; 30 seconds.
+  wait_timeout: Duration,
+  ## How long to wait for a server to accept a connection; 10 seconds.
+  connect_timeout: Duration,
+  ## SQLite only: how long to wait while others keep the file locked; 5
+  ## seconds.
+  busy_timeout: Duration,
+  ## Refuses every change, and a missing SQLite file; false.
+  read_only: bool,
+  ## The file of the SQLite library; nil for the system's. The first Database
+  ## of a program decides.
+  sqlite_library: ?String
+}
+
+impl Default for DatabaseOptions {
+  fn default() -> DatabaseOptions {
+    DatabaseOptions {
+      max_connections: 10,
+      wait_timeout: Duration.from_secs(30),
+      connect_timeout: Duration.from_secs(10),
+      busy_timeout: Duration.from_secs(5),
+      read_only: false,
+      sqlite_library: nil
+    }
+  }
+}
+
+## A database and a pool of connections to it, which open as they are needed.
+## Tasks can share it. Its methods are those of `Queries`.
+struct Database { pool: ConnectionPool }
+
+methods Database {
+  ## Opens the database that `url` names:
+  ##
+  ## - `sqlite:notes.db`, `sqlite:/var/lib/notes.db`: a file, which is made
+  ##   when it is missing. A Path does as well: `Database.open(dir / "a.db")`.
+  ## - `sqlite::memory:`: a database in memory, gone when it is closed.
+  ## - `postgres://user:password@host:5432/name`: a PostgreSQL server, without
+  ##   encryption.
+  ##
+  ## Connects once, so that a wrong name or password is an error here.
+  fn open(url: Path | String, options: ?DatabaseOptions) -> !Database {
+    chosen := options or { DatabaseOptions.default() }
+    if chosen.max_connections < 1 { return sql_error(Misuse, "max_connections must be at least 1") }
+    pool := url match {
+      case file: Path => sqlite_pool(`${file}`, chosen),
+      case text: String => {
+        if file: String = text.strip_prefix("sqlite:") {
+          sqlite_pool(file.strip_prefix("//") or { file }, chosen)
+        } else {
+          return sql_error(Misuse, "a database URL starts with \"sqlite:\"")
+        }
+      }
+    }
+    pool.give(pool.take()!)
+    Database { pool }
+  }
+}
+
+## Closes the connections; those in use, when they are done. `query` and the
+## others then return an error.
+impl Close for Database {
+  fn close(self: Self) -> !void { self.pool.close() }
+}
+
+## Opens a database for `body` and closes it after:
+## `with_database("sqlite:notes.db") { db => ... }!`.
+fn with_database<T>(url: Path | String, body: Database -> !T) -> !T {
+  db := Database.open(url)!
+  do { body(db) } ensure { db.pool.close() }
+}
+
+## What a Database and a Transaction can both do. A function that takes
+## `Queries` works with either.
+##
+## Statements are written as the database has them, with `?` for each argument
+## on SQLite and `$1`, `$2`, ... on PostgreSQL. Arguments are sent apart from
+## the text, so nothing in them can change the statement. Never build SQL out
+## of texts from outside.
+interface Queries for Self {
+  ## The rows that a statement gives:
+  ##
+  ##     for row in db.query("select name from users where age > ?", [17])! { ... }
+  ##
+  ## They are read as they are asked for, on a connection of their own until
+  ## the last is read or `close`; a `for` loop closes them however it ends. A
+  ## database in memory has only one connection: there, all are read at once.
+  fn query(self: Self, sql: String, args: ?(Array ToSql)) -> !Rows
+
+  ## Runs a statement for its effect. Rows that it gives are dropped.
+  fn execute(self: Self, sql: String, args: ?(Array ToSql)) -> !Executed
+
+  ## Runs statements separated by `;`, such as those that make the tables.
+  ## They take no arguments. The first error ends it; outside a transaction
+  ## SQLite keeps what was done before, and PostgreSQL nothing.
+  fn execute_script(self: Self, sql: String) -> !void
+
+  ## Checks a statement, to run it many times. Connections remember the last
+  ## 64 statements they ran, so this is no faster than `query` and `execute`.
+  fn prepare(self: Self, sql: String) -> !Statement
+
+  ## Runs `body` as one change, which happens as a whole or not at all: an
+  ## error that `body` returns or raises undoes what it did.
+  ##
+  ##     db.transaction { tx =>
+  ##       tx.execute("update accounts set balance = balance - ? where id = ?", [sum, from])!
+  ##       tx.execute("update accounts set balance = balance + ? where id = ?", [sum, to])!
+  ##     }!
+  ##
+  ## Use `tx` in it: `db` has other connections, which do not see the changes
+  ## yet. On SQLite only one transaction runs at a time; others wait for it up
+  ## to `busy_timeout`. A transaction in a transaction undoes only its own
+  ## part.
+  fn transaction<T>(self: Self, body: Transaction -> !T) -> !T
+
+  ## The first row that a statement gives; NoRow when there is none:
+  ## `db.query_one("select count(*) from users")!.read<i64>(0)!`.
+  fn query_one(self: Self, sql: String, args: ?(Array ToSql)) -> !Row {
+    self.query_first(sql, args) match {
+      case row: Row => row,
+      case nil => sql_error(NoRow, "the query gave no row"),
+      case error: Error => error
+    }
+  }
+
+  ## The first row that a statement gives, or nil:
+  ##
+  ##     db.query_first("select name from users where id = ?", [id]) match {
+  ##       case row: Row => ...,
+  ##       case nil => ...,
+  ##       case error: Error => ...
+  ##     }
+  fn query_first(self: Self, sql: String, args: ?(Array ToSql)) -> !(?Row) {
+    rows := self.query(sql, args)!
+    do { rows.next_row() } ensure { rows.close() }
+  }
+}
+
+private fn sql_arguments(args: ?(Array ToSql)) -> Array SqlValue {
+  values: Array SqlValue := []
+  if given: Array ToSql = args { for arg in given { values.push(arg.to_sql()) } }
+  values
+}
+
+impl Queries for Database {
+  fn query(self: Self, sql: String, args: ?(Array ToSql)) -> !Rows {
+    values := sql_arguments(args)
+    pool := self.pool
+    connection := pool.take()!
+    started := false
+    do {
+      cursor := connection.start(sql, values)!
+      rows := Rows { columns: cursor.columns(), cursor, release: { => pool.give(connection) }, ended: false }
+      started = true
+      if pool.is_single { rows.read_ahead()! }
+      rows
+    } ensure { if !started { pool.give(connection) } }
+  }
+
+  fn execute(self: Self, sql: String, args: ?(Array ToSql)) -> !Executed {
+    values := sql_arguments(args)
+    self.pool.with_whole_statements { connection => connection.execute(sql, values) }
+  }
+
+  fn execute_script(self: Self, sql: String) -> !void {
+    self.pool.with_whole_statements { connection => connection.execute_script(sql) }
+  }
+
+  fn prepare(self: Self, sql: String) -> !Statement {
+    self.pool.with_connection { connection => connection.check(sql) }!
+    Statement { owner: self, sql }
+  }
+
+  fn transaction<T>(self: Self, body: Transaction -> !T) -> !T {
+    self.pool.with_connection { connection =>
+      run_transaction(connection, 0, connection.begin_text(), "commit", "rollback", body)
+    }
+  }
+}
+
+## The connection of a `transaction` block, for as long as the block runs. Its
+## methods are those of `Queries`. One task at a time may use it.
+struct Transaction {
+  connection: SqlConnection,
+  ## How many transactions this one is inside of.
+  depth: i64,
+  ended: bool
+}
+
+methods Transaction {
+  private fn check(self: Self) -> !void {
+    if self.ended { return sql_error(Misuse, "the transaction has ended") }
+    self.connection.check_transaction()
+  }
+}
+
+impl Queries for Transaction {
+  fn query(self: Self, sql: String, args: ?(Array ToSql)) -> !Rows {
+    self.check()!
+    cursor := self.connection.start(sql, sql_arguments(args))!
+    Rows { columns: cursor.columns(), cursor, release: { => void }, ended: false }
+  }
+
+  fn execute(self: Self, sql: String, args: ?(Array ToSql)) -> !Executed {
+    self.check()!
+    self.connection.execute(sql, sql_arguments(args))
+  }
+
+  fn execute_script(self: Self, sql: String) -> !void {
+    self.check()!
+    self.connection.execute_script(sql)
+  }
+
+  fn prepare(self: Self, sql: String) -> !Statement {
+    self.check()!
+    self.connection.check(sql)!
+    Statement { owner: self, sql }
+  }
+
+  fn transaction<T>(self: Self, body: Transaction -> !T) -> !T {
+    self.check()!
+    name := `able_${self.depth + 1}`
+    run_transaction(self.connection, self.depth + 1, `savepoint ${name}`, `release ${name}`, `rollback to ${name}; release ${name}`, body)
+  }
+}
+
+private fn run_transaction<T>(connection: SqlConnection, depth: i64, begin: String, commit: String, rollback: String, body: Transaction -> !T) -> !T {
+  connection.execute_script(begin)!
+  tx := Transaction { connection, depth, ended: false }
+  committed := false
+  do {
+    outcome := body(tx)
+    outcome match {
+      case error: Error => error,
+      case value: T => {
+        tx.check()!
+        tx.ended = true
+        if depth == 0 { connection.finish_cursors() }
+        connection.execute_script(commit)!
+        committed = true
+        value
+      }
+    }
+  } ensure {
+    tx.ended = true
+    ## A connection that cannot even do this is not used again.
+    if !committed {
+      despite_cancellation { =>
+        if depth == 0 { connection.finish_cursors() }
+        connection.execute_script(rollback) or { void }
+      }
+    }
+  }
+}
+
+## A statement that was checked: `insert.execute(["a", 1])!`. Tasks can share
+## the statements of a Database.
+struct Statement { owner: Queries, sql: String }
+
+methods Statement {
+  ## As `Queries.query`.
+  fn query(self: Self, args: ?(Array ToSql)) -> !Rows { self.owner.query(self.sql, args) }
+  ## As `Queries.query_one`.
+  fn query_one(self: Self, args: ?(Array ToSql)) -> !Row { self.owner.query_one(self.sql, args) }
+  ## As `Queries.query_first`.
+  fn query_first(self: Self, args: ?(Array ToSql)) -> !(?Row) { self.owner.query_first(self.sql, args) }
+  ## As `Queries.execute`.
+  fn execute(self: Self, args: ?(Array ToSql)) -> !Executed { self.owner.execute(self.sql, args) }
+}
+
+## The rows of a query, an `Iterator Row`: loop over them, or use `map`,
+## `filter` and the others. An error on the way raises from `next`, and is
+## returned by `read_all` and `next_row`. One task at a time may read them.
+struct Rows {
+  ## The names of the columns.
+  columns: Array String,
+  cursor: SqlCursor,
+  release: () -> void,
+  ended: bool
+}
+
+methods Rows {
+  ## The remaining rows, each as a T:
+  ## `users := db.query("select * from users")!.read_all<User>()!`.
+  fn read_all<T>(self: Self) -> !Array T where T: FromRow {
+    out: Array T := []
+    do {
+      loop {
+        self.next_row() match {
+          case nil => { return out },
+          case error: Error => { return error },
+          case row: Row => T.from_row(row) match {
+            case error: Error => { return error },
+            case value: T => out.push(value)
+          }
+        }
+      }
+    } ensure { self.close() }
+  }
+
+  ## The next row, or nil after the last.
+  fn next_row(self: Self) -> !(?Row) {
+    if self.ended { return nil }
+    has_row := false
+    do {
+      self.cursor.next() match {
+        case nil => nil,
+        case error: Error => error,
+        case values: Array SqlValue => {
+          has_row = true
+          Row { columns: self.columns, values }
+        }
+      }
+    } ensure { if !has_row { self.close() } }
+  }
+
+  ## Reads the remaining rows into memory and gives the connection back.
+  private fn read_ahead(self: Self) -> !void {
+    kept: Array (Array SqlValue) := []
+    loop {
+      self.next_row() match {
+        case nil => { break },
+        case error: Error => { return error },
+        case row: Row => kept.push(row.values)
+      }
+    }
+    self.cursor = KeptRows { names: self.columns, rows: kept, at: 0 }
+    self.release = { => void }
+    self.ended = false
+    void
+  }
+}
+
+impl Iterator Row for Rows {
+  fn next(self: Self) -> Row | IteratorEnd {
+    self.next_row() match {
+      case nil => IteratorEnd,
+      case error: Error => { raise error },
+      case row: Row => row
+    }
+  }
+
+  ## Gives up the rows not read yet. Closing twice does no harm.
+  fn close(self: Self) -> void {
+    if self.ended { return }
+    self.ended = true
+    despite_cancellation { => self.cursor.finish() }
+    (self.release)()
+  }
+}

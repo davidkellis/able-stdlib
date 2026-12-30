@@ -1,0 +1,324 @@
+package sql
+
+## SQLite, in the library that the system has. A statement computes on the
+## task that runs it.
+
+import able.collections.array
+import able.collections.lru_cache.{LruCache}
+import able.core.interfaces.{Error}
+import able.kernel.{Array, __able_String_from_builtin}
+import able.numbers.decimal.{Decimal}
+import able.numbers.parse
+import able.text.string.{String}
+import able.time.{DateTime, Duration, Instant, sleep}
+import able.uuid.{Uuid}
+
+private SQLITE_STATEMENTS := 64
+
+private struct SqliteConnection {
+  handle: IoHandle,
+  read_only: bool,
+  busy_timeout: Duration,
+  ## Statements that are not running, by their text.
+  statements: LruCache String IoHandle,
+  cursors: Array SqliteCursor
+}
+
+private fn sqlite_pool(file: String, options: DatabaseOptions) -> ConnectionPool {
+  ## Every connection to a database in memory would have one of its own.
+  is_single := file == ":memory:" || file == ""
+  ConnectionPool.new(options, is_single) { => sqlite_connect(file, options) }
+}
+
+private fn sqlite_connect(file: String, options: DatabaseOptions) -> !SqlConnection {
+  ## SQLITE_OPEN_NOMUTEX with READONLY, or with READWRITE and CREATE.
+  flags := if options.read_only { 0x8001 } else { 0x8006 }
+  handle := sqlite_open(file, flags, options.sqlite_library or { "" }) match {
+    case error: Error => {
+      failure := sqlite_error(error)
+      return SqlError { ...failure, message: `cannot open ${file}: ${failure.message}` }
+    },
+    case opened: IoHandle => opened
+  }
+  connection := SqliteConnection {
+    handle,
+    read_only: options.read_only,
+    busy_timeout: options.busy_timeout,
+    statements: LruCache.new(SQLITE_STATEMENTS),
+    cursors: []
+  }
+  ready := false
+  do {
+    connection.execute_script("pragma foreign_keys = on")!
+    ## Only a new file gets a write-ahead log, with which readers and a writer
+    ## do not block each other: the mode stays with the file.
+    if !options.read_only && connection.is_new()! { connection.execute_script("pragma journal_mode = wal")! }
+    ready = true
+    connection
+  } ensure { if !ready { connection.close() } }
+}
+
+methods SqliteConnection {
+  ## Reading this also finds out whether the file is a database.
+  private fn is_new(self: Self) -> !bool {
+    cursor := self.start("select count(*) from sqlite_master", [])!
+    cursor.finish()
+    pages := self.start("pragma page_count", [])!
+    do {
+      pages.next() match {
+        case values: Array SqlValue => values.first() == 0_i64,
+        case error: Error => error,
+        case nil => false
+      }
+    } ensure { pages.finish() }
+  }
+
+  ## A statement ready to run, which is this caller's until `keep`.
+  private fn statement(self: Self, sql: String) -> !IoHandle {
+    if known: IoHandle = self.statements.remove(sql) { return known }
+    bytes := __able_String_from_builtin(sql)
+    made := self.prepare_part(bytes, 0)!
+    if sqlite_is_empty(made) { return sql_error(InvalidSql, "there is no statement in the text") }
+    good := false
+    do {
+      rest := self.prepare_part(bytes, sqlite_statement_end(made))!
+      if !sqlite_is_empty(rest) {
+        sqlite_finalize(rest)!
+        return sql_error(InvalidSql, "there is more than one statement in the text: use execute_script")
+      }
+      good = true
+      made
+    } ensure { if !good { sqlite_finalize(made) or { void } } }
+  }
+
+  private fn prepare_part(self: Self, sql: Array u8, start: i64) -> !IoHandle {
+    self.patiently { => sqlite_prepare(self.handle, sql, start) }
+  }
+
+  ## Ends a run of a statement and keeps the statement for the next.
+  private fn keep(self: Self, sql: String, statement: IoHandle) -> void {
+    sqlite_reset(statement, true) or { void }
+    if self.statements.contains(sql) {
+      sqlite_finalize(statement) or { void }
+      return
+    }
+    if self.statements.len() >= SQLITE_STATEMENTS {
+      oldest: ?String := nil
+      for { key } in self.statements { oldest = key; break }
+      if key: String = oldest {
+        if unused: IoHandle = self.statements.remove(key) { sqlite_finalize(unused) or { void } }
+      }
+    }
+    self.statements.set(sql, statement)
+  }
+
+  private fn bind(self: Self, statement: IoHandle, args: Array SqlValue) -> !void {
+    count := sqlite_parameter_count(statement)! as i64
+    if count != args.len() { return sql_error(Misuse, `the statement takes ${count} arguments, got ${args.len()}`) }
+    for position in 0...args.len() {
+      index := (position + 1) as i32
+      (args.read_slot(position) match {
+        case SqlNull => sqlite_bind_i64(statement, index, nil),
+        case number: i64 => sqlite_bind_i64(statement, index, number),
+        case text: String => sqlite_bind_text(statement, index, text),
+        case number: f64 => sqlite_bind_f64(statement, index, number),
+        case flag: bool => sqlite_bind_i64(statement, index, if flag { 1_i64 } else { 0_i64 }),
+        case bytes: Array u8 => sqlite_bind_bytes(statement, index, bytes),
+        case number: Decimal => sqlite_bind_text(statement, index, `${number}`),
+        case time: DateTime => sqlite_bind_text(statement, index, time.to_iso8601()),
+        case id: Uuid => sqlite_bind_text(statement, index, `${id}`)
+      }) match { case error: Error => { return sqlite_error(error) }, case _ => {} }
+    }
+    void
+  }
+
+  ## The first step of a run, which gets the locks.
+  private fn first_step(self: Self, statement: IoHandle) -> !bool {
+    self.patiently { =>
+      sqlite_step(statement) match {
+        case error: Error => {
+          sqlite_reset(statement, false) or { void }
+          error
+        },
+        case has_row: bool => has_row
+      }
+    }
+  }
+
+  ## Repeats `work` while another connection has the file locked. SQLite
+  ## could wait itself, but would hold up all tasks of the thread.
+  private fn patiently<T>(self: Self, work: () -> !T) -> !T {
+    begun := Instant.now()
+    pause := 1_i64
+    loop {
+      work() match {
+        case error: Error => {
+          failure := sqlite_error(error)
+          if failure.kind != TimedOut { return failure }
+          if begun.elapsed() >= self.busy_timeout {
+            return SqlError { ...failure, message: `${failure.message} (waited ${self.busy_timeout})` }
+          }
+          sleep(Duration.from_millis(pause))
+          pause = if pause < 32 { pause * 2 } else { 50 }
+        },
+        case value: T => { return value }
+      }
+    }
+  }
+}
+
+impl SqlConnection for SqliteConnection {
+  fn start(self: Self, sql: String, args: Array SqlValue) -> !SqlCursor {
+    statement := self.statement(sql)!
+    started := false
+    do {
+      self.bind(statement, args)!
+      has_row := self.first_step(statement)!
+      ## Only now: a table may have changed since the statement was prepared.
+      names: Array String := []
+      for index in 0...sqlite_column_count(statement)! { names.push(sqlite_column_name(statement, index)!) }
+      cursor := SqliteCursor { connection: self, sql, statement, names, has_row, ended: false }
+      self.cursors.push(cursor)
+      started = true
+      cursor
+    } ensure { if !started { self.keep(sql, statement) } }
+  }
+
+  fn execute(self: Self, sql: String, args: Array SqlValue) -> !Executed {
+    statement := self.statement(sql)!
+    do {
+      self.bind(statement, args)!
+      changes_before := sqlite_state(self.handle, 1)!
+      id_before := sqlite_state(self.handle, 2)!
+      has_row := self.first_step(statement)!
+      while has_row { has_row = sqlite_step(statement) match { case error: Error => { return sqlite_error(error) }, case more: bool => more } }
+      ## SQLite keeps both numbers from earlier statements.
+      if sqlite_state(self.handle, 1)! == changes_before { return Executed { rows_affected: 0, last_id: nil } }
+      id := sqlite_state(self.handle, 2)!
+      inserted := id != id_before || is_insert(sql)
+      Executed { rows_affected: sqlite_state(self.handle, 0)!, last_id: if inserted { id } else { nil } }
+    } ensure { self.keep(sql, statement) }
+  }
+
+  fn execute_script(self: Self, sql: String) -> !void {
+    bytes := __able_String_from_builtin(sql)
+    start := 0_i64
+    while start < bytes.len() {
+      statement := self.prepare_part(bytes, start)!
+      start = sqlite_statement_end(statement)
+      if sqlite_is_empty(statement) { continue }
+      do {
+        has_row := self.first_step(statement)!
+        while has_row { has_row = sqlite_step(statement) match { case error: Error => { return sqlite_error(error) }, case more: bool => more } }
+      } ensure { sqlite_finalize(statement) or { void } }
+    }
+    void
+  }
+
+  fn check(self: Self, sql: String) -> !void {
+    self.keep(sql, self.statement(sql)!)
+    void
+  }
+
+  ## A transaction that first reads and then writes could find that another
+  ## has written in between, and fail; so it asks for the right to write at
+  ## once.
+  fn begin_text(self: Self) -> String { if self.read_only { "begin" } else { "begin immediate" } }
+
+  fn check_transaction(self: Self) -> !void {
+    if sqlite_state(self.handle, 3)! == 1 { sql_error(Other, "an earlier error has ended the transaction and undone its changes") } else { void }
+  }
+
+  fn finish_cursors(self: Self) -> void { while cursor: SqliteCursor = self.cursors.last() { cursor.finish() } }
+
+  fn is_idle(self: Self) -> bool { sqlite_state(self.handle, 3) match { case state: i64 => state == 1, case _ => false } }
+
+  fn recover(self: Self) -> bool {
+    if !self.is_idle() { self.execute_script("rollback") or { void } }
+    self.is_idle()
+  }
+
+  fn close(self: Self) -> void {
+    self.finish_cursors()
+    for { value } in self.statements { sqlite_finalize(value) or { void } }
+    self.statements.clear()
+    sqlite_close(self.handle) or { void }
+  }
+}
+
+private struct SqliteCursor {
+  connection: SqliteConnection,
+  sql: String,
+  statement: IoHandle,
+  names: Array String,
+  ## Whether the statement is at a row that was not read yet.
+  has_row: bool,
+  ended: bool
+}
+
+impl SqlCursor for SqliteCursor {
+  fn columns(self: Self) -> Array String { self.names }
+
+  fn next(self: Self) -> !(?(Array SqlValue)) {
+    if self.ended { return sql_error(Misuse, "the transaction of these rows has ended") }
+    if !self.has_row {
+      sqlite_step(self.statement) match {
+        case error: Error => { return sqlite_error(error) },
+        case false => { return nil },
+        case _ => {}
+      }
+    }
+    self.has_row = false
+    count := self.names.len() as i32
+    values: Array SqlValue := Array.with_capacity(self.names.len())
+    for index in 0...count { values.push(sqlite_value(self.statement, index)!) }
+    values
+  }
+
+  fn finish(self: Self) -> void {
+    if self.ended { return }
+    self.ended = true
+    self.connection.cursors.retain { other => !other.ended }
+    self.connection.keep(self.sql, self.statement)
+  }
+}
+
+private fn sqlite_value(statement: IoHandle, index: i32) -> !SqlValue {
+  sqlite_column_type(statement, index)! match {
+    case 1 => sqlite_column_i64(statement, index)!,
+    case 2 => sqlite_column_f64(statement, index)!,
+    case 3 => sqlite_column_text(statement, index)!,
+    case 4 => sqlite_column_bytes(statement, index)!,
+    case _ => SqlNull
+  }
+}
+
+private fn is_insert(sql: String) -> bool {
+  start := sql.trim_start().to_lower()
+  start.starts_with("insert") || start.starts_with("replace")
+}
+
+## The SqlError for a failure "code<TAB>message" of a call into the library.
+private fn sqlite_error(error: Error) -> SqlError {
+  if known: SqlError = error { return known }
+  [number, message] := error.message().split_limit("\t", 2) else { return SqlError { kind: Other, message: error.message(), code: "", cause: error } }
+  code := i64.parse(number) or { -1_i64 }
+  kind: SqlErrorKind := code match {
+    case 2067 => UniqueViolation,
+    case 1555 => UniqueViolation,
+    case 2579 => UniqueViolation,
+    case 787 => ForeignKeyViolation,
+    case 517 => SerializationFailure,
+    case _ => (code .& 255) match {
+      case 19 => ConstraintViolation,
+      case 5 => TimedOut,
+      case 6 => TimedOut,
+      case 1 => InvalidSql,
+      case 9 => Interrupted,
+      case 14 => ConnectionLost,
+      case 21 => Misuse,
+      case _ => Other
+    }
+  }
+  SqlError { kind, message, code: if code < 0 { "" } else { number }, cause: nil }
+}

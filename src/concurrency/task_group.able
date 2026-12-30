@@ -185,8 +185,10 @@ methods TaskMember {
 }
 
 ## Runs `wait` to its end although the task is cancelled, and leaves the task
-## cancelled. A task is cancelled once, so a second attempt is enough.
-private fn despite_cancellation(wait: () -> void) -> void {
+## cancelled: for cleaning up that has to wait for a lock or a server, in an
+## `ensure` block. When `wait` raises it runs once more, since a task that is
+## cancelled meanwhile raises once.
+fn despite_cancellation(wait: () -> void) -> void {
   cancelled := take_cancellation()
   do { wait() } rescue {
     case _: Error => {

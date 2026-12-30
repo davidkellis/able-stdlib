@@ -1,0 +1,520 @@
+package sqlite_specs
+
+import able.collections.array
+import able.concurrency.{Barrier, parallel_map, with_tasks, with_timeout}
+import able.core.errors.{RangeError}
+import able.fs
+import able.io.path.{Path}
+import able.io.temp
+import able.numbers.decimal.{Decimal}
+import able.numbers.parse
+import able.spec.*
+import able.sql.{
+  ConnectionLost, Database, DatabaseOptions, ForeignKeyViolation, FromRow, FromSql, ConstraintViolation, Interrupted,
+  InvalidSql, Misuse, NoRow, Queries, Row, SqlError, SqlErrorKind, SqlNull, SqlValue, TimedOut, ToSql, UniqueViolation,
+  WrongType, sql_mismatch, with_database
+}
+import able.text.string
+import able.time.{DateTime, Duration, Instant, SystemTime, sleep}
+import able.uuid.{Uuid}
+
+struct User { id: i64, name: String, email: ?String }
+impl FromRow for User {
+  fn from_row(row: Row) -> !User {
+    User { id: row.read<i64>("id")!, name: row.read<String>("name")!, email: row.optional<String>("email")!.value }
+  }
+}
+
+struct Color { red: u8, green: u8, blue: u8 }
+impl ToSql for Color { fn to_sql(self: Self) -> SqlValue { `${self.red},${self.green},${self.blue}` } }
+impl FromSql for Color {
+  fn from_sql(value: SqlValue) -> !Color {
+    [red, green, blue] := String.from_sql(value)!.split(",").try_map { part => u8.parse(part) }! else { return sql_mismatch("a color", value) }
+    Color { red, green, blue }
+  }
+}
+
+USERS := "create table users (id integer primary key, name text not null unique, email text);
+          insert into users (name, email) values ('ada', 'ada@example.com'), ('bob', null), ('cid', 'cid@example.com');"
+
+## A database in memory with three users.
+fn with_users(body: Database -> !void) -> !void {
+  with_database("sqlite::memory:") { db =>
+    db.execute_script(USERS)!
+    body(db)
+  }
+}
+
+## A new file for each test, with a table `numbers (n)`.
+fn with_file(body: Path -> !void) -> !void {
+  temp.with_dir { dir =>
+    file := dir / "test.db"
+    with_database(file) { db => db.execute_script("create table numbers (n integer)") }!
+    body(file)
+  }
+}
+
+fn kind_of<T>(outcome: !T) -> SqlErrorKind {
+  outcome match {
+    case error: SqlError => error.kind,
+    case error: Error => { raise error },
+    case _ => { raise RangeError { message: "expected an error" } }
+  }
+}
+
+fn count(db: Queries, table: String) -> !i64 { db.query_one(`select count(*) from ${table}`)!.read<i64>(0) }
+
+describe("able.sql queries on SQLite") { suite =>
+  suite.it("reads rows by name and position") { _ =>
+    with_users { db =>
+      seen: Array String := []
+      for row in db.query("select id, name, email from users order by id")! {
+        seen.push(`${row.integer("id")!} ${row.string(1)!} ${row.optional<String>("email")!.value or { "-" }}`)
+      }
+      expect(seen).to(eq(["1 ada ada@example.com", "2 bob -", "3 cid cid@example.com"]))
+      void
+    }
+  }
+
+  suite.it("makes structs of rows") { _ =>
+    with_users { db =>
+      users := db.query("select * from users where id > ? order by id", [1])!.read_all<User>()!
+      expect(users.map { user => user.name }).to(eq(["bob", "cid"]))
+      expect(users[0]!.email).to(be_nil())
+      expect(users[1]!.email or { "" }).to(eq("cid@example.com"))
+      void
+    }
+  }
+
+  suite.it("gives one row, no row, and none where one is needed") { _ =>
+    with_users { db =>
+      expect(db.query_one("select name from users where id = ?", [2])!.string(0)!).to(eq("bob"))
+      expect(kind_of(db.query_one("select name from users where id = ?", [9])) == NoRow).to(be_truthy())
+      absent := db.query_first("select name from users where id = ?", [9]) match { case nil => true, case _ => false }
+      expect(absent).to(be_truthy())
+      expect(db.query("select * from users where id = 9")!.to_array().len()).to(eq(0_i64))
+      expect(db.query("select * from users where id = 9")!.columns).to(eq(["id", "name", "email"]))
+      void
+    }
+  }
+
+  suite.it("reports what execute did") { _ =>
+    with_users { db =>
+      inserted := db.execute("insert into users (name) values (?)", ["dee"])!
+      expect(inserted.last_id or { 0 }).to(eq(4_i64))
+      expect(inserted.rows_affected).to(eq(1_i64))
+      updated := db.execute("update users set email = ? where id < ?", ["x", 3])!
+      expect(updated.rows_affected).to(eq(2_i64))
+      expect(updated.last_id).to(be_nil())
+      expect(db.execute("create table other (a)")!.rows_affected).to(eq(0_i64))
+      expect(db.execute("delete from users where id = 77")!.rows_affected).to(eq(0_i64))
+      expect(db.query_one("insert into users (name) values ('eve') returning id")!.integer("id")!).to(eq(5_i64))
+      void
+    }
+  }
+
+  suite.it("binds arguments, whatever is in them") { _ =>
+    with_users { db =>
+      evil := "x'); drop table users; --"
+      db.execute("insert into users (name) values (?)", [evil])!
+      expect(count(db, "users")!).to(eq(4_i64))
+      expect(db.query_one("select name from users where name = ?", [evil])!.string(0)!).to(eq(evil))
+      expect(db.query("select * from users where name = ?", ["' or '1' = '1"])!.to_array().len()).to(eq(0_i64))
+      void
+    }
+  }
+
+  suite.it("wants as many arguments as placeholders") { _ =>
+    with_users { db =>
+      expect(db.query("select ?, ?", [1])).to(fail_with("the statement takes 2 arguments, got 1"))
+      expect(db.execute("select 1", [1])).to(fail_with("the statement takes 0 arguments, got 1"))
+      expect(db.query_one("select ?2 || ?1", ["a", "b"])!.string(0)!).to(eq("ba"))
+      void
+    }
+  }
+
+  suite.it("runs one statement, or a script") { _ =>
+    with_users { db =>
+      expect(kind_of(db.execute("delete from users; select 1")) == InvalidSql).to(be_truthy())
+      expect(count(db, "users")!).to(eq(3_i64))
+      expect(kind_of(db.execute("  -- nothing")) == InvalidSql).to(be_truthy())
+      expect(db.query_one("select 1; -- the end\n ;")!.integer(0)!).to(eq(1_i64))
+      db.execute_script("insert into users (name) values ('a;b'); -- a comment; with a semicolon\n delete from users where id = 1;")!
+      expect(count(db, "users")!).to(eq(3_i64))
+      db.execute_script("")!
+      expect(kind_of(db.execute_script("delete from users; selct 1")) == InvalidSql).to(be_truthy())
+      expect(count(db, "users")!).to(eq(0_i64))
+      void
+    }
+  }
+
+  suite.it("prepares statements") { _ =>
+    with_users { db =>
+      insert := db.prepare("insert into users (name) values (?)")!
+      for name in ["x", "y"] { insert.execute([name])! }
+      find := db.prepare("select name from users where id = ?")!
+      expect(find.query_one([5])!.string(0)!).to(eq("y"))
+      expect(db.prepare("select * from nowhere")).to(fail_with("no such table: nowhere"))
+      void
+    }
+  }
+
+  suite.it("sees columns that were added to a table later") { _ =>
+    with_users { db =>
+      expect(db.query("select * from users")!.columns.len()).to(eq(3_i64))
+      db.execute("alter table users add column age integer default 7")!
+      expect(db.query_one("select * from users")!.integer("age")!).to(eq(7_i64))
+      void
+    }
+  }
+
+  suite.it("remembers more statements than it keeps") { _ =>
+    with_users { db =>
+      for round in 0...3 { for n in 0...100 { expect(db.query_one(`select ${n}`)!.integer(0)! == (n as i64)).to(be_truthy()) } }
+      void
+    }
+  }
+}
+
+describe("able.sql values on SQLite") { suite =>
+  suite.it("stores and reads each type") { _ =>
+    with_users { db =>
+      id := Uuid.v4()
+      time := DateTime.new(2026, 12, 30, 9, 5, 7, 250_000_000)!
+      bytes: Array u8 := [0_u8, 255_u8, 39_u8]
+      none: Array u8 := []
+      row := db.query_one(
+        "select ? as i, ? as f, ? as s, ? as b, ? as d, ? as t, ? as u, ? as y, ? as n, ? as e, ? as z, ? as st, ? as c",
+        [-9223372036854775808_i64, 0.1, "zw\u{f6}lf \u{1F600} \u{0}!", bytes, Decimal.new(19_90, 2), time, id, true, nil, none, "", time.to_system_time(), Color { red: 1, green: 2, blue: 3 }]
+      )!
+      expect(row.read<i64>("i")!).to(eq(-9223372036854775808_i64))
+      expect(row.read<f64>("f")!).to(eq(0.1))
+      expect(row.read<String>("s")!).to(eq("zw\u{f6}lf \u{1F600} \u{0}!"))
+      expect(row.read<Array u8>("b")! == bytes).to(be_truthy())
+      expect(row.read<Decimal>("d")!.to_string()).to(eq("19.90"))
+      expect(row.read<DateTime>("t")! == time).to(be_truthy())
+      expect(row.read<Uuid>("u")! == id).to(be_truthy())
+      expect(row.read<bool>("y")!).to(be_truthy())
+      expect(row.get("n")! == SqlNull).to(be_truthy())
+      expect(row.read<Array u8>("e")!.len()).to(eq(0_i64))
+      expect(row.read<String>("z")!).to(eq(""))
+      expect(row.read<SystemTime>("st")! == time.to_system_time()).to(be_truthy())
+      expect(row.read<Color>("c")!.blue).to(eq(3_u8))
+      void
+    }
+  }
+
+  suite.it("reads the times that SQLite makes") { _ =>
+    with_users { db =>
+      row := db.query_one("select datetime('2026-12-30 09:00:00') as a, date('2026-12-30') as b, '2026-12-30T10:00:00+02:00' as c, current_timestamp as now")!
+      expect(row.read<DateTime>("a")!.to_iso8601()).to(eq("2026-12-30T09:00:00Z"))
+      expect(row.read<DateTime>("b")!.to_iso8601()).to(eq("2026-12-30T00:00:00Z"))
+      expect(row.read<DateTime>("c")!.to_iso8601()).to(eq("2026-12-30T08:00:00Z"))
+      age := SystemTime.now().duration_since(row.read<SystemTime>("now")!)
+      expect(age < Duration.from_mins(1)).to(be_truthy())
+      void
+    }
+  }
+
+  suite.it("names the column of a value that does not fit") { _ =>
+    with_users { db =>
+      row := db.query_one("select id, name, email, 300 as big, 2 as two, 7 as same, 8 as same from users where id = 2")!
+      expect(row.read<String>("email")).to(fail_with("column \"email\": expected a text, got NULL"))
+      expect(row.read<i64>("name")).to(fail_with("column \"name\": expected an integer, got a text"))
+      expect(row.read<u8>("big")).to(fail_with("column \"big\": expected an integer from 0 to 255, got 300"))
+      expect(row.bool("two")).to(fail_with("column \"two\": expected a bool, got 2"))
+      expect(row.read<DateTime>("name")).to(fail_with("column \"name\": cannot parse \"bob\" as ISO 8601: expected a four-digit year"))
+      expect(row.optional<i64>("name")).to(fail_with("column \"name\": expected an integer, got a text"))
+      expect(row.read<String>("nmae")).to(fail_with("no column \"nmae\": there is \"id\", \"name\", \"email\", \"big\", \"two\", \"same\", \"same\""))
+      expect(row.integer("same")).to(fail_with("more than one column is called \"same\": rename one with \"as\", or use its position"))
+      expect(row.integer(6)!).to(eq(8_i64))
+      expect(row.integer(7)).to(fail_with("no column 7: there are 7, counted from 0"))
+      expect(kind_of(row.integer("name")) == WrongType).to(be_truthy())
+      void
+    }
+  }
+
+  suite.it("prints a row") { _ =>
+    with_users { db =>
+      expect(`${db.query_one("select 1 as a, null as b, x'00ff' as c, 'd e' as d")!}`).to(eq("a=1 b=null c=x'00ff' d=d e"))
+      void
+    }
+  }
+}
+
+describe("able.sql errors on SQLite") { suite =>
+  suite.it("tells constraints apart") { _ =>
+    with_users { db =>
+      db.execute_script("create table posts (id integer primary key, author integer not null references users (id), stars integer check (stars < 6))")!
+      twice := db.execute("insert into users (name) values ('ada')")
+      expect(kind_of(twice) == UniqueViolation).to(be_truthy())
+      expect(twice).to(fail_with("UNIQUE constraint failed: users.name"))
+      expect(kind_of(db.execute("insert into users (id, name) values (1, 'z')")) == UniqueViolation).to(be_truthy())
+      expect(kind_of(db.execute("insert into posts (author) values (77)")) == ForeignKeyViolation).to(be_truthy())
+      expect(kind_of(db.execute("insert into posts (author) values (null)")) == ConstraintViolation).to(be_truthy())
+      expect(kind_of(db.execute("insert into posts (author, stars) values (1, 6)")) == ConstraintViolation).to(be_truthy())
+      void
+    }
+  }
+
+  suite.it("reports SQL that is wrong") { _ =>
+    with_users { db =>
+      wrong := db.query("selct 1")
+      expect(wrong).to(fail_with("near \"selct\": syntax error"))
+      expect(kind_of(wrong) == InvalidSql).to(be_truthy())
+      expect(db.query("select nope from users")).to(fail_with("no such column: nope"))
+      void
+    }
+  }
+
+  suite.it("reports an error in a later row, and goes on") { _ =>
+    with_users { db =>
+      failed := db.query("select abs(n) as a from (select 1 as n union all select -9223372036854775808)")
+      expect(kind_of(failed) == InvalidSql).to(be_truthy())
+      expect(count(db, "users")!).to(eq(3_i64))
+      void
+    }
+  }
+
+  suite.it("reports what cannot be opened") { _ =>
+    temp.with_dir { dir =>
+      expect(kind_of(Database.open(dir / "missing" / "a.db")) == ConnectionLost).to(be_truthy())
+      read_only := DatabaseOptions { ...DatabaseOptions.default(), read_only: true }
+      expect(kind_of(Database.open(dir / "a.db", read_only)) == ConnectionLost).to(be_truthy())
+      expect(fs.exists(dir / "a.db")).to(eq(false))
+      fs.write_text(dir / "text.db", "This is a text, and no database. ".repeat(100))!
+      expect(Database.open(dir / "text.db")).to(fail_with("file is not a database"))
+      expect(kind_of(Database.open("notes.db")) == Misuse).to(be_truthy())
+      void
+    }
+  }
+
+  suite.it("refuses changes when it is read-only") { _ =>
+    with_file { file =>
+      db := Database.open(file, DatabaseOptions { ...DatabaseOptions.default(), read_only: true })!
+      do {
+        expect(db.execute("insert into numbers values (1)")).to(fail_with("attempt to write a readonly database"))
+        expect(db.transaction { tx => count(tx, "numbers") }!).to(eq(0_i64))
+      } ensure { db.close() or { void } }
+      void
+    }
+  }
+
+  suite.it("cannot be used after it is closed") { _ =>
+    db := Database.open("sqlite::memory:")!
+    db.close()!
+    db.close()!
+    expect(db.query("select 1")).to(fail_with("the database is closed"))
+  }
+}
+
+describe("able.sql transactions on SQLite") { suite =>
+  suite.it("keep all or nothing") { _ =>
+    with_file { file =>
+      with_database(file) { db =>
+        kept := db.transaction { tx =>
+          tx.execute("insert into numbers values (?)", [1])!
+          tx.execute("insert into numbers values (?)", [2])!
+          count(tx, "numbers")
+        }!
+        expect(kept).to(eq(2_i64))
+        failed := db.transaction { tx =>
+          tx.execute("delete from numbers")!
+          expect(count(tx, "numbers")!).to(eq(0_i64))
+          ## Others see nothing of it yet.
+          expect(count(db, "numbers")!).to(eq(2_i64))
+          tx.execute("insert into nowhere values (1)")!
+        }
+        expect(failed).to(fail_with("no such table: nowhere"))
+        expect(count(db, "numbers")!).to(eq(2_i64))
+        raised := do { db.transaction { tx => tx.execute("delete from numbers")!; raise RangeError { message: "stop" }; void }!; false } rescue { case _: RangeError => true }
+        expect(raised).to(be_truthy())
+        expect(count(db, "numbers")!).to(eq(2_i64))
+        void
+      }
+    }
+  }
+
+  suite.it("nest") { _ =>
+    with_users { db =>
+      db.transaction { tx =>
+        tx.execute("insert into users (name) values ('outer')")!
+        inner := tx.transaction { part =>
+          part.execute("insert into users (name) values ('inner')")!
+          part.execute("insert into users (name) values ('ada')")!
+        }
+        expect(kind_of(inner) == UniqueViolation).to(be_truthy())
+        tx.transaction { part => part.execute("insert into users (name) values ('second')")!; void }
+      }!
+      names := db.query("select name from users where id > 3 order by name")!.map { row => row.string(0)!! }.to_array()
+      expect(names).to(eq(["outer", "second"]))
+      void
+    }
+  }
+
+  suite.it("close their rows and cannot be used later") { _ =>
+    with_users { db =>
+      rest := db.transaction { tx =>
+        rows := tx.query("select id from users order by id")!
+        expect(rows.next_row() match { case row: Row => row.integer(0)!, case _ => 0_i64 }).to(eq(1_i64))
+        rows
+      }!
+      expect(rest.next_row() match { case error: Error => error.message(), case _ => "" }).to(eq("the transaction of these rows has ended"))
+      late := db.transaction { tx => tx }!
+      expect(late.execute("delete from users")).to(fail_with("the transaction has ended"))
+      expect(count(db, "users")!).to(eq(3_i64))
+      void
+    }
+  }
+
+  suite.it("run statements beside unread rows") { _ =>
+    with_users { db =>
+      db.transaction { tx =>
+        for row in tx.query("select id from users order by id")! {
+          tx.execute("update users set email = ? where id = ?", [`${row.integer("id")!}`, row.integer("id")!])!
+        }
+        void
+      }!
+      expect(db.query("select email from users order by id")!.map { row => row.string(0)!! }.to_array()).to(eq(["1", "2", "3"]))
+      void
+    }
+  }
+
+  suite.it("do not go on after SQLite has ended them") { _ =>
+    with_users { db =>
+      outcome := db.transaction { tx =>
+        tx.execute("insert or rollback into users (name) values ('ada')") or { nil }
+        tx.execute("insert into users (name) values ('new')")!
+        void
+      }
+      expect(outcome).to(fail_with("an earlier error has ended the transaction and undone its changes"))
+      expect(count(db, "users")!).to(eq(3_i64))
+      void
+    }
+  }
+}
+
+describe("able.sql connections on SQLite") { suite =>
+  suite.it("do not keep a transaction that a statement began") { _ =>
+    with_users { db =>
+      expect(db.execute("begin")).to(fail_with("the statement leaves a transaction open: use `transaction`"))
+      db.execute_script("begin; delete from users where id = 1; commit")!
+      expect(count(db, "users")!).to(eq(2_i64))
+      void
+    }
+  }
+
+  suite.it("are given back by loops that end early") { _ =>
+    with_file { file =>
+      db := Database.open(file, DatabaseOptions { ...DatabaseOptions.default(), max_connections: 1, wait_timeout: Duration.from_millis(50) })!
+      do {
+        for n in 0...10 { db.execute("insert into numbers values (?)", [n])! }
+        for row in db.query("select n from numbers")! { if row.integer(0)! == 3 { break } }
+        expect(count(db, "numbers")!).to(eq(10_i64))
+        rows := db.query("select n from numbers")!
+        expect(count(db, "numbers")).to(fail_with("the only connection was in use for 50ms. A transaction block and rows that are neither read to their end nor closed keep one"))
+        rows.close()
+        rows.close()
+        expect(rows.next_row() match { case nil => true, case _ => false }).to(be_truthy())
+        expect(count(db, "numbers")!).to(eq(10_i64))
+      } ensure { db.close() or { void } }
+      void
+    }
+  }
+
+  suite.it("let a memory database change under its own rows") { _ =>
+    with_users { db =>
+      for row in db.query("select id from users")! { db.execute("delete from users where id = ?", [row.integer(0)!])! }
+      expect(count(db, "users")!).to(eq(0_i64))
+      void
+    }
+  }
+
+  suite.it("serve many tasks") { _ =>
+    with_file { file =>
+      with_database(file) { db =>
+        parallel_map((0...20).to_array(), 20) { task =>
+          for n in 0...10 {
+            db.transaction { tx =>
+              highest := tx.query_one("select coalesce(max(n), 0) from numbers")!.integer(0)!
+              tx.execute("insert into numbers values (?)", [highest + 1])!
+              void
+            }!!
+          }
+          db.query("select n from numbers")!!.fold(0_i64) { sum, row => sum + row.integer(0)!! }
+        }
+        ## Every transaction saw what all earlier ones had done.
+        row := db.query_one("select count(*) as rows, count(distinct n) as different, max(n) as highest from numbers")!
+        expect(`${row}`).to(eq("rows=200 different=200 highest=200"))
+        void
+      }
+    }
+  }
+
+  suite.it("wait for a locked file, but not forever") { _ =>
+    with_file { file =>
+      patient := Database.open(file)!
+      hasty := Database.open(file, DatabaseOptions { ...DatabaseOptions.default(), busy_timeout: Duration.from_millis(30) })!
+      locked := Barrier.new(2)
+      with_tasks { tasks =>
+        tasks.run { =>
+          patient.transaction { tx =>
+            tx.execute("insert into numbers values (1)")!
+            locked.wait()
+            sleep(Duration.from_millis(200))
+            void
+          }
+        }
+        locked.wait()
+        late := hasty.execute("insert into numbers values (2)")
+        expect(kind_of(late) == TimedOut).to(be_truthy())
+        expect(late).to(fail_with("database is locked (waited 30ms)"))
+        ## Reading does not wait.
+        expect(count(hasty, "numbers")!).to(eq(0_i64))
+        patient.execute("insert into numbers values (3)")!
+        void
+      }!
+      expect(count(hasty, "numbers")!).to(eq(2_i64))
+      patient.close()!
+      hasty.close()!
+    }
+  }
+
+  suite.it("survive a cancelled query") { _ =>
+    with_file { file =>
+      db := Database.open(file, DatabaseOptions { ...DatabaseOptions.default(), max_connections: 1 })!
+      endless := "with recursive t(n) as (select 1 union all select n + 1 from t) select count(*) from t"
+      begun := Instant.now()
+      alone := with_timeout(Duration.from_millis(100)) { => count(db, `(${endless})`) }
+      expect(alone match { case _: Error => true, case _ => false }).to(be_truthy())
+      stopped := with_timeout(Duration.from_millis(100)) { =>
+        db.transaction { tx =>
+          tx.execute("insert into numbers values (1)")!
+          tx.query_one(endless)!.integer(0)
+        }
+      }
+      expect(stopped match { case _: Error => true, case _ => false }).to(be_truthy())
+      ## The only connection is free again, and has forgotten the transaction.
+      expect(count(db, "numbers")!).to(eq(0_i64))
+      db.execute("insert into numbers values (2)")!
+      expect(begun.elapsed() < Duration.from_secs(10)).to(be_truthy())
+      db.close()
+    }
+  }
+
+  suite.it("read 100,000 rows one by one") { _ =>
+    with_file { file =>
+      with_database(file) { db =>
+        db.transaction { tx =>
+          insert := tx.prepare("insert into numbers values (?)")!
+          for n in 1..100000 { insert.execute([n])! }
+          void
+        }!
+        sum := 0_i64
+        for row in db.query("select n, 'row ' || n as label from numbers")! { sum = sum + row.integer("n")! }
+        expect(sum).to(eq(5000050000_i64))
+        void
+      }
+    }
+  }
+}

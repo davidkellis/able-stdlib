@@ -1,0 +1,456 @@
+package sql
+
+## The calls into the system's SQLite library, through java.lang.foreign.
+##
+## Bodies of externs are compiled for Java 21, where that API was not final,
+## so it is looked up by name once. Pointers are longs in the signatures, and
+## the calls themselves go through constant method handles.
+
+import able.kernel.{Array}
+
+prelude java {
+final class AbleSqlite {
+  private AbleSqlite() {}
+
+  // What the user asked for, set before Native is initialized.
+  static volatile String wanted;
+
+  static final class Failure extends Exception {
+    final int code;
+    Failure(int code, String message) { super(code + "\t" + message, null, false, false); this.code = code; }
+  }
+
+  // A connection. Its monitor guards every call for it and its statements.
+  static final class Conn {
+    long db;
+    final long out; // room for two pointers
+    Conn(long db, long out) { this.db = db; this.out = out; }
+
+    long handle() throws Failure {
+      if (db == 0) throw new Failure(21, "the database connection is closed");
+      return db;
+    }
+  }
+
+  static final class Stmt {
+    final Conn conn;
+    long at;
+    int end;
+    boolean empty;
+    Stmt(Conn conn, long at) { this.conn = conn; this.at = at; }
+
+    long handle() throws Failure {
+      if (at == 0) throw new Failure(21, "the statement is closed");
+      return at;
+    }
+  }
+
+  static final class Native {
+    static final String failure;
+    static final java.lang.invoke.MethodHandle OPEN, CLOSE, EXTENDED, PREPARE, FINALIZE, STEP, RESET, CLEAR;
+    static final java.lang.invoke.MethodHandle BIND_COUNT, BIND_NULL, BIND_LONG, BIND_DOUBLE, BIND_TEXT, BIND_BLOB, BIND_ZERO;
+    static final java.lang.invoke.MethodHandle COLUMNS, NAME, TYPE, LONG, DOUBLE, TEXT, BLOB, BYTES;
+    static final java.lang.invoke.MethodHandle ERROR, CHANGES, TOTAL_CHANGES, LAST_ID, AUTOCOMMIT, PROGRESS;
+    static final java.lang.invoke.MethodHandle MALLOC, FREE, STRLEN, COPY_IN, COPY_OUT;
+    static final long interrupted;
+
+    static {
+      String problem = null;
+      java.lang.invoke.MethodHandle[] h = new java.lang.invoke.MethodHandle[35];
+      long stub = 0;
+      try {
+        Linker l = new Linker(wanted);
+        Class<?> I = int.class, J = long.class, D = double.class, B = byte[].class;
+        h[0] = l.find("sqlite3_open_v2", I, J, J, I, J);
+        h[1] = l.find("sqlite3_close_v2", I, J);
+        h[2] = l.find("sqlite3_extended_result_codes", I, J, I);
+        h[3] = l.find("sqlite3_prepare_v2", I, J, J, I, J, J);
+        h[4] = l.find("sqlite3_finalize", I, J);
+        h[5] = l.find("sqlite3_step", I, J);
+        h[6] = l.find("sqlite3_reset", I, J);
+        h[7] = l.find("sqlite3_clear_bindings", I, J);
+        h[8] = l.find("sqlite3_bind_parameter_count", I, J);
+        h[9] = l.find("sqlite3_bind_null", I, J, I);
+        h[10] = l.find("sqlite3_bind_int64", I, J, I, J);
+        h[11] = l.find("sqlite3_bind_double", I, J, I, D);
+        h[12] = l.find("sqlite3_bind_text", I, J, I, B, I, J);
+        h[13] = l.find("sqlite3_bind_blob", I, J, I, B, I, J);
+        h[14] = l.find("sqlite3_bind_zeroblob", I, J, I, I);
+        h[15] = l.find("sqlite3_column_count", I, J);
+        h[16] = l.find("sqlite3_column_name", J, J, I);
+        h[17] = l.find("sqlite3_column_type", I, J, I);
+        h[18] = l.find("sqlite3_column_int64", J, J, I);
+        h[19] = l.find("sqlite3_column_double", D, J, I);
+        h[20] = l.find("sqlite3_column_text", J, J, I);
+        h[21] = l.find("sqlite3_column_blob", J, J, I);
+        h[22] = l.find("sqlite3_column_bytes", I, J, I);
+        h[23] = l.find("sqlite3_errmsg", J, J);
+        h[25] = l.find("sqlite3_changes", I, J);
+        h[26] = l.find("sqlite3_total_changes", I, J);
+        h[27] = l.find("sqlite3_last_insert_rowid", J, J);
+        h[28] = l.find("sqlite3_get_autocommit", I, J);
+        h[29] = l.find("sqlite3_progress_handler", void.class, J, I, J, J);
+        h[30] = l.find("sqlite3_malloc", J, I);
+        h[31] = l.find("sqlite3_free", void.class, J);
+        h[32] = l.find("strlen", J, J);
+        h[33] = l.find("memcpy", void.class, J, B, J);
+        h[34] = l.find("memcpy", void.class, B, J, J);
+        stub = l.stub(java.lang.invoke.MethodHandles.lookup().findStatic(Native.class, "stop", java.lang.invoke.MethodType.methodType(I, J)));
+      } catch (Throwable error) {
+        while (error instanceof java.lang.reflect.InvocationTargetException && error.getCause() != null) error = error.getCause();
+        problem = error.getMessage() == null ? error.toString() : error.getMessage();
+      }
+      failure = problem;
+      interrupted = stub;
+      OPEN = h[0]; CLOSE = h[1]; EXTENDED = h[2]; PREPARE = h[3]; FINALIZE = h[4]; STEP = h[5]; RESET = h[6]; CLEAR = h[7];
+      BIND_COUNT = h[8]; BIND_NULL = h[9]; BIND_LONG = h[10]; BIND_DOUBLE = h[11]; BIND_TEXT = h[12]; BIND_BLOB = h[13]; BIND_ZERO = h[14];
+      COLUMNS = h[15]; NAME = h[16]; TYPE = h[17]; LONG = h[18]; DOUBLE = h[19]; TEXT = h[20]; BLOB = h[21]; BYTES = h[22];
+      ERROR = h[23]; CHANGES = h[25]; TOTAL_CHANGES = h[26]; LAST_ID = h[27]; AUTOCOMMIT = h[28]; PROGRESS = h[29];
+      MALLOC = h[30]; FREE = h[31]; STRLEN = h[32]; COPY_IN = h[33]; COPY_OUT = h[34];
+    }
+
+    // SQLite asks this while it computes: a cancelled task stops its query.
+    static int stop(long unused) { return Thread.currentThread().isInterrupted() ? 1 : 0; }
+  }
+
+  // The part of java.lang.foreign that Native needs.
+  static final class Linker {
+    private static final String[] NAMES = { "libsqlite3.so.0", "libsqlite3.so", "libsqlite3.dylib", "/usr/lib/libsqlite3.dylib", "winsqlite3.dll", "sqlite3.dll" };
+    private final Object linker, library, system, arena;
+    private final Class<?> segment = type("MemorySegment"), layout = type("MemoryLayout"), descriptor = type("FunctionDescriptor"), option = type("Linker$Option");
+    private final java.lang.invoke.MethodHandle ofArray;
+
+    private static Class<?> type(String name) {
+      try { return Class.forName("java.lang.foreign." + name); }
+      catch (ClassNotFoundException error) { throw new IllegalStateException("SQLite needs Java 22 or later"); }
+    }
+
+    Linker(String wanted) throws Exception {
+      Class<?> arenas = type("Arena"), lookups = type("SymbolLookup");
+      linker = type("Linker").getMethod("nativeLinker").invoke(null);
+      system = type("Linker").getMethod("defaultLookup").invoke(linker);
+      arena = arenas.getMethod("global").invoke(null);
+      java.lang.reflect.Method open = lookups.getMethod("libraryLookup", String.class, arenas);
+      Object found = null;
+      for (String name : wanted.isEmpty() ? NAMES : new String[] { wanted }) {
+        try { found = open.invoke(null, name, arena); break; }
+        catch (java.lang.reflect.InvocationTargetException error) {
+          if (!(error.getCause() instanceof IllegalArgumentException)) throw error;
+        }
+      }
+      if (found == null) throw new IllegalStateException(wanted.isEmpty()
+        ? "the SQLite library is not installed: found none of " + String.join(", ", NAMES)
+        : "cannot load the SQLite library " + wanted);
+      library = found;
+      ofArray = java.lang.invoke.MethodHandles.publicLookup().unreflect(segment.getMethod("ofArray", byte[].class));
+    }
+
+    private Object layoutOf(Class<?> type) throws Exception {
+      String name = type == int.class ? "JAVA_INT" : type == double.class ? "JAVA_DOUBLE" : type == long.class ? "JAVA_LONG" : "ADDRESS";
+      return type("ValueLayout").getField(name).get(null);
+    }
+
+    private Object describe(Class<?> result, Class<?>... params) throws Exception {
+      Object layouts = java.lang.reflect.Array.newInstance(layout, params.length);
+      for (int i = 0; i < params.length; i++) java.lang.reflect.Array.set(layouts, i, layoutOf(params[i]));
+      if (result == void.class) return descriptor.getMethod("ofVoid", layouts.getClass()).invoke(null, layouts);
+      return descriptor.getMethod("of", layout, layouts.getClass()).invoke(null, layoutOf(result), layouts);
+    }
+
+    // A byte[] parameter lends the array to the callee for the call. That
+    // holds up garbage collection, so only calls that copy have one.
+    java.lang.invoke.MethodHandle find(String name, Class<?> result, Class<?>... params) throws Exception {
+      java.lang.reflect.Method lookup = type("SymbolLookup").getMethod("find", String.class);
+      java.util.Optional<?> symbol = (java.util.Optional<?>) lookup.invoke(name.startsWith("sqlite3_") ? library : system, name);
+      if (symbol.isEmpty()) throw new IllegalStateException("the SQLite library has no " + name);
+      boolean lends = java.util.Arrays.asList(params).contains(byte[].class);
+      Object options = java.lang.reflect.Array.newInstance(option, lends ? 1 : 0);
+      if (lends) java.lang.reflect.Array.set(options, 0, option.getMethod("critical", boolean.class).invoke(null, true));
+      java.lang.invoke.MethodHandle handle = (java.lang.invoke.MethodHandle) type("Linker")
+        .getMethod("downcallHandle", segment, descriptor, options.getClass()).invoke(linker, symbol.get(), describe(result, params), options);
+      for (int i = 0; i < params.length; i++) {
+        if (params[i] == byte[].class) handle = java.lang.invoke.MethodHandles.filterArguments(handle, i, ofArray);
+      }
+      return handle;
+    }
+
+    long stub(java.lang.invoke.MethodHandle target) throws Exception {
+      Object options = java.lang.reflect.Array.newInstance(option, 0);
+      Object made = type("Linker").getMethod("upcallStub", java.lang.invoke.MethodHandle.class, descriptor, type("Arena"), options.getClass())
+        .invoke(linker, target, describe(int.class, long.class), arena, options);
+      return (long) segment.getMethod("address").invoke(made);
+    }
+  }
+
+  private static byte[] utf8(String text) { return text.getBytes(java.nio.charset.StandardCharsets.UTF_8); }
+
+  private static byte[] copy(long from, int count) throws Throwable {
+    byte[] bytes = new byte[count];
+    if (count > 0) Native.COPY_OUT.invokeExact(bytes, from, (long) count);
+    return bytes;
+  }
+
+  // Bytes that are no UTF-8 become replacement characters.
+  private static String text(long from, int count) throws Throwable {
+    return new String(copy(from, count), java.nio.charset.StandardCharsets.UTF_8);
+  }
+
+  private static String text(long from) throws Throwable {
+    return from == 0 ? "" : text(from, (int) (long) Native.STRLEN.invokeExact(from));
+  }
+
+  private static Failure failure(long db, int code) throws Throwable {
+    long message = (long) Native.ERROR.invokeExact(db);
+    return new Failure(code, text(message));
+  }
+
+  private static long allocate(int count) throws Throwable {
+    long at = (long) Native.MALLOC.invokeExact(count);
+    if (at == 0) throw new Failure(7, "out of memory");
+    return at;
+  }
+
+  private static long pointer(long at) throws Throwable {
+    return java.nio.ByteBuffer.wrap(copy(at, 8)).order(java.nio.ByteOrder.nativeOrder()).getLong();
+  }
+
+  static Object open(String path, int flags, String library) throws Throwable {
+    synchronized (AbleSqlite.class) {
+      if (wanted == null) wanted = library;
+      else if (!library.isEmpty() && !library.equals(wanted)) throw new Failure(21, "this program already uses " + (wanted.isEmpty() ? "the system's SQLite library" : wanted));
+    }
+    if (Native.failure != null) throw new Failure(-1, Native.failure);
+    if (path.indexOf(0) >= 0) throw new Failure(14, "a file name cannot contain a zero byte");
+    byte[] name = utf8(path + "\0");
+    long out = allocate(16);
+    long copied = 0;
+    try {
+      copied = allocate(name.length);
+      Native.COPY_IN.invokeExact(copied, name, (long) name.length);
+      int code = (int) Native.OPEN.invokeExact(copied, out, flags, 0L);
+      long db = pointer(out);
+      if (code != 0) {
+        Failure failed = db == 0 ? new Failure(7, "out of memory") : failure(db, code);
+        if (db != 0) { int ignored = (int) Native.CLOSE.invokeExact(db); }
+        throw failed;
+      }
+      int ignored = (int) Native.EXTENDED.invokeExact(db, 1);
+      Native.PROGRESS.invokeExact(db, 4000, Native.interrupted, 0L);
+      Conn conn = new Conn(db, out);
+      out = 0;
+      return conn;
+    } finally {
+      if (copied != 0) Native.FREE.invokeExact(copied);
+      if (out != 0) Native.FREE.invokeExact(out);
+    }
+  }
+
+  static void close(Conn conn) throws Throwable {
+    synchronized (conn) {
+      if (conn.db == 0) return;
+      int ignored = (int) Native.CLOSE.invokeExact(conn.db);
+      Native.FREE.invokeExact(conn.out);
+      conn.db = 0;
+    }
+  }
+
+  // The first statement of sql from start on. One of only spaces and
+  // comments has no handle.
+  static Stmt prepare(Conn conn, byte[] sql, int start) throws Throwable {
+    synchronized (conn) {
+      long db = conn.handle();
+      int count = sql.length - start;
+      long copied = allocate(count + 1);
+      try {
+        byte[] rest = start == 0 ? sql : java.util.Arrays.copyOfRange(sql, start, sql.length);
+        Native.COPY_IN.invokeExact(copied, rest, (long) count);
+        int code = (int) Native.PREPARE.invokeExact(db, copied, count, conn.out, conn.out + 8);
+        if (code != 0) throw failure(db, code);
+        Stmt stmt = new Stmt(conn, pointer(conn.out));
+        stmt.end = start + (int) (pointer(conn.out + 8) - copied);
+        stmt.empty = stmt.at == 0;
+        return stmt;
+      } finally {
+        Native.FREE.invokeExact(copied);
+      }
+    }
+  }
+
+  static void finish(Stmt stmt) throws Throwable {
+    synchronized (stmt.conn) {
+      if (stmt.at == 0) return;
+      int ignored = (int) Native.FINALIZE.invokeExact(stmt.at);
+      stmt.at = 0;
+    }
+  }
+
+  // Ends the current run; its result, which repeats an error that step has
+  // reported, does not matter.
+  static void reset(Stmt stmt, boolean forget) throws Throwable {
+    synchronized (stmt.conn) {
+      if (stmt.at == 0) return;
+      int ignored = (int) Native.RESET.invokeExact(stmt.at);
+      if (forget) ignored = (int) Native.CLEAR.invokeExact(stmt.at);
+    }
+  }
+
+  static boolean step(Stmt stmt) throws Throwable {
+    synchronized (stmt.conn) {
+      int code = (int) Native.STEP.invokeExact(stmt.handle());
+      if (code == 100) return true;
+      if (code == 101) return false;
+      throw failure(stmt.conn.db, code);
+    }
+  }
+
+  static int count(Stmt stmt, boolean columns) throws Throwable {
+    synchronized (stmt.conn) {
+      return columns ? (int) Native.COLUMNS.invokeExact(stmt.handle()) : (int) Native.BIND_COUNT.invokeExact(stmt.handle());
+    }
+  }
+
+  static void bind(Stmt stmt, int index, Object value) throws Throwable {
+    synchronized (stmt.conn) {
+      long at = stmt.handle();
+      int code;
+      if (value == null) code = (int) Native.BIND_NULL.invokeExact(at, index);
+      else if (value instanceof Long number) code = (int) Native.BIND_LONG.invokeExact(at, index, (long) number);
+      else if (value instanceof Double number) code = (int) Native.BIND_DOUBLE.invokeExact(at, index, (double) number);
+      else if (value instanceof String string) {
+        byte[] bytes = utf8(string);
+        // SQLite takes a null pointer for NULL, so an empty text lends a byte.
+        byte[] lent = bytes.length == 0 ? new byte[1] : bytes;
+        code = (int) Native.BIND_TEXT.invokeExact(at, index, lent, bytes.length, -1L);
+      } else {
+        byte[] bytes = (byte[]) value;
+        if (bytes.length == 0) code = (int) Native.BIND_ZERO.invokeExact(at, index, 0);
+        else code = (int) Native.BIND_BLOB.invokeExact(at, index, bytes, bytes.length, -1L);
+      }
+      if (code != 0) throw failure(stmt.conn.db, code);
+    }
+  }
+
+  static String name(Stmt stmt, int column) throws Throwable {
+    synchronized (stmt.conn) { return text((long) Native.NAME.invokeExact(stmt.handle(), column)); }
+  }
+
+  static int type(Stmt stmt, int column) throws Throwable {
+    synchronized (stmt.conn) { return (int) Native.TYPE.invokeExact(stmt.handle(), column); }
+  }
+
+  static long integer(Stmt stmt, int column) throws Throwable {
+    synchronized (stmt.conn) { return (long) Native.LONG.invokeExact(stmt.handle(), column); }
+  }
+
+  static double number(Stmt stmt, int column) throws Throwable {
+    synchronized (stmt.conn) { return (double) Native.DOUBLE.invokeExact(stmt.handle(), column); }
+  }
+
+  static String string(Stmt stmt, int column) throws Throwable {
+    synchronized (stmt.conn) {
+      long at = stmt.handle();
+      long from = (long) Native.TEXT.invokeExact(at, column);
+      int count = (int) Native.BYTES.invokeExact(at, column);
+      return text(from, count);
+    }
+  }
+
+  static byte[] blob(Stmt stmt, int column) throws Throwable {
+    synchronized (stmt.conn) {
+      long at = stmt.handle();
+      long from = (long) Native.BLOB.invokeExact(at, column);
+      int count = (int) Native.BYTES.invokeExact(at, column);
+      return copy(from, count);
+    }
+  }
+
+  // 0 the rows that the last statement changed, 1 those of all statements,
+  // 2 the last row id, 3 whether no transaction is open.
+  static long state(Conn conn, int what) throws Throwable {
+    synchronized (conn) {
+      long db = conn.handle();
+      return switch (what) {
+        case 0 -> (long) (int) Native.CHANGES.invokeExact(db);
+        case 1 -> (long) (int) Native.TOTAL_CHANGES.invokeExact(db);
+        case 2 -> (long) Native.LAST_ID.invokeExact(db);
+        default -> (long) (int) Native.AUTOCOMMIT.invokeExact(db);
+      };
+    }
+  }
+
+  // Externs may throw exceptions, not every Throwable.
+  static Exception raised(Throwable error) {
+    return error instanceof Exception exception ? exception : new Failure(-1, error.toString());
+  }
+}
+}
+
+## Every failure has the message "code<TAB>text", with the extended result
+## code of SQLite, or -1 when the library cannot be used.
+extern java fn sqlite_open(path: String, flags: i32, library: String) -> !IoHandle {
+  try { return AbleSqlite.open(path, flags, library); } catch (Throwable error) { throw AbleSqlite.raised(error); }
+}
+extern java fn sqlite_close(conn: IoHandle) -> !void {
+  try { AbleSqlite.close((AbleSqlite.Conn) conn); } catch (Throwable error) { throw AbleSqlite.raised(error); }
+}
+## The first statement in `sql` from byte `start` on.
+extern java fn sqlite_prepare(conn: IoHandle, sql: Array u8, start: i64) -> !IoHandle {
+  try { return AbleSqlite.prepare((AbleSqlite.Conn) conn, sql, (int) start); } catch (Throwable error) { throw AbleSqlite.raised(error); }
+}
+## The byte of the text where the statement after this one starts.
+extern java fn sqlite_statement_end(stmt: IoHandle) -> i64 { return ((AbleSqlite.Stmt) stmt).end; }
+## Whether the statement is only spaces and comments.
+extern java fn sqlite_is_empty(stmt: IoHandle) -> bool { return ((AbleSqlite.Stmt) stmt).empty; }
+extern java fn sqlite_finalize(stmt: IoHandle) -> !void {
+  try { AbleSqlite.finish((AbleSqlite.Stmt) stmt); } catch (Throwable error) { throw AbleSqlite.raised(error); }
+}
+extern java fn sqlite_reset(stmt: IoHandle, forget: bool) -> !void {
+  try { AbleSqlite.reset((AbleSqlite.Stmt) stmt, forget); } catch (Throwable error) { throw AbleSqlite.raised(error); }
+}
+## Whether there is a row.
+extern java fn sqlite_step(stmt: IoHandle) -> !bool {
+  try { return AbleSqlite.step((AbleSqlite.Stmt) stmt); } catch (Throwable error) { throw AbleSqlite.raised(error); }
+}
+extern java fn sqlite_parameter_count(stmt: IoHandle) -> !i32 {
+  try { return AbleSqlite.count((AbleSqlite.Stmt) stmt, false); } catch (Throwable error) { throw AbleSqlite.raised(error); }
+}
+extern java fn sqlite_column_count(stmt: IoHandle) -> !i32 {
+  try { return AbleSqlite.count((AbleSqlite.Stmt) stmt, true); } catch (Throwable error) { throw AbleSqlite.raised(error); }
+}
+## Parameters count from 1, columns from 0.
+extern java fn sqlite_bind_i64(stmt: IoHandle, index: i32, value: ?i64) -> !void {
+  try { AbleSqlite.bind((AbleSqlite.Stmt) stmt, index, value); } catch (Throwable error) { throw AbleSqlite.raised(error); }
+}
+extern java fn sqlite_bind_f64(stmt: IoHandle, index: i32, value: f64) -> !void {
+  try { AbleSqlite.bind((AbleSqlite.Stmt) stmt, index, value); } catch (Throwable error) { throw AbleSqlite.raised(error); }
+}
+extern java fn sqlite_bind_text(stmt: IoHandle, index: i32, value: String) -> !void {
+  try { AbleSqlite.bind((AbleSqlite.Stmt) stmt, index, value); } catch (Throwable error) { throw AbleSqlite.raised(error); }
+}
+extern java fn sqlite_bind_bytes(stmt: IoHandle, index: i32, value: Array u8) -> !void {
+  try { AbleSqlite.bind((AbleSqlite.Stmt) stmt, index, value); } catch (Throwable error) { throw AbleSqlite.raised(error); }
+}
+extern java fn sqlite_column_name(stmt: IoHandle, column: i32) -> !String {
+  try { return AbleSqlite.name((AbleSqlite.Stmt) stmt, column); } catch (Throwable error) { throw AbleSqlite.raised(error); }
+}
+## 1 integer, 2 float, 3 text, 4 blob, 5 NULL.
+extern java fn sqlite_column_type(stmt: IoHandle, column: i32) -> !i32 {
+  try { return AbleSqlite.type((AbleSqlite.Stmt) stmt, column); } catch (Throwable error) { throw AbleSqlite.raised(error); }
+}
+extern java fn sqlite_column_i64(stmt: IoHandle, column: i32) -> !i64 {
+  try { return AbleSqlite.integer((AbleSqlite.Stmt) stmt, column); } catch (Throwable error) { throw AbleSqlite.raised(error); }
+}
+extern java fn sqlite_column_f64(stmt: IoHandle, column: i32) -> !f64 {
+  try { return AbleSqlite.number((AbleSqlite.Stmt) stmt, column); } catch (Throwable error) { throw AbleSqlite.raised(error); }
+}
+extern java fn sqlite_column_text(stmt: IoHandle, column: i32) -> !String {
+  try { return AbleSqlite.string((AbleSqlite.Stmt) stmt, column); } catch (Throwable error) { throw AbleSqlite.raised(error); }
+}
+extern java fn sqlite_column_bytes(stmt: IoHandle, column: i32) -> !Array u8 {
+  try { return AbleSqlite.blob((AbleSqlite.Stmt) stmt, column); } catch (Throwable error) { throw AbleSqlite.raised(error); }
+}
+## 0 the rows that the last statement changed, 1 those of all statements,
+## 2 the last row id, 3 whether no transaction is open.
+extern java fn sqlite_state(conn: IoHandle, what: i32) -> !i64 {
+  try { return AbleSqlite.state((AbleSqlite.Conn) conn, what); } catch (Throwable error) { throw AbleSqlite.raised(error); }
+}
