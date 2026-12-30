@@ -1,4 +1,4 @@
-package tests.std
+package std_specs
 
 ## `able.std` is one import for the everyday library.
 
@@ -29,7 +29,7 @@ describe("able.std") { suite =>
     expect(HashSet.from([1, 2, 2]).len()).to(eq(2_i64))
     builder := StringBuilder.new()
     builder.push_string("built")
-    expect(builder.finish()).to(eq("built"))
+    expect(builder.finish()!).to(eq("built"))
   }
 
   suite.it("leaves the names of a file alone") { _ =>
