@@ -1,0 +1,31 @@
+package array_nil_specs
+
+import able.spec.*
+import able.collections.array
+
+## nil is an element like any other in an array of `?T`.
+describe("arrays with nil elements") { suite =>
+  suite.it("map every element") { _ctx =>
+    values: Array ?i64 := [1, nil, 3]
+    expect(values.map { value => value or { 0 } }).to(eq([1_i64, 0, 3]))
+    expect(values.map { value => value }).to(eq(values))
+  }
+
+  suite.it("append every element") { _ctx =>
+    values: Array ?String := ["a"]
+    more: Array ?String := [nil, "b", nil]
+    values.push_all(more)
+    expect(values.len()).to(eq(4))
+    expect(values).to(eq(["a", nil, "b", nil]))
+    values.push_all(values)
+    expect(values.len()).to(eq(8))
+  }
+
+  suite.it("keep nil in slices, copies and searches") { _ctx =>
+    values: Array ?i64 := [nil, 2, nil]
+    expect(values.slice(0, 2)!.len()).to(eq(2))
+    expect(values.filter { value => value == nil }.len()).to(eq(2))
+    expect(values.index_of(nil)).to(eq(0))
+    expect(Array.from(values).len()).to(eq(3))
+  }
+}

@@ -70,12 +70,8 @@ methods Array T {
     count := self.len()
     result: Array U := Array.with_capacity(count)
     i := 0
-    loop {
-      if i >= count { break }
-      self.get(i) match {
-        case nil => {},
-        case item: T => result.push(f(item))
-      }
+    while i < count {
+      result.push(f(self.read_slot(i)))
       i = i + 1
     }
     result
@@ -287,12 +283,8 @@ impl Enumerable A for Array {
 private fn append_array<T>(target: Array T, source: Array T) -> void {
   count := source.len()
   i := 0
-  loop {
-    if i >= count { break }
-    source.get(i) match {
-      case nil => {},
-      case value: T => target.push(value)
-    }
+  while i < count {
+    target.push(source.read_slot(i))
     i = i + 1
   }
 }
