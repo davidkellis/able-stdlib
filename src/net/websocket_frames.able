@@ -322,12 +322,24 @@ private fn is_offence(error: Error) -> bool {
   }
 }
 
-## Masks the bytes from `from` on, or takes the mask off.
-private fn apply_mask(bytes: Array u8, from: i64, key: Array u8) -> void {
-  for index in from...bytes.len() {
-    bytes.write_slot(index, bytes.read_slot(index) .^ key.read_slot((index - from) .& 3_i64))
+prelude java {
+final class AbleMask {
+  private static final java.lang.invoke.VarHandle EIGHT =
+    java.lang.invoke.MethodHandles.byteArrayViewVarHandle(long[].class, java.nio.ByteOrder.LITTLE_ENDIAN);
+
+  static void apply(byte[] bytes, int from, byte[] key) {
+    long four = (key[0] & 0xffL) | (key[1] & 0xffL) << 8 | (key[2] & 0xffL) << 16 | (key[3] & 0xffL) << 24;
+    long eight = four | four << 32;
+    int at = from;
+    for (; at <= bytes.length - 8; at += 8) EIGHT.set(bytes, at, (long) EIGHT.get(bytes, at) ^ eight);
+    for (; at < bytes.length; at++) bytes[at] ^= key[(at - from) & 3];
   }
 }
+}
+
+## Masks the bytes from `from` on, or takes the mask off. By eight at a time:
+## byte by byte this was half the work of a connection.
+extern java fn apply_mask(bytes: Array u8, from: i64, key: Array u8) -> void { AbleMask.apply(bytes, (int) from, key); }
 
 ## The codes that may be sent: section 7.4 of the RFC and IANA's list.
 private fn may_close_with(code: i32) -> bool {

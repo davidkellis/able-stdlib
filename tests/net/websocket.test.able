@@ -5,7 +5,7 @@ package net_websocket_specs
 ## server.
 
 import able.collections.array
-import able.concurrency.{parallel_map}
+import able.concurrency.{Channel, parallel_map}
 import able.core.interfaces.{Error}
 import able.crypto.sha1
 import able.encoding.base64
@@ -526,10 +526,20 @@ describe("able.net.websocket conversations") { suite =>
         lengths
       }
       parallel_map([1_i64, 2, 3, 4, 5, 6, 7, 8], 8) { n => for _ in 0...50 { socket.send("x".repeat(n * 100))!! } }
-      sleep(Duration.from_millis(100))
-      expect(failure(socket.receive())).to(eq("invalid"))
       socket.close()!
       expect(receiver.value()!).to(eq(180000_i64))
+      void
+    }
+  }
+
+  suite.it("lets only one task receive at a time") { _ =>
+    with_server(AcceptOptions.default(), echo) { port =>
+      socket := WebSocket.connect(`ws://localhost:${port}/socket`)!
+      outcomes: Channel String := Channel.new(2)
+      for _ in 0...2 { spawn { outcomes.send(failure(socket.receive())) } }
+      expect(outcomes.receive()).to(eq("invalid"))
+      socket.close()!
+      expect(outcomes.receive()).to(eq("closed"))
       void
     }
   }
