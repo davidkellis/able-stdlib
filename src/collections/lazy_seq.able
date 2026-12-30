@@ -156,9 +156,9 @@ impl Enumerable A for LazySeq {}
 
 ## `[a, b, ...]`: the elements pulled so far, and `...` where the source may
 ## hold more. Pulls nothing. O(cached).
-impl Display for LazySeq T where T: Display {
+impl Display for LazySeq T {
   fn to_string(self: Self) -> String {
-    pulled := self.cache.join(", ")
+    pulled := self.cache.lazy().map { value => `${value}` }.join(", ")
     if self.exhausted { return `[${pulled}]` }
     if self.cache.is_empty() { "[...]" } else { `[${pulled}, ...]` }
   }

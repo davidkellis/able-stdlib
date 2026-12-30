@@ -534,14 +534,14 @@ impl Hash for Vector T where T: Hash {
 }
 
 ## `[a, b, ...]`. O(n).
-impl Display for Vector T where T: Display {
+impl Display for Vector T {
   fn to_string(self: Self) -> String {
     text := "["
     first := true
     vector_visit_range(self, 0, self.count, fn(value: T) -> void {
       if !first { text = text + ", " }
       first = false
-      text = text + value.to_string()
+      text = text + `${value}`
     })
     text + "]"
   }

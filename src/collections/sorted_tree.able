@@ -3,7 +3,7 @@ package sorted_tree
 import able.kernel.{Array, KernelHasher, Hasher}
 import able.collections.array
 import able.collections.map.{MapEntry}
-import able.core.interfaces.{Ord, Less, Equal, Greater, PartialEq, Hash, Display}
+import able.core.interfaces.{Ord, Less, Equal, Greater, PartialEq, Hash}
 import able.core.iteration.{Iterator, IteratorEnd}
 
 ## The B+tree behind TreeMap, TreeSet, PersistentSortedMap and
@@ -468,25 +468,25 @@ fn sorted_hash_keys<K, V>(root: SortedNode K V, count: i64, hasher: Hasher) -> v
 }
 
 ## `{k: v, ...}` in key order. O(n).
-fn sorted_entries_text<K, V>(root: SortedNode K V) -> String where K: Display, V: Display {
+fn sorted_entries_text<K, V>(root: SortedNode K V) -> String {
   text := "{"
   first := true
   sorted_each_entry(root, fn(entry: MapEntry K V) -> void {
     if !first { text = text + ", " }
     first = false
-    text = text + entry.key.to_string() + ": " + entry.value.to_string()
+    text = text + `${entry.key}: ${entry.value}`
   })
   text + "}"
 }
 
 ## `{k, ...}` in key order. O(n).
-fn sorted_keys_text<K, V>(root: SortedNode K V) -> String where K: Display {
+fn sorted_keys_text<K, V>(root: SortedNode K V) -> String {
   text := "{"
   first := true
   sorted_each_key(root, fn(key: K) -> void {
     if !first { text = text + ", " }
     first = false
-    text = text + key.to_string()
+    text = text + `${key}`
   })
   text + "}"
 }

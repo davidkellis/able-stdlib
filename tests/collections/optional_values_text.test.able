@@ -1,0 +1,43 @@
+package optional_values_text_tests
+
+import able.spec.*
+import able.collections.counter.{Counter}
+import able.collections.deque.{Deque}
+import able.collections.hash_map
+import able.collections.hash_set.{HashSet}
+import able.collections.linked_list.{LinkedList}
+import able.collections.list.{List}
+import able.collections.ordered_map.{OrderedMap}
+import able.collections.persistent_map.{PersistentMap}
+import able.collections.queue.{Queue}
+import able.collections.tree_map.{TreeMap}
+import able.collections.vector.{Vector}
+
+struct Plain { x: i64 }
+
+describe("the text of collections whose elements have no Display") { suite =>
+  suite.it("shows optional elements as arrays do") { _ctx =>
+    hashed: HashMap String ?i64 := #{ "a": 1 }
+    expect(hashed.to_string()).to(eq("#{a: 1}"))
+    ordered: OrderedMap String ?i64 := OrderedMap.new()
+    ordered.set("a", 1)
+    ordered.set("b", nil)
+    expect(`${ordered}`).to(eq("{a: 1, b: nil}"))
+    tree: TreeMap String ?i64 := TreeMap.new()
+    tree.set("b", nil)
+    tree.set("a", 1)
+    expect(`${tree}`).to(eq("{a: 1, b: nil}"))
+    numbers: Array ?i64 := [1, nil]
+    expect(`${Vector.from(numbers)}`).to(eq("[1, nil]"))
+    expect(`${List.from(numbers)}`).to(eq("[1, nil]"))
+    expect(`${LinkedList.from(numbers)}`).to(eq("[1, nil]"))
+    expect(`${Deque.from(numbers)}`).to(eq("[1, nil]"))
+    expect(`${Queue.from(numbers)}`).to(eq("[1, nil]"))
+  }
+
+  suite.it("shows plain structs by their fields") { _ctx =>
+    points := PersistentMap.from([MapEntry { key: "p", value: Plain { x: 1 } }])
+    expect(`${points}`).to(eq("{p: Plain { x: 1 }}"))
+    expect(`${Vector.from([Plain { x: 2 }])}`).to(eq("[Plain { x: 2 }]"))
+  }
+}

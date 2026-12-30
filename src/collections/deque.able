@@ -235,6 +235,6 @@ private fn deque_elements_equal<T>(left: Deque T, right: Deque T) -> bool where 
 }
 
 ## `[front, ..., back]`. O(n).
-impl Display for Deque T where T: Display {
-  fn to_string(self: Self) -> String { `[${self.join(", ")}]` }
+impl Display for Deque T {
+  fn to_string(self: Self) -> String { `[${self.lazy().map { value => `${value}` }.join(", ")}]` }
 }

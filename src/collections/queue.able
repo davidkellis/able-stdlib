@@ -102,6 +102,6 @@ impl<T> Hash for Queue T where T: Hash {
 }
 
 ## `[front, ..., back]`. O(n).
-impl<T> Display for Queue T where T: Display {
+impl<T> Display for Queue T {
   fn to_string(self: Self) -> String { self.data.to_string() }
 }

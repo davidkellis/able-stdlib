@@ -114,6 +114,6 @@ impl Extend T for Heap T where T: Ord {
 
 ## `[a, b, ...]`: the value that `pop` gives next, then the others in no
 ## particular order. O(n).
-impl Display for Heap T where T: Display {
-  fn to_string(self: Self) -> String { `[${self.join(", ")}]` }
+impl Display for Heap T {
+  fn to_string(self: Self) -> String { `[${self.lazy().map { value => `${value}` }.join(", ")}]` }
 }

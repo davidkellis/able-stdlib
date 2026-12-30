@@ -170,14 +170,14 @@ impl Clone for List T {
 }
 
 ## `[a, b, ...]`, head first. O(n).
-impl Display for List T where T: Display {
+impl Display for List T {
   fn to_string(self: Self) -> String {
     text := "["
     first := true
     self.each(fn(value: T) -> void {
       if !first { text = text + ", " }
       first = false
-      text = text + value.to_string()
+      text = text + `${value}`
     })
     text + "]"
   }

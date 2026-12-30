@@ -191,7 +191,7 @@ impl Hash for PersistentSortedMap K V where K: Ord + Hash, V: Hash {
 }
 
 ## `{k: v, ...}` in key order. O(n).
-impl Display for PersistentSortedMap K V where K: Ord + Display, V: Display {
+impl Display for PersistentSortedMap K V where K: Ord {
   fn to_string(self: Self) -> String { sorted_entries_text(self.root) }
 }
 
