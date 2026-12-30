@@ -30,8 +30,8 @@ import able.io
 import able.io.{Reader, Writer}
 import able.text.format
 import able.text.string.{String}
-import able.time.{Duration, SystemTime}
-import able.net.{TcpListener, NetStream, SocketAddr, NetError, Closed}
+import able.time.{Duration, Instant, SystemTime}
+import able.net.{TcpListener, NetStream, ShutdownWrite, SocketAddr, NetError, Closed}
 import able.net.tls.{Identity, TlsListener}
 
 ## Limits for `Server`. `ServerOptions.default()` allows 64 KiB of head,
@@ -329,42 +329,57 @@ methods Server {
     stream := connection.stream
     stream.set_nodelay(true) or {}
     stream.set_read_timeout(options.idle_timeout) or {}
-    peer := stream.peer_addr()
     reader := ConnReader { stream, busy: connection.busy, buffer: [], start: 0 }
     date := DateField { second: -1_i64, text: "" }
     while reader.available() > 0 || self.connections.rest(connection) {
       read_request(reader, options) match {
         case _: ReadEnd => { return },
         case { status, message }: ReadReject => {
-          write_response(stream, Response.text(status, message), "GET", false, true, date) or {}
+          write_response(stream, Response.text(status, message), "GET", false, true, date) or { return }
+          linger(stream)
           return
         },
-        case { request, keep_alive, is_current, unread }: Incoming => {
-          request.remote_addr = peer
-          response := answer(self.handler, request) { error => options.on_error(request, error) }
-          is_whole := unread match { case nil => true, case body: BodyReader => body.skip_rest() }
-          keeps := keep_alive && is_whole && !self.connections.closing && (is_current || response.streamed == nil)
-          written := write_response(stream, response, request.method, keeps, is_current, date) match {
-            case error: Error => {
-              ## The client has left, or a streamed body failed.
-              if response.streamed != nil && !(error match { case _: NetError => true, case _ => false }) { options.on_error(request, error) }
-              false
-            },
-            case _ => true
-          }
-          request.discard_uploads()
-          if written {
-            if take_over: (Upgraded -> void) = response.on_upgrade {
-              stream.set_read_timeout(nil) or {}
-              early := reader.take(reader.available()) or { [] }
-              take_over(Upgraded { stream, early }) rescue { case _ => {} }
-              return
-            }
-          }
-          if !written || !keeps { return }
+        case incoming: Incoming => {
+          keeps := do { self.respond(connection, reader, incoming, date) } ensure { incoming.request.discard_uploads() }
+          if !keeps { return }
         }
       }
     }
+  }
+
+  ## Answers a request; false when the connection ends with it.
+  private fn respond(self: Self, connection: Connection, reader: ConnReader, incoming: Incoming, date: DateField) -> bool {
+    { request, keep_alive, is_current, unread } := incoming
+    { stream } := connection
+    { on_error } := self.options
+    request.remote_addr = stream.peer_addr()
+    response := answer(self.handler, request) { error => on_error(request, error) }
+    is_whole := unread match { case nil => true, case body: BodyReader => body.skip_rest() }
+    keeps := keep_alive && is_whole && !self.connections.closing && (is_current || response.streamed == nil)
+    if error: Error = write_response(stream, response, request.method, keeps, is_current, date) {
+      ## The client has left, or a streamed body failed.
+      if response.streamed != nil && !(error match { case _: NetError => true, case _ => false }) { on_error(request, error) }
+      return false
+    }
+    if take_over: (Upgraded -> void) = response.on_upgrade {
+      stream.set_read_timeout(nil) or {}
+      early := reader.take(reader.available()) or { [] }
+      take_over(Upgraded { stream, early }) rescue { case _ => {} }
+      return false
+    }
+    if !is_whole { linger(stream) }
+    keeps
+  }
+}
+
+## Lets a client that is still sending read the answer before the connection
+## closes: a system drops what it has not delivered when unread bytes are left.
+private fn linger(stream: NetStream) -> void {
+  stream.shutdown(ShutdownWrite) or { return }
+  stream.set_read_timeout(Duration.from_millis(500)) or { return }
+  start := Instant.now()
+  while start.elapsed() < Duration.from_secs(2) {
+    if (stream.read(65536) or { return }).is_empty() { return }
   }
 }
 
@@ -373,6 +388,11 @@ private fn header_lower(headers: Headers, name: String) -> String {
     case nil => "",
     case value: String => ascii_lowercase(value)
   }
+}
+
+## The items of a field that is a list, such as Connection, in lower case.
+private fn field_items(headers: Headers, name: String) -> Array String {
+  headers.get_all(name).flat_map { value => ascii_lowercase(value).split(",").map { item => item.trim() } }
 }
 
 ## The next request, end of stream, or a rejection to send.
@@ -407,12 +427,14 @@ private fn read_request(reader: ConnReader, options: ServerOptions) -> Incoming 
     if head_bytes > options.max_head_bytes { return ReadReject { status: 431, message: "request head too large" } }
     if !add_field(request.headers, field) { return ReadReject { status: 400, message: "malformed header field" } }
   }
-  connection := header_lower(request.headers, "Connection")
-  keep_alive := if version == "HTTP/1.0" { connection == "keep-alive" } else { connection != "close" }
   is_current := version == "HTTP/1.1"
+  hosts := request.headers.get_all("Host").len()
+  if hosts > 1 || (is_current && hosts == 0) { return ReadReject { status: 400, message: "exactly one Host field is needed" } }
+  connection := field_items(request.headers, "Connection")
+  keep_alive := !connection.contains("close") && (is_current || connection.contains("keep-alive"))
   is_form := media_type(request) == "multipart/form-data"
   limit := if is_form { options.max_upload_bytes } else { options.max_body_bytes }
-  body := body_reader(reader, request.headers, limit) match {
+  body := body_reader(reader, request.headers, is_current, limit) match {
     case nil => { return Incoming { request, keep_alive, is_current, unread: nil } },
     case reject: ReadReject => { return reject },
     case body: BodyReader => body
@@ -439,11 +461,11 @@ private fn read_request(reader: ConnReader, options: ServerOptions) -> Incoming 
 }
 
 ## The body that follows a head, nil without one.
-private fn body_reader(reader: ConnReader, headers: Headers, limit: i64) -> ?BodyReader | ReadReject {
-  encoding := header_lower(headers, "Transfer-Encoding")
+private fn body_reader(reader: ConnReader, headers: Headers, is_current: bool, limit: i64) -> ?BodyReader | ReadReject {
   lengths := headers.get_all("Content-Length")
-  if encoding != "" {
-    if encoding != "chunked" { return ReadReject { status: 501, message: "unsupported transfer coding" } }
+  if headers.contains("Transfer-Encoding") {
+    if !is_current { return ReadReject { status: 400, message: "Transfer-Encoding in HTTP/1.0" } }
+    if field_items(headers, "Transfer-Encoding") != ["chunked"] { return ReadReject { status: 501, message: "unsupported transfer coding" } }
     ## Two lengths are how requests are smuggled past a proxy.
     if !lengths.is_empty() { return ReadReject { status: 400, message: "both Content-Length and Transfer-Encoding" } }
     return BodyReader { reader, limit, left: 0, is_chunked: true, is_complete: false, total: 0 }
@@ -549,7 +571,9 @@ private fn add_field(headers: Headers, line: String) -> bool {
   end := bytes.len()
   while start < end && is_space(bytes.read_slot(start)) { start = start + 1 }
   while end > start && is_space(bytes.read_slot(end - 1)) { end = end - 1 }
-  headers.add(bytes_text(bytes, 0, colon), bytes_text(bytes, start, end))
+  value := bytes_text(bytes, start, end)
+  if has_line_end(value) { return false }
+  headers.add(bytes_text(bytes, 0, colon), value)
   true
 }
 

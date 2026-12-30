@@ -16,6 +16,7 @@ import able.io.temp
 import able.kernel.{Array, __able_String_from_builtin}
 import able.net.url.{QueryParam, parse_query}
 import able.text.string
+import able.text.string.{StringBuilder}
 
 ## A form that was sent: its fields in order, and the files with it.
 struct Form {
@@ -60,6 +61,11 @@ private struct FormState {
 private MAX_TEXTS := 1048576_i64
 private MAX_PART_HEAD := 16384_i64
 private MAX_PARTS := 1000_i64
+
+private SEMICOLON := 59_u8
+private EQUALS := 61_u8
+private QUOTE := 34_u8
+private BACKSLASH := 92_u8
 
 methods Form {
   ## The value of the first field called `name`, or nil.
@@ -218,34 +224,33 @@ private fn boundary_of(request: Request) -> !String {
 
 ## The value of `name` in a field such as `form-data; name="a"; filename="b.txt"`.
 private fn field_parameter(field: String, name: String) -> ?String {
-  chars := field.chars().to_array()
-  position := chars.index_of(';') or { return nil }
-  while position < chars.len() {
+  bytes := field.bytes().to_array()
+  position := bytes.index_of(SEMICOLON) or { return nil }
+  while position < bytes.len() {
     position += 1
-    key := ""
-    while position < chars.len() && chars.read_slot(position) != '=' && chars.read_slot(position) != ';' {
-      key = `${key}${chars.read_slot(position)}`
+    key := StringBuilder.new()
+    while position < bytes.len() && bytes.read_slot(position) != EQUALS && bytes.read_slot(position) != SEMICOLON {
+      key.push_byte(bytes.read_slot(position))
       position += 1
     }
     position += 1
-    value := ""
-    if chars.get(position) == '"' {
+    value := StringBuilder.new()
+    if bytes.get(position) == QUOTE {
       position += 1
-      while position < chars.len() && chars.read_slot(position) != '"' {
+      while position < bytes.len() && bytes.read_slot(position) != QUOTE {
         ## Only a quote is escaped: some clients send `C:\file.txt` as it is.
-        if chars.read_slot(position) == '\\' && chars.get(position + 1) == '"' { position += 1 }
-        value = `${value}${chars.read_slot(position)}`
+        if bytes.read_slot(position) == BACKSLASH && bytes.get(position + 1) == QUOTE { position += 1 }
+        value.push_byte(bytes.read_slot(position))
         position += 1
       }
-      position += 1
+      while position < bytes.len() && bytes.read_slot(position) != SEMICOLON { position += 1 }
     } else {
-      while position < chars.len() && chars.read_slot(position) != ';' {
-        value = `${value}${chars.read_slot(position)}`
+      while position < bytes.len() && bytes.read_slot(position) != SEMICOLON {
+        value.push_byte(bytes.read_slot(position))
         position += 1
       }
     }
-    if key.trim().to_lower() == name { return value.trim() }
-    while position < chars.len() && chars.read_slot(position) != ';' { position += 1 }
+    if (key.finish() or { return nil }).trim().to_lower() == name { return (value.finish() or { return nil }).trim() }
   }
   nil
 }

@@ -195,7 +195,7 @@ describe("files as responses") { suite =>
       expect(page.headers.get("Content-Type")).to(eq("text/html; charset=utf-8"))
       expect(body_of(client.get(`http://${address}/s/sub`)!)).to(eq("sub"))
       for path in ["../secret.txt", "%2e%2e/secret.txt", "..%2fsecret.txt", ".hidden", "a%00", "nothing", "index.html/x", "..%5csecret.txt"] {
-        expect(exchange(address, `GET /s/${path} HTTP/1.1\r\nConnection: close\r\n\r\n`)!).to(start_with("HTTP/1.1 404 "))
+        expect(exchange(address, `GET /s/${path} HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n`)!).to(start_with("HTTP/1.1 404 "))
       }
       void
     }
@@ -220,10 +220,14 @@ describe("files as responses") { suite =>
       expect(body_of(asked("Range", "bytes=-3"))).to(eq("789"))
       expect(body_of(asked("Range", "bytes=8-99"))).to(eq("89"))
       expect(asked("Range", "bytes=10-").status).to(eq(416))
+      expect(asked("Range", "bytes=-0").status).to(eq(416))
+      open_end := asked("Range", "bytes=0-")
+      expect(open_end.status).to(eq(206))
+      expect(open_end.headers.get("Content-Range")).to(eq("bytes 0-9/10"))
       expect(asked("Range", "bytes=0-1,3-4").status).to(eq(200))
       expect(asked("Range", "bytes=x").status).to(eq(200))
       expect(client.send(Request.get(`http://${address}/`).header("Range", "bytes=0-1").header("If-Range", "\"old\""))!.status).to(eq(200))
-      expect(exchange(address, "HEAD / HTTP/1.1\r\nConnection: close\r\n\r\n")!).to(include_substring("Content-Length: 10\r\n"))
+      expect(exchange(address, "HEAD / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")!).to(include_substring("Content-Length: 10\r\n"))
       void
     }
   }
@@ -236,7 +240,7 @@ describe("streamed responses") { suite =>
       out.flush()!
       out.write_string("c")
     } }) { address =>
-      expect(exchange(address, "GET / HTTP/1.1\r\nConnection: close\r\n\r\n")!).to(end_with("\r\n\r\n2\r\nab\r\n1\r\nc\r\n0\r\n\r\n"))
+      expect(exchange(address, "GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")!).to(end_with("\r\n\r\n2\r\nab\r\n1\r\nc\r\n0\r\n\r\n"))
       old := exchange(address, "GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n")!
       expect(old).to(end_with("Connection: close\r\n\r\nabc"))
       expect(body_of(Client.new().get(`http://${address}/`)!)).to(eq("abc"))
@@ -250,7 +254,7 @@ describe("streamed responses") { suite =>
       out.flush()!
       raise RangeError { message: "no more" }
     } }) { address =>
-      expect(exchange(address, "GET / HTTP/1.1\r\n\r\n")!).to(end_with("4\r\npart\r\n"))
+      expect(exchange(address, "GET / HTTP/1.1\r\nHost: a\r\n\r\n")!).to(end_with("4\r\npart\r\n"))
       expect(Client.new().get(`http://${address}/`)).to(fail_with<HttpError>())
       void
     }
@@ -270,9 +274,30 @@ describe("streamed responses") { suite =>
 
   suite.it("never let a value write another header") { _ =>
     with_server({ _ => Response.redirect("/\r\nSet-Cookie: a=1") }) { address =>
-      reply := exchange(address, "GET / HTTP/1.1\r\nConnection: close\r\n\r\n")!
+      reply := exchange(address, "GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")!
       expect(reply).to(start_with("HTTP/1.1 500 "))
       expect(reply).not_to(include_substring("Set-Cookie"))
+    }
+  }
+}
+
+struct Raw { version: String, fields: String, status: i32 }
+
+describe("a connection") { suite =>
+  suite.it("closes when one of the Connection items says so") { _ =>
+    with_server({ _ => Response.text(200, "tea") }) { address =>
+      reply := exchange(address, "GET / HTTP/1.1\r\nHost: a\r\nConnection: TE, Close\r\n\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n")!
+      expect(reply.split("HTTP/1.1 ").len()).to(eq(2_i64))
+      expect(reply).to(include_substring("Connection: close\r\n"))
+    }
+  }
+
+  suite.it("delivers a refusal to a client that is still sending") { _ =>
+    with_server({ _ => Response.text(200, "tea") }) { address =>
+      client := Client.new()
+      for _ in 0...20 {
+        expect(client.post(`http://${address}/`, Array.filled(17_000_000, 65_u8), "text/plain")!.status).to(eq(413))
+      }
     }
   }
 }
@@ -281,11 +306,21 @@ describe("a request whose length is in doubt") { suite =>
   suite.it("is refused and ends the connection") { _ =>
     with_server({ request => Response.text(200, request.body_text()!) }) { address =>
       for fields in ["Content-Length: 3\r\nTransfer-Encoding: chunked", "Content-Length: 3\r\nContent-Length: 4", "Content-Length: +3"] {
-        reply := exchange(address, `POST / HTTP/1.1\r\n${fields}\r\n\r\n0\r\n\r\nGET /hidden HTTP/1.1\r\n\r\n`)!
+        reply := exchange(address, `POST / HTTP/1.1\r\nHost: a\r\n${fields}\r\n\r\n0\r\n\r\nGET /hidden HTTP/1.1\r\nHost: a\r\n\r\n`)!
         expect(reply).to(start_with("HTTP/1.1 400 "))
         expect(reply.split("HTTP/1.1 ").len()).to(eq(2_i64))
       }
-      same := "POST / HTTP/1.1\r\nContent-Length: 3\r\nContent-Length: 3\r\nConnection: close\r\n\r\ntea"
+      for { version, fields, status } in [
+        Raw { version: "1.1", fields: "Host: a\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: identity", status: 501 },
+        Raw { version: "1.1", fields: "Host: a\r\nTransfer-Encoding:\r\nContent-Length: 3", status: 501 },
+        Raw { version: "1.0", fields: "Transfer-Encoding: chunked", status: 400 },
+        Raw { version: "1.1", fields: "Host: a\r\nX: a\rb", status: 400 },
+        Raw { version: "1.1", fields: "Host: a\r\nHost: b", status: 400 },
+        Raw { version: "1.1", fields: "X: a", status: 400 }
+      ] {
+        expect(exchange(address, `POST / HTTP/${version}\r\n${fields}\r\n\r\n0\r\n\r\n`)!).to(start_with(`HTTP/1.1 ${status} `))
+      }
+      same := "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\nContent-Length: 3\r\nConnection: close\r\n\r\ntea"
       expect(exchange(address, same)!).to(end_with("tea"))
       void
     }
@@ -366,9 +401,9 @@ describe("shutdown") { suite =>
     serving := spawn { server.serve() }
     address := server.local_addr()
     idle := TcpStream.connect(address)!
-    idle.write_string("GET / HTTP/1.1\r\n\r\n")!
+    idle.write_string("GET / HTTP/1.1\r\nHost: a\r\n\r\n")!
     idle.read(1000)!
-    slow := spawn { exchange(address, "GET /slow HTTP/1.1\r\n\r\n") }
+    slow := spawn { exchange(address, "GET /slow HTTP/1.1\r\nHost: a\r\n\r\n") }
     entered.receive()
     expect(server.shutdown(Duration.from_secs(10))!).to(be_truthy())
     reply := slow.value()!
@@ -387,7 +422,7 @@ describe("shutdown") { suite =>
       Response.new(204)
     }!
     spawn { server.serve() }
-    slow := spawn { exchange(server.local_addr(), "GET / HTTP/1.1\r\n\r\n") }
+    slow := spawn { exchange(server.local_addr(), "GET / HTTP/1.1\r\nHost: a\r\n\r\n") }
     entered.receive()
     expect(server.shutdown(Duration.from_millis(50))!).to(be_false())
   }
