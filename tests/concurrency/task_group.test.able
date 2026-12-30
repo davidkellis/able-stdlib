@@ -241,6 +241,20 @@ describe("parallel_map") { suite =>
     expect(ended.load()).to(eq(2_i64))
   }
 
+  suite.it("begins no further chunk after an error") { _ =>
+    calls := AtomicI64.new(0)
+    expect({ =>
+      parallel_map((0...160).to_array(), 2) { n =>
+        if n == 0 { raise Broken { part: "zero" } }
+        ## Computes until the error is known.
+        while !future_cancelled() { future_yield() }
+        calls.increment()
+      }
+    }).to(raise_error_with_message("zero broke"))
+    ## 160 items make 16 chunks of 10.
+    expect(calls.load() <= 10).to(be_truthy())
+  }
+
   suite.it("has a form for functions that can fail") { _ =>
     halve := { n: i64 => if n % 2 == 0 { n // 2 } else { RangeError { message: `${n} is odd` } } }
     expect(try_parallel_map([2_i64, 4, 6], 2) { n => halve(n) }!).to(eq([1_i64, 2, 3]))

@@ -68,8 +68,8 @@ impl Error for EmptyTaskList {
 ## Tasks claim fixed-size chunks of the items, and write each result once
 ## (no locks, no channels), so it costs O(n) calls plus O(limit) tasks and
 ## O(n / chunk) atomic claims. The first error that `transform` raises
-## cancels the other tasks and is raised once they have ended. A limit below
-## 1 counts as 1.
+## cancels the other tasks, which begin no further chunk, and is raised once
+## they have ended. A limit below 1 counts as 1.
 fn parallel_map<T, U>(items: Array T, limit: i64, transform: T -> U) -> Array U {
   count := items.len()
   if count == 0 { return [] }
@@ -82,7 +82,7 @@ fn parallel_map<T, U>(items: Array T, limit: i64, transform: T -> U) -> Array U 
       tasks.run { =>
         loop {
           start := next.fetch_add(chunk)
-          if start >= count { break }
+          if start >= count || future_cancelled() { break }
           stop := if start + chunk < count { start + chunk } else { count }
           parts.write_slot(start // chunk, items.slice(start, stop)!!.map(transform))
         }
@@ -96,7 +96,7 @@ fn parallel_map<T, U>(items: Array T, limit: i64, transform: T -> U) -> Array U 
 }
 
 ## `parallel_map` for a `transform` that can fail: the results, or the first
-## error, after which no more items are begun:
+## error:
 ## `pages := try_parallel_map(urls, 4) { url => client.get(url) }!`.
 fn try_parallel_map<T, U>(items: Array T, limit: i64, transform: T -> !U) -> !Array U {
   do { parallel_map(items, limit) { item => transform(item)!! } } rescue { case error: Error => error }
