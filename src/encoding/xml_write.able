@@ -1,0 +1,201 @@
+package xml
+
+import able.collections.array
+import able.io.{Writer}
+import able.kernel.{Array, __able_char_to_codepoint}
+import able.text.string.{String, StringBuilder}
+
+## `element` as XML on one line, without an XML declaration. Namespaces are
+## declared where they are needed. An XmlError when a name is not one in XML, a
+## text holds a character that XML has no way to write, such as U+0000, or
+## elements are nested more than 512 deep.
+fn encode(element: Element) -> !String { encode_with(element, false) }
+
+## `encode` with each element on a line of its own, except in elements that
+## also contain text.
+fn encode_pretty(element: Element) -> !String { encode_with(element, true) }
+
+private fn encode_with(element: Element, pretty: bool) -> !String {
+  encoder := Encoder.new(pretty)
+  encoder.element(element)!
+  encoder.out.finish()
+}
+
+## Writes a document to any Writer in pieces: `write` whole elements, and
+## `within` one whose contents are too many to hold in memory.
+struct XmlWriter {
+  sink: Writer,
+  encoder: Encoder
+}
+
+methods XmlWriter {
+  ## A writer of a document to `sink`, one write per call; wrap a file in
+  ## `io.BufferedWriter` for many small elements.
+  fn new(sink: Writer) -> XmlWriter {
+    encoder := Encoder.new(false)
+    encoder.out.push_string("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+    XmlWriter { sink, encoder }
+  }
+
+  ## Writes an element with its contents, or a text.
+  fn write(self: Self, node: Node) -> !void {
+    self.encoder.node(node)!
+    self.pass_on()
+  }
+
+  ## Writes the start of `element` and what it contains already, then what
+  ## `body` writes, then its end:
+  ## `writer.within(Element.new("books")) { => for book in books { writer.write(book.to_xml())! } }`.
+  fn within(self: Self, element: Element, body: () -> !void) -> !void {
+    tag := self.encoder.start(element)!
+    self.encoder.out.push_string(">")
+    for node in element.nodes { self.encoder.node(node)! }
+    body()!
+    self.encoder.end(tag)
+    self.pass_on()
+  }
+
+  ## Flushes the sink.
+  fn flush(self: Self) -> !void { self.sink.flush() }
+
+  private fn pass_on(self: Self) -> !void {
+    text := self.encoder.out.finish()!
+    self.encoder.out.clear()
+    self.sink.write_string(text)
+  }
+}
+
+private struct Encoder {
+  out: StringBuilder,
+  scope: Array NamespacePrefix,
+  depth: i64,
+  pretty: bool
+}
+
+## An element that was started: its name as written, and the length of `scope`
+## around it.
+private struct StartedTag { written: String, outer_scope: i64 }
+
+methods Encoder {
+  private fn new(pretty: bool) -> Encoder {
+    Encoder { out: StringBuilder.new(), scope: [NamespacePrefix { prefix: "xml", uri: XML }], depth: 0, pretty }
+  }
+
+  private fn node(self: Self, node: Node) -> !void {
+    node match {
+      case element: Element => self.element(element),
+      case text: String => {
+        self.out.push_string(escape_text(text)!)
+        void
+      }
+    }
+  }
+
+  private fn element(self: Self, element: Element) -> !void {
+    tag := self.start(element)!
+    if element.nodes.is_empty() {
+      self.out.push_string("/>")
+      self.leave(tag)
+      return void
+    }
+    self.out.push_string(">")
+    if self.pretty && has_only_elements(element) {
+      for child in element.children() {
+        self.new_line()
+        self.element(child)!
+      }
+      self.depth -= 1
+      self.new_line()
+      self.depth += 1
+    } else {
+      pretty := self.pretty
+      self.pretty = false
+      for node in element.nodes { self.node(node)! }
+      self.pretty = pretty
+    }
+    self.end(tag)
+    void
+  }
+
+  private fn new_line(self: Self) -> void { self.out.push_string("\n" + "  ".repeat(self.depth)) }
+
+  ## Writes `<name attributes`, without the `>`.
+  private fn start(self: Self, element: Element) -> !StartedTag {
+    if self.depth == MAX_DEPTH { return cannot_write(`more than ${MAX_DEPTH} elements inside each other`) }
+    outer_scope := self.scope.len()
+    settled: Array String := []
+    written := self.written(element.name, true, settled)!
+    for declared in element.namespaces {
+      if !settled.contains(declared.prefix) && namespace_of(declared.prefix, self.scope) != declared.uri {
+        self.scope.push(declared)
+        settled.push(declared.prefix)
+      }
+    }
+    attributes := element.attributes.lazy()
+      .try_map { attribute => ` ${self.written(attribute.name, false, settled)!}="${escape_attribute(attribute.value)!}"` }!
+    self.out.push_string(`<${written}`)
+    for { prefix, uri } in self.scope.drop(outer_scope) {
+      name := if prefix == "" { "xmlns" } else { `xmlns:${prefix}` }
+      self.out.push_string(` ${name}="${escape_attribute(uri)!}"`)
+    }
+    for attribute in attributes { self.out.push_string(attribute) }
+    self.depth += 1
+    StartedTag { written, outer_scope }
+  }
+
+  private fn end(self: Self, tag: StartedTag) -> void {
+    self.out.push_string(`</${tag.written}>`)
+    self.leave(tag)
+  }
+
+  private fn leave(self: Self, tag: StartedTag) -> void {
+    self.depth -= 1
+    while self.scope.len() > tag.outer_scope { self.scope.pop() }
+  }
+
+  ## The name with a prefix that stands for its namespace here. A prefix in
+  ## `settled` has its meaning in this element already.
+  private fn written(self: Self, name: Name, is_element: bool, settled: Array String) -> !String {
+    if !is_simple_name(name.local) { return cannot_write(`"${name.local}" is not a name`) }
+    if name.namespace == "" && !is_element { return name.local }
+    prefix := self.prefix_for(name, is_element, settled)!
+    settled.push(prefix)
+    if prefix == "" { name.local } else { `${prefix}:${name.local}` }
+  }
+
+  private fn prefix_for(self: Self, name: Name, is_element: bool, settled: Array String) -> !String {
+    ## An attribute without a prefix is in no namespace, whatever the default is.
+    fn fits(prefix: String) -> bool { prefix != "" || is_element }
+    fn stands_for_it(prefix: String) -> bool { fits(prefix) && namespace_of(prefix, self.scope) == name.namespace }
+
+    wanted := if name.namespace == "" { "" } else { name.prefix }
+    if stands_for_it(wanted) { return wanted }
+    if known: NamespacePrefix := self.scope.lazy().find { declared => name.namespace != "" && stands_for_it(declared.prefix) } { return known.prefix }
+    if wanted != "" && (!is_simple_name(wanted) || wanted.starts_with("xml")) { return cannot_write(`"${wanted}" cannot be a prefix`) }
+    prefix := if fits(wanted) && !settled.contains(wanted) { wanted } else { self.unused_prefix() }
+    self.scope.push(NamespacePrefix { prefix, uri: name.namespace })
+    prefix
+  }
+
+  private fn unused_prefix(self: Self) -> String {
+    number := 1
+    while namespace_of(`ns${number}`, self.scope) != nil { number += 1 }
+    `ns${number}`
+  }
+}
+
+private fn cannot_write(reason: String) -> XmlError { XmlError { reason, line: 0, column: 0 } }
+
+private fn has_only_elements(element: Element) -> bool {
+  !element.children().is_empty() && element.attribute(Name.new("space", XML)) != "preserve" &&
+    element.nodes.lazy().all { node => node match { case text: String => is_blank_text(text), case _ => true } }
+}
+
+private fn escape_text(text: String) -> !String {
+  if c: char := text.chars().find { c => !is_xml_code(__able_char_to_codepoint(c)) } { return cannot_write(`the character number ${__able_char_to_codepoint(c)} cannot be written`) }
+  text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\r", "&#13;")
+}
+
+private fn escape_attribute(value: String) -> !String {
+  escape_text(value)!.replace("\"", "&quot;").replace("\n", "&#10;").replace("\t", "&#9;")
+}

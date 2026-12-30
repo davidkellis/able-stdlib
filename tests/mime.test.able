@@ -1,0 +1,29 @@
+package mime_test
+
+import able.io.path.{Path}
+import able.net.mime
+import able.spec.*
+
+struct Case { name: String, media_type: String }
+
+describe("able.net.mime") { suite =>
+  suite.it_each("knows the type", [
+    Case { name: "logo.png", media_type: "image/png" },
+    Case { name: "a/b.c/INDEX.HTM", media_type: "text/html" },
+    Case { name: "backup.tar.gz", media_type: "application/gzip" },
+    Case { name: "README", media_type: "application/octet-stream" },
+    Case { name: ".html", media_type: "application/octet-stream" },
+    Case { name: "x.unknown", media_type: "application/octet-stream" }
+  ]) { row => expect(mime.type_of(row.name)).to(eq(row.media_type)) }
+
+  suite.it("adds the charset to texts") { _ =>
+    expect(mime.content_type(Path.new("site") / "app.js")).to(eq("text/javascript; charset=utf-8"))
+    expect(mime.content_type("data.json")).to(eq("application/json"))
+  }
+
+  suite.it("gives the usual extension") { _ =>
+    expect(mime.extension_of("image/jpeg") or { "" }).to(eq("jpg"))
+    expect(mime.extension_of("Text/HTML; charset=utf-8") or { "" }).to(eq("html"))
+    expect(mime.extension_of("x/y")).to(be_nil())
+  }
+}

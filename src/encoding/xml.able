@@ -1,0 +1,248 @@
+package xml
+
+## XML 1.0 with namespaces. `parse` reads a text into a tree of `Element`s and
+## `encode` writes one; `XmlReader` and `XmlWriter` do the same piece by piece,
+## for documents that do not fit in memory.
+##
+## A document type declaration is skipped and only the five entities of XML
+## itself exist, so a document can neither make the reader open a file or an
+## address nor grow while it is read.
+##
+## This file has the tree; xml_read.able reads and xml_write.able writes.
+
+import able.collections.array
+import able.core.interfaces.{Display, Eq, Error, Hash, Hasher, Index}
+import able.core.iteration.{Iterable, Iterator}
+import able.kernel.{Array, __able_char_to_codepoint}
+import able.text.string
+
+## Malformed XML, a value that XML cannot hold, or something that a document
+## lacks. `line` and `column` count from 1, columns in chars; both are 0 when
+## the error is not about a place in a text.
+struct XmlError {
+  reason: String,
+  line: i64,
+  column: i64
+}
+
+impl Error for XmlError {
+  fn message(self: Self) -> String {
+    if self.line == 0 { `XML: ${self.reason}` } else { `XML line ${self.line}, column ${self.column}: ${self.reason}` }
+  }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+## The name of an element or attribute. Two names are equal when `local` and
+## `namespace` are; `prefix` only suggests how to write the name.
+struct Name {
+  local: String,
+  ## A URI, or "" for a name in no namespace.
+  namespace: String,
+  prefix: String
+}
+
+methods Name {
+  ## `local` in `namespace`, written with `prefix` or, without one, by making
+  ## the namespace the default one.
+  fn new(local: String, namespace: String, prefix: ?String) -> Name {
+    Name { local, namespace, prefix: prefix or { "" } }
+  }
+}
+
+impl Eq for Name {
+  fn eq(self: Self, other: Self) -> bool { self.local == other.local && self.namespace == other.namespace }
+}
+
+impl Hash for Name {
+  fn hash(self: Self, hasher: Hasher) -> void {
+    self.local.hash(hasher)
+    self.namespace.hash(hasher)
+  }
+}
+
+impl Display for Name {
+  fn to_string(self: Self) -> String { if self.prefix == "" { self.local } else { `${self.prefix}:${self.local}` } }
+}
+
+## How a search names what it looks for. A String is a local name: of elements
+## in any namespace, but only of attributes without a prefix, which are in none.
+union Label = Name | String
+
+struct Attribute { name: Name, value: String }
+
+derive Eq for Attribute
+
+## `prefix` stands for the namespace `uri` in an element and everything in it;
+## the prefix "" for names without one.
+struct NamespacePrefix { prefix: String, uri: String }
+
+derive Eq for NamespacePrefix
+
+## What an element contains.
+union Node = Element | String
+
+## An element. Two are equal when their names, attributes (in any order) and
+## contents are.
+struct Element {
+  name: Name,
+  attributes: Array Attribute,
+  nodes: Array Node,
+  ## The prefixes that the element declares; only needed for attributes and
+  ## texts that mention prefixes, since names carry their namespaces.
+  namespaces: Array NamespacePrefix
+}
+
+methods Element {
+  ## An empty element, to be completed with `set` and `add`:
+  ## `Element.new("book").set("id", "7").add(Element.new("title").add("Tea"))`.
+  fn new(name: Label) -> Element { Element { name: as_name(name), attributes: [], nodes: [], namespaces: [] } }
+
+  ## Gives the attribute `name` the value `value`, and returns the element.
+  fn set(self: Self, name: Label, value: String) -> Self {
+    wanted := as_name(name)
+    self.attributes.lazy().find { attribute => attribute.name == wanted } match {
+      case found: Attribute => { found.value = value },
+      case nil => { self.attributes.push(Attribute { name: wanted, value }) }
+    }
+    self
+  }
+
+  ## Appends an element or a text to the contents, and returns this element.
+  fn add(self: Self, node: Node) -> Self {
+    joined: ?String := node match {
+      case text: String => self.nodes.last() match { case before: String => before + text, case _ => nil },
+      case _ => nil
+    }
+    joined match {
+      case text: String => self.nodes.write_slot(self.nodes.len() - 1, text),
+      case nil => { self.nodes.push(node) }
+    }
+    self
+  }
+
+  ## The value of an attribute, or nil. `element["id"]` is an error instead.
+  fn attribute(self: Self, name: Label) -> ?String {
+    wanted := as_name(name)
+    self.attributes.lazy().find { attribute => attribute.name == wanted }?.value
+  }
+
+  ## The elements directly in this one, or those called `name`.
+  fn children(self: Self, name: ?Label) -> Array Element {
+    elements: Iterator Element := self.nodes.lazy().filter_map { node => node match? { case element: Element => element } }
+    name match {
+      case nil => elements.to_array(),
+      case name: Label => elements.filter { element => element.is_called(name) }.to_array()
+    }
+  }
+
+  ## The first element called `name` directly in this one, or an XmlError.
+  fn child(self: Self, name: Label) -> !Element {
+    self.children(name).first() or { XmlError { reason: `<${self.name}> has no <${name}>`, line: 0, column: 0 } }
+  }
+
+  ## The elements called `name` at any depth in this one, in document order.
+  fn descendants(self: Self, name: Label) -> Array Element {
+    self.children().lazy()
+      .flat_map { child => if child.is_called(name) { [child].chain(child.descendants(name)) } else { child.descendants(name) } }
+      .to_array()
+  }
+
+  ## All text in this element and the elements in it.
+  fn text(self: Self) -> String {
+    self.nodes.lazy().map { node => node match { case text: String => text, case element: Element => element.text() } }.join("")
+  }
+
+  fn is_called(self: Self, name: Label) -> bool {
+    name match {
+      case local: String => self.name.local == local,
+      case name: Name => self.name == name
+    }
+  }
+}
+
+## `element["id"]!` is the value of an attribute, or an XmlError without it.
+impl Index Label String for Element {
+  fn get(self: Self, name: Label) -> !String {
+    self.attribute(name) or { XmlError { reason: `<${self.name}> has no attribute "${name}"`, line: 0, column: 0 } }
+  }
+}
+
+impl Eq for Element {
+  fn eq(self: Self, other: Self) -> bool {
+    self.name == other.name && self.attributes.len() == other.attributes.len() &&
+      self.attributes.lazy().all { attribute => other.attribute(attribute.name) == attribute.value } &&
+      self.nodes == other.nodes
+  }
+}
+
+## The element as `encode` writes it.
+impl Display for Element {
+  fn to_string(self: Self) -> String { encode(self) or { error => `<${self.name}>: ${error.message()}` } }
+}
+
+private fn as_name(label: Label) -> Name {
+  label match {
+    case name: Name => name,
+    case local: String => Name { local, namespace: "", prefix: "" }
+  }
+}
+
+## ---- Shared by reading and writing ----
+
+## The namespaces of the prefixes `xml` and `xmlns`, which are always these.
+private XML := "http://www.w3.org/XML/1998/namespace"
+private XMLNS := "http://www.w3.org/2000/xmlns/"
+
+## Elements inside each other. A deeper document is refused, so that code which
+## calls itself for each level cannot run out of stack.
+private MAX_DEPTH := 512_i64
+
+## The namespace of `prefix`; the last declaration counts.
+private fn namespace_of(prefix: String, scope: Array NamespacePrefix) -> ?String {
+  index := scope.len() - 1
+  while index >= 0 {
+    { prefix::declared, uri } := scope.read_slot(index)
+    if declared == prefix { return uri }
+    index -= 1
+  }
+  if prefix == "" { "" } else { nil }
+}
+
+private fn default_namespace(scope: Array NamespacePrefix) -> String { namespace_of("", scope) or { "" } }
+
+private fn is_blank_text(text: String) -> bool { text.chars().all { c => c == ' ' || c == '\t' || c == '\r' || c == '\n' } }
+
+## A name of XML without a colon (NCName).
+private fn is_simple_name(text: String) -> bool {
+  chars := text.chars().to_array()
+  first := chars.first() or { return false }
+  starts_name(first) && chars.all { c => continues_name(c) }
+}
+
+private struct Span { first: i32, last: i32 }
+
+private fn span(first: i32, last: i32) -> Span { Span { first, last } }
+
+private NAME_STARTS := [
+  span(0xC0, 0xD6), span(0xD8, 0xF6), span(0xF8, 0x2FF), span(0x370, 0x37D), span(0x37F, 0x1FFF), span(0x200C, 0x200D),
+  span(0x2070, 0x218F), span(0x2C00, 0x2FEF), span(0x3001, 0xD7FF), span(0xF900, 0xFDCF), span(0xFDF0, 0xFFFD), span(0x10000, 0xEFFFF)
+]
+private NAME_REST := [span(0xB7, 0xB7), span(0x300, 0x36F), span(0x203F, 0x2040)]
+
+private fn starts_name(c: char) -> bool {
+  if c.is_ascii() { return c.is_ascii_alphabetic() || c == '_' }
+  is_in(NAME_STARTS, __able_char_to_codepoint(c))
+}
+
+private fn continues_name(c: char) -> bool {
+  starts_name(c) || c.is_ascii_digit() || c == '-' || c == '.' || is_in(NAME_REST, __able_char_to_codepoint(c))
+}
+
+private fn is_in(spans: Array Span, code: i32) -> bool { spans.any { span => span.first <= code && code <= span.last } }
+
+## Whether XML 1.0 can hold the character at all, even as a reference. The
+## surrogates, 0xD800 to 0xDFFF, are not characters.
+private fn is_xml_code(code: i32) -> bool {
+  if code < 0x20 { return code == 0x9 || code == 0xA || code == 0xD }
+  code < 0xD800 || (code >= 0xE000 && code <= 0x10FFFF && code != 0xFFFE && code != 0xFFFF)
+}

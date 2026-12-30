@@ -1,0 +1,599 @@
+package xml
+
+import able.collections.array
+import able.collections.hash_set
+import able.collections.hash_set.{HashSet}
+import able.core.iteration.{Iterator, IteratorEnd}
+import able.io.{BytesReader, Reader, decode_utf8, string_to_bytes}
+import able.kernel.{Array, __able_char_from_codepoint}
+import able.text.string
+
+## The root element of the document `text`, with everything in it but comments
+## and processing instructions. White space between elements is kept, as texts.
+fn parse(text: String) -> !Element { XmlReader.new(BytesReader.from_string(text)).read_document() }
+
+## The end tag of an element.
+struct End { name: Name }
+
+struct Comment { text: String }
+
+## A processing instruction, `<?target data?>`.
+struct Instruction { target: String, data: String }
+
+## A piece of a document. An Element here is a start tag: it has its attributes
+## but no contents, and its End follows, also for `<empty/>`.
+union XmlEvent = Element | End | String | Comment | Instruction
+
+## Reads a document from any Reader, piece by piece and in constant memory. It
+## buffers for itself. The document is checked while it is read, so an error may
+## come after a good part of it. Mutable; not safe to share between tasks.
+struct XmlReader {
+  source: Reader,
+  buffer: Array u8,
+  offset: i64,
+  line: i64,
+  column: i64,
+  progress: Progress,
+  ## The start tags without an end tag yet, outermost first.
+  open: Array OpenTag,
+  scope: Array NamespacePrefix,
+  ## The last tag was `<empty/>`.
+  ends_at_once: bool
+}
+
+private struct AtStart {}
+private struct BeforeRoot { after_doctype: bool }
+private struct InRoot {}
+private struct AfterRoot {}
+private struct Finished {}
+private union Progress = AtStart | BeforeRoot | InRoot | AfterRoot | Finished
+
+## `written` is the tag's name in the text, `outer_scope` the length of `scope`
+## around it.
+private struct OpenTag { name: Name, written: String, outer_scope: i64 }
+
+private struct Place { line: i64, column: i64 }
+
+private CHUNK := 16384_i64
+private END_OF_TEXT := -1
+private TAB := 9
+private LF := 10
+private CR := 13
+private SPACE := 32
+private QUOTE := 34
+private AMPERSAND := 38
+private APOSTROPHE := 39
+private SEMICOLON := 59
+private LESS := 60
+private GREATER := 62
+private OPEN_BRACKET := 91
+private CLOSE_BRACKET := 93
+
+methods XmlReader {
+  ## A reader of the document in `source`, which must be UTF-8. Nothing is read
+  ## before the first piece is asked for.
+  fn new(source: Reader) -> XmlReader {
+    XmlReader {
+      source,
+      buffer: [],
+      offset: 0,
+      line: 1,
+      column: 1,
+      progress: AtStart,
+      open: [],
+      scope: [NamespacePrefix { prefix: "xml", uri: XML }],
+      ends_at_once: false
+    }
+  }
+
+  ## The next piece, or nil at the end. After an error, which is an XmlError or
+  ## one of the source, the reader is at its end.
+  fn read(self: Self) -> !(?XmlEvent) {
+    if self.progress == Finished { return nil }
+    event := self.next_event()
+    event match {
+      case nil => { self.progress = Finished },
+      case _: Error => { self.progress = Finished },
+      case _ => {}
+    }
+    event
+  }
+
+  ## Reads the contents of `element`, the start tag that `read` returned just
+  ## now, up to its end tag, and returns the completed element.
+  fn read_contents(self: Self, element: Element) -> !Element {
+    parents := [element]
+    while parent: Element := parents.last() {
+      self.read() match {
+        case child: Element => {
+          parent.add(child)
+          parents.push(child)
+        },
+        case text: String => { parent.add(text) },
+        case _: End => { parents.pop() },
+        case nil => { return self.error("the reader is not at the contents of an element") },
+        case error: Error => { return error },
+        case _ => {}
+      }
+    }
+    element
+  }
+
+  ## The rest of the document as a tree.
+  fn read_document(self: Self) -> !Element {
+    loop {
+      self.read() match {
+        case root: Element => {
+          self.read_contents(root)!
+          self.read_to_end()!
+          return root
+        },
+        case nil => { return self.error("there is no element to read") },
+        case error: Error => { return error },
+        case _ => {}
+      }
+    }
+  }
+
+  ## The remaining elements called `name`, at any depth but not inside each
+  ## other, each as a tree. Only one of them is in memory at a time. The iterator
+  ## raises errors instead of returning them.
+  fn elements(self: Self, name: Label) -> Iterator Element { ElementsNamed { reader: self, name } }
+
+  ## Checks what follows the outermost element.
+  private fn read_to_end(self: Self) -> !void {
+    loop {
+      self.read() match {
+        case nil => { return void },
+        case error: Error => { return error },
+        case _ => {}
+      }
+    }
+  }
+
+  private fn next_event(self: Self) -> !(?XmlEvent) {
+    if self.progress == AtStart { self.start()! }
+    if self.ends_at_once {
+      self.ends_at_once = false
+      return self.close()
+    }
+    if self.progress != InRoot {
+      self.skip_blanks()!
+      if self.peek()! == END_OF_TEXT {
+        return if self.progress == AfterRoot { nil } else { self.error("the document has no element") }
+      }
+      if self.peek()! != LESS { return self.error("text outside the outermost element") }
+    }
+    if self.at("</")! { return self.end_tag() }
+    if self.at("<!--")! { return Comment { text: self.comment()! } }
+    if self.at("<?")! { return self.instruction() }
+    if self.at("<!DOCTYPE")! {
+      self.skip_doctype()!
+      return self.next_event()
+    }
+    if self.peek()! == LESS && !self.at("<!")! { return self.start_tag() }
+    text := self.text()!
+    if text == "" { self.next_event() } else { text }
+  }
+
+  ## ---- The beginning of the document ----
+
+  private fn start(self: Self) -> !void {
+    self.gather(3)!
+    first := self.buffer.take(3)
+    if first == [0xEF_u8, 0xBB, 0xBF] { self.offset = 3 }
+    if first.take(2) == [0xFE_u8, 0xFF] || first.take(2) == [0xFF_u8, 0xFE] {
+      return self.error("the encoding is UTF-16; only UTF-8 can be read")
+    }
+    self.progress = BeforeRoot { after_doctype: false }
+    if self.at("<?xml ")! || self.at("<?xml\t")! || self.at("<?xml\r")! || self.at("<?xml\n")! { self.declaration()! }
+    void
+  }
+
+  private fn declaration(self: Self) -> !void {
+    place := self.place()
+    self.skip("<?xml")!
+    given := self.attributes("?>")!
+    names := given.map { attribute => attribute.name }
+    if ![["version"], ["version", "encoding"], ["version", "standalone"], ["version", "encoding", "standalone"]].contains(names) {
+      return place.error("the XML declaration must be <?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+    }
+    for { name, value } in given {
+      name match {
+        case "version" if !value.starts_with("1.") => { return place.error(`XML version ${value} is unknown`) },
+        case "encoding" if !["utf-8", "us-ascii", "ascii"].contains(value.to_lower()) => {
+          return place.error(`the encoding is ${value}; only UTF-8 can be read`)
+        },
+        case _ => {}
+      }
+    }
+    void
+  }
+
+  ## Skips `<!DOCTYPE ...>`. In its brackets there may be further declarations,
+  ## and a `>` in those or in quotes does not end it.
+  private fn skip_doctype(self: Self) -> !void {
+    place := self.place()
+    self.progress match {
+      case BeforeRoot { after_doctype } if !after_doctype => {},
+      case _ => { return place.error("a document type declaration must come once, before the outermost element") }
+    }
+    self.progress = BeforeRoot { after_doctype: true }
+    self.skip("<!DOCTYPE")!
+    in_brackets := false
+    loop {
+      byte := self.peek()!
+      if byte == END_OF_TEXT { return place.error("the document type declaration is not closed") }
+      if self.at("<!--")! {
+        self.comment()!
+      } elsif self.at("<?")! {
+        self.instruction()!
+      } elsif byte == QUOTE || byte == APOSTROPHE {
+        self.advance()!
+        while self.peek()! != byte && self.peek()! != END_OF_TEXT { self.advance()! }
+        if self.peek()! == byte { self.advance()! }
+      } else {
+        self.advance()!
+        if byte == OPEN_BRACKET { in_brackets = true }
+        if byte == CLOSE_BRACKET { in_brackets = false }
+        if byte == GREATER && !in_brackets { return void }
+      }
+    }
+  }
+
+  ## ---- Tags ----
+
+  private fn start_tag(self: Self) -> !Element {
+    place := self.place()
+    if self.progress == AfterRoot { return place.error("a second outermost element") }
+    if self.open.len() == MAX_DEPTH { return place.error(`more than ${MAX_DEPTH} elements inside each other`) }
+    self.advance()!
+    written := self.name()!
+    given := self.attributes(">")!
+    outer_scope := self.scope.len()
+    namespaces := given.lazy().filter_map { attribute => attribute.declared_prefix() }.to_array()
+    for { prefix, uri } in namespaces { check_prefix(prefix, uri, place)! }
+    self.scope.push_all(namespaces)
+    name := self.resolve(written, true, place)!
+    attributes := given.lazy()
+      .filter { attribute => attribute.declared_prefix() == nil }
+      .try_map { written => Attribute { name: self.resolve(written.name, false, place)!, value: written.value } }!
+    seen: HashSet Name := HashSet.new()
+    for { name } in attributes {
+      if !seen.add(name) { return place.error(`the attribute ${name} is given twice`) }
+    }
+    self.open.push(OpenTag { name, written, outer_scope })
+    self.progress = InRoot
+    Element { name, attributes, nodes: [], namespaces }
+  }
+
+  ## Attributes up to `end`, which is skipped. An end of `>` may also be `/>`.
+  private fn attributes(self: Self, end: String) -> !(Array Written) {
+    found: Array Written := []
+    seen: HashSet String := HashSet.new()
+    loop {
+      separated := self.skip_blanks()!
+      if end == ">" && self.at("/>")! {
+        self.skip("/>")!
+        self.ends_at_once = true
+        return found
+      }
+      if self.at(end)! {
+        self.skip(end)!
+        return found
+      }
+      place := self.place()
+      if self.peek()! == END_OF_TEXT { return place.error("the tag is not closed") }
+      if !separated { return place.error(`expected a space, "${end}" or "/>"`) }
+      name := self.name()!
+      if !seen.add(name) { return place.error(`the attribute ${name} is given twice`) }
+      self.skip_blanks()!
+      if !self.at("=")! { return self.error(`expected "=" and a value for the attribute ${name}`) }
+      self.advance()!
+      self.skip_blanks()!
+      found.push(Written { name, value: self.attribute_value()! })
+    }
+  }
+
+  private fn attribute_value(self: Self) -> !String {
+    place := self.place()
+    quote := self.peek()!
+    if quote != QUOTE && quote != APOSTROPHE { return place.error("the value of an attribute must be in quotes") }
+    self.advance()!
+    bytes: Array u8 := []
+    loop {
+      byte := self.peek()!
+      if byte == quote { break }
+      if byte == END_OF_TEXT { return place.error("the value of the attribute is not closed") }
+      if byte == LESS { return self.error("\"<\" in the value of an attribute must be written &lt;") }
+      if byte == AMPERSAND {
+        self.reference(bytes)!
+      } elsif byte == TAB || byte == LF || byte == CR {
+        self.advance()!
+        bytes.push(SPACE as u8)
+      } else {
+        self.take(bytes)!
+      }
+    }
+    self.advance()!
+    place.decode(bytes)
+  }
+
+  private fn end_tag(self: Self) -> !End {
+    place := self.place()
+    self.skip("</")!
+    written := self.name()!
+    self.skip_blanks()!
+    if self.peek()! != GREATER { return self.error("expected \">\"") }
+    self.advance()!
+    tag := self.open.last() or { return place.error(`</${written}> closes nothing`) }
+    if tag.written != written { return place.error(`</${written}> where </${tag.written}> was expected`) }
+    self.close()
+  }
+
+  private fn close(self: Self) -> !End {
+    { name, outer_scope } := self.open.pop() or { return self.error("no element is open") }
+    while self.scope.len() > outer_scope { self.scope.pop() }
+    if self.open.is_empty() { self.progress = AfterRoot }
+    End { name }
+  }
+
+  ## The name that `written` stands for here.
+  private fn resolve(self: Self, written: String, is_element: bool, place: Place) -> !Name {
+    parts := written.split(":")
+    if parts.len() > 2 || !parts.lazy().all { part => is_simple_name(part) } {
+      return place.error(`"${written}" is not a name`)
+    }
+    if parts.len() == 1 {
+      return Name { local: written, namespace: if is_element { default_namespace(self.scope) } else { "" }, prefix: "" }
+    }
+    prefix := parts.read_slot(0)
+    uri := namespace_of(prefix, self.scope) or { return place.error(`the prefix ${prefix} is not declared`) }
+    Name { local: parts.read_slot(1), namespace: uri, prefix }
+  }
+
+  ## ---- Texts, comments, instructions ----
+
+  ## Text up to the next tag, with the contents of CDATA sections.
+  private fn text(self: Self) -> !String {
+    place := self.place()
+    bytes: Array u8 := []
+    loop {
+      byte := self.peek()!
+      if byte == END_OF_TEXT {
+        tag := self.open.last() or { return self.error("text outside the outermost element") }
+        return self.error(`<${tag.written}> is not closed`)
+      }
+      if byte == LESS {
+        if !self.at("<!")! || self.at("<!--")! { break }
+        if !self.at("<![CDATA[")! { return self.error("expected a comment, a CDATA section or a tag") }
+        self.cdata(bytes)!
+      } elsif byte == AMPERSAND {
+        self.reference(bytes)!
+      } elsif byte == CLOSE_BRACKET && self.at("]]>")! {
+        return self.error("\"]]>\" in a text must be written ]]&gt;")
+      } else {
+        self.take(bytes)!
+      }
+    }
+    place.decode(bytes)
+  }
+
+  private fn cdata(self: Self, into: Array u8) -> !void {
+    place := self.place()
+    if self.progress != InRoot { return place.error("a CDATA section outside the outermost element") }
+    self.skip("<![CDATA[")!
+    self.take_until("]]>", into) match { case false => place.error("the CDATA section is not closed"), case other => other }!
+    void
+  }
+
+  private fn comment(self: Self) -> !String {
+    place := self.place()
+    self.skip("<!--")!
+    bytes: Array u8 := []
+    if !self.take_until("--", bytes)! { return place.error("the comment is not closed") }
+    if self.peek()! != GREATER { return self.error("\"--\" inside a comment") }
+    self.advance()!
+    place.decode(bytes)
+  }
+
+  private fn instruction(self: Self) -> !Instruction {
+    place := self.place()
+    self.skip("<?")!
+    target := self.name()!
+    if target.to_lower() == "xml" { return place.error("an XML declaration must be the very first thing in a document") }
+    if !self.skip_blanks()! && !self.at("?>")! { return self.error("expected a space or \"?>\"") }
+    bytes: Array u8 := []
+    if !self.take_until("?>", bytes)! { return place.error("the processing instruction is not closed") }
+    Instruction { target, data: place.decode(bytes)! }
+  }
+
+  ## `&amp;` or `&#38;`.
+  private fn reference(self: Self, into: Array u8) -> !void {
+    place := self.place()
+    self.advance()!
+    bytes: Array u8 := []
+    while self.peek()! != SEMICOLON {
+      if self.peek()! == END_OF_TEXT || bytes.len() == 64 { return place.error("\"&\" must be written &amp;") }
+      self.take(bytes)!
+    }
+    self.advance()!
+    name := place.decode(bytes)!
+    replacement := name match {
+      case "amp" => "&",
+      case "lt" => "<",
+      case "gt" => ">",
+      case "quot" => "\"",
+      case "apos" => "'",
+      case _ => numbered_char(name) or { return place.error(`&${name}; is unknown; "&" itself is written &amp;`) }
+    }
+    into.push_all(string_to_bytes(replacement))
+    void
+  }
+
+  ## ---- Bytes ----
+
+  ## The bytes of a name; whether they make one is checked by `resolve`.
+  private fn name(self: Self) -> !String {
+    place := self.place()
+    bytes: Array u8 := []
+    while is_name_byte(self.peek()!) { self.take(bytes)! }
+    if bytes.is_empty() { return place.error("expected a name") }
+    place.decode(bytes)
+  }
+
+  ## Appends everything before `end` to `into` and skips `end`; false when it
+  ## does not come.
+  private fn take_until(self: Self, end: String, into: Array u8) -> !bool {
+    mark := string_to_bytes(end)
+    while !self.at_bytes(mark)! {
+      if self.peek()! == END_OF_TEXT { return false }
+      self.take(into)!
+    }
+    self.skip(end)!
+    true
+  }
+
+  ## Appends the byte at the cursor to `into`, a line end always as LF.
+  private fn take(self: Self, into: Array u8) -> !void {
+    byte := self.peek()!
+    if byte < SPACE && byte != TAB && byte != LF && byte != CR {
+      return self.error(`the control character ${byte} is not allowed`)
+    }
+    if byte == 0xEF && (self.at("\u{FFFE}")! || self.at("\u{FFFF}")!) { return self.error("this character is not allowed") }
+    into.push(if byte == CR { LF as u8 } else { byte as u8 })
+    self.advance()
+  }
+
+  ## Whether there was white space to skip.
+  private fn skip_blanks(self: Self) -> !bool {
+    found := false
+    while is_blank_byte(self.peek()!) {
+      self.advance()!
+      found = true
+    }
+    found
+  }
+
+  ## Skips `text`, which is at the cursor.
+  private fn skip(self: Self, text: String) -> !void {
+    for _ in 0...text.len_bytes() { self.advance()! }
+    void
+  }
+
+  ## Moves past the current byte. CR LF is one line end, and the continuation
+  ## bytes of a char add no column.
+  private fn advance(self: Self) -> !void {
+    byte := self.peek()!
+    self.offset += 1
+    if byte == CR && self.peek()! == LF { self.offset += 1 }
+    if byte == LF || byte == CR {
+      self.line += 1
+      self.column = 1
+    } elsif (byte .& 0xC0) != 0x80 {
+      self.column += 1
+    }
+    void
+  }
+
+  ## The byte at the cursor, or END_OF_TEXT.
+  private fn peek(self: Self) -> !i32 {
+    if self.offset == self.buffer.len() { self.gather(1)! }
+    if self.offset < self.buffer.len() { self.buffer.read_slot(self.offset) as i32 } else { END_OF_TEXT }
+  }
+
+  ## Whether `text` is at the cursor.
+  private fn at(self: Self, text: String) -> !bool { self.at_bytes(string_to_bytes(text)) }
+
+  private fn at_bytes(self: Self, wanted: Array u8) -> !bool {
+    if self.peek()! != wanted.read_slot(0) as i32 { return false }
+    self.gather(wanted.len())!
+    self.offset + wanted.len() <= self.buffer.len() &&
+      (0...wanted.len()).lazy().all { index => self.buffer.read_slot(self.offset + index) == wanted.read_slot(index) }
+  }
+
+  ## Reads until `count` bytes are ahead of the cursor or the source ends.
+  private fn gather(self: Self, count: i64) -> !void {
+    if self.buffer.len() - self.offset >= count { return void }
+    self.buffer = self.buffer.drop(self.offset)
+    self.offset = 0
+    while self.buffer.len() < count {
+      if self.source.read(self.buffer, CHUNK)! == 0 { break }
+    }
+    void
+  }
+
+  private fn place(self: Self) -> Place { Place { line: self.line, column: self.column } }
+
+  private fn error(self: Self, reason: String) -> XmlError { self.place().error(reason) }
+}
+
+methods Place {
+  private fn error(self: Self, reason: String) -> XmlError { XmlError { reason, line: self.line, column: self.column } }
+
+  private fn decode(self: Self, bytes: Array u8) -> !String {
+    decode_utf8(bytes) or { self.error("this text is not valid UTF-8") }
+  }
+}
+
+## An attribute as it is written, a declaration of a namespace included.
+private struct Written { name: String, value: String }
+
+methods Written {
+  private fn declared_prefix(self: Self) -> ?NamespacePrefix {
+    if self.name == "xmlns" { return NamespacePrefix { prefix: "", uri: self.value } }
+    self.name.strip_prefix("xmlns:") match {
+      case prefix: String => NamespacePrefix { prefix, uri: self.value },
+      case nil => nil
+    }
+  }
+}
+
+private fn check_prefix(prefix: String, uri: String, place: Place) -> !void {
+  if prefix != "" && !is_simple_name(prefix) { return place.error(`"${prefix}" is not a prefix`) }
+  if prefix == "xmlns" || uri == XMLNS || (prefix == "xml") != (uri == XML) {
+    return place.error("the prefixes xml and xmlns cannot be changed")
+  }
+  if prefix != "" && uri == "" { return place.error(`the prefix ${prefix} needs a namespace`) }
+  void
+}
+
+## The char of `#38` or `#x26`; nil when there is none that XML allows.
+private fn numbered_char(reference: String) -> ?String {
+  digits := reference.strip_prefix("#")!
+  hex := digits.strip_prefix("x")
+  radix := if hex == nil { 10_u32 } else { 16_u32 }
+  code := 0_i64
+  chars := (hex or { digits }).chars().to_array()
+  if chars.is_empty() { return nil }
+  for c in chars {
+    if !c.is_ascii() { return nil }
+    digit := c.to_digit(radix)!
+    code = code * (radix as i64) + (digit as i64)
+    if code > 0x10FFFF { return nil }
+  }
+  if is_xml_code(code as i32) { `${__able_char_from_codepoint(code as i32)}` } else { nil }
+}
+
+private fn is_blank_byte(byte: i32) -> bool { byte == SPACE || byte == LF || byte == CR || byte == TAB }
+
+## Letters, digits, `-`, `.`, `:`, `_` and everything that is not ASCII.
+private fn is_name_byte(byte: i32) -> bool {
+  (byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90) || (byte >= 48 && byte <= 58) ||
+    byte == 45 || byte == 46 || byte == 95 || byte >= 128
+}
+
+private struct ElementsNamed { reader: XmlReader, name: Label }
+
+impl Iterator Element for ElementsNamed {
+  fn next(self: Self) -> Element | IteratorEnd {
+    loop {
+      self.reader.read() match {
+        case element: Element if element.is_called(self.name) => { return self.reader.read_contents(element)!! },
+        case nil => { return IteratorEnd },
+        case error: Error => { raise error },
+        case _ => {}
+      }
+    }
+  }
+}
