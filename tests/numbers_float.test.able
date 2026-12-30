@@ -1,5 +1,7 @@
 package numbers_float_specs
 
+import able.collections.array
+import able.collections.hash_map.{HashMap}
 import able.spec.*
 import able.numbers.float.*
 import able.numbers.bounds.*
@@ -55,5 +57,28 @@ describe("numeric bounds") { suite =>
     expect(f32.max_value()).to(eq(3.4028235e38_f32))
     expect(widest(1_u16)).to(eq(65535_u16))
     expect(widest(0_i32)).to(eq(2147483647))
+  }
+}
+
+describe("FloatKey") { suite =>
+  numbers := [2.5, f64.nan(), -1.0, f64.infinity(), 0.0, f64.neg_infinity()]
+
+  suite.it("sorts, with NaN at the end in both directions") { _ctx =>
+    expect(numbers.sorted_by { n => n.to_key() }.map { n => n.to_string() })
+      .to(eq(["-inf", "-1.0", "0.0", "2.5", "inf", "NaN"]))
+    expect(numbers.sorted_by { n => -n.to_key() }.map { n => n.to_string() })
+      .to(eq(["inf", "2.5", "0.0", "-1.0", "-inf", "NaN"]))
+    expect([1.5_f32, 0.5_f32].min_by { n => n.to_key() }).to(eq(0.5_f32))
+  }
+
+  suite.it("finds NaN and both zeros in a map") { _ctx =>
+    found: HashMap FloatKey String := HashMap.new()
+    found[f64.nan().to_key()] = "not a number"
+    found[(-0.0).to_key()] = "zero"
+    expect(found.get((0.0 / 0.0).to_key())).to(eq("not a number"))
+    expect(found.get(0.0.to_key())).to(eq("zero"))
+    expect(found.get(1.0.to_key())).to(be_nil())
+    expect(f64.nan().to_key() == f64.nan().to_key()).to(eq(true))
+    expect(f64.nan().to_key() > f64.infinity().to_key()).to(eq(true))
   }
 }

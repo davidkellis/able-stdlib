@@ -5,7 +5,12 @@ package float
 ## `x.is_nan()`, `x.is_infinite()` and `x.is_finite()` are O(1) instance
 ## methods; `f64.infinity()`, `f64.nan()`, `f64.epsilon()` and friends are
 ## static methods, so generic code can ask `T.nan()` for any `T: Float`.
+##
+## `x.to_key()` is a number to sort by, or to find something by in a map:
+##
+##     tallest := people.max_by { person => person.height.to_key() }
 
+import able.core.interfaces.{Display, Eq, Hash, Hasher, Neg, Ord, Ordering}
 import able.kernel.{__able_f32_bits, __able_f64_bits}
 
 interface Float for T {
@@ -17,6 +22,8 @@ interface Float for T {
   fn is_finite(self: Self) -> bool;
   ## True when the sign bit is set: negative values, -0.0, -inf and negative NaNs.
   fn is_sign_negative(self: Self) -> bool;
+  ## The value with an order and an equality that include NaN; see `FloatKey`.
+  fn to_key(self: Self) -> FloatKey;
 
   ## Positive infinity.
   fn infinity() -> Self;
@@ -35,6 +42,7 @@ impl Float for f64 {
   fn is_infinite(self: Self) -> bool { self == 1.0 / 0.0 || self == -1.0 / 0.0 }
   fn is_finite(self: Self) -> bool { self == self && self != 1.0 / 0.0 && self != -1.0 / 0.0 }
   fn is_sign_negative(self: Self) -> bool { (__able_f64_bits(self) .>> 63) == 1_u64 }
+  fn to_key(self: Self) -> FloatKey { FloatKey { value: self } }
   fn infinity() -> f64 { 1.0 / 0.0 }
   fn neg_infinity() -> f64 { -1.0 / 0.0 }
   fn nan() -> f64 { 0.0 / 0.0 }
@@ -47,9 +55,46 @@ impl Float for f32 {
   fn is_infinite(self: Self) -> bool { self == 1.0_f32 / 0.0_f32 || self == -1.0_f32 / 0.0_f32 }
   fn is_finite(self: Self) -> bool { self == self && self != 1.0_f32 / 0.0_f32 && self != -1.0_f32 / 0.0_f32 }
   fn is_sign_negative(self: Self) -> bool { (__able_f32_bits(self) .>> 31) == 1_u32 }
+  fn to_key(self: Self) -> FloatKey { FloatKey { value: self as f64 } }
   fn infinity() -> f32 { 1.0_f32 / 0.0_f32 }
   fn neg_infinity() -> f32 { -1.0_f32 / 0.0_f32 }
   fn nan() -> f32 { 0.0_f32 / 0.0_f32 }
   fn epsilon() -> f32 { 1.1920929e-7_f32 }
   fn min_positive() -> f32 { 1.17549435e-38_f32 }
 }
+
+## A number that can order, compare and be found.
+##
+## A plain float has none of `Ord`, `Eq` and `Hash`, because NaN is neither
+## less than, equal to nor greater than anything. Here NaN equals NaN and
+## comes after every number, also after infinity; -0.0 equals 0.0. `-key`
+## sorts from large to small, with NaN at the end as well.
+struct FloatKey { value: f64 }
+
+impl Eq for FloatKey {
+  fn eq(self: Self, other: FloatKey) -> bool {
+    self.value == other.value || self.value.is_nan() && other.value.is_nan()
+  }
+}
+
+impl Ord for FloatKey {
+  fn cmp(self: Self, other: FloatKey) -> Ordering {
+    if self.value < other.value { return Less }
+    if self.value > other.value { return Greater }
+    if self == other { return Equal }
+    if self.value.is_nan() { Greater } else { Less }
+  }
+  fn partial_cmp(self: Self, other: FloatKey) -> Ordering { self.cmp(other) }
+}
+
+impl Hash for FloatKey {
+  fn hash(self: Self, hasher: Hasher) -> void {
+    ## Equal keys may have different bits.
+    same := if self.value == 0.0 { 0.0 } elsif self.value.is_nan() { f64.nan() } else { self.value }
+    hasher.write_u64(__able_f64_bits(same))
+  }
+}
+
+impl Neg FloatKey for FloatKey { fn neg(self: Self) -> FloatKey { FloatKey { value: -self.value } } }
+
+impl Display for FloatKey { fn to_string(self: Self) -> String { self.value.to_string() } }

@@ -10,6 +10,35 @@ Each example is a whole program; what it prints follows it.
 | exact fractions such as 1/3 | `Rational` of `able.numbers.rational` |
 | averages, spread, trends | [`able.math.stats`](#statistics-ablemathstats) |
 
+## Sorting and looking up floats (`able.numbers.float`)
+
+An `f64` can be NaN, which is neither less than, equal to nor greater than
+anything, so floats have no `Ord`, `Eq` or `Hash`. `to_key()` gives a number
+that has them:
+
+```able
+import able.collections.array
+import able.numbers.float
+
+struct Person { name: String, height: f64 }
+
+fn main() -> void {
+  people := [Person { name: "Ann", height: 1.71 }, Person { name: "Bo", height: 1.84 }, Person { name: "Cy", height: 1.65 }]
+  print(people.sorted_by { person => person.height.to_key() }.map { person => person.name })
+  print(people.sorted_by { person => -person.height.to_key() }.map { person => person.name })
+  tallest := people.max_by { person => person.height.to_key() } or { return }
+  print(tallest.name)
+}
+```
+
+```
+[Cy, Ann, Bo]
+[Bo, Ann, Cy]
+Bo
+```
+
+NaN comes after every number, and -0.0 is the same key as 0.0.
+
 ## Decimal numbers (`able.numbers.decimal`)
 
 An `f64` cannot hold 0.1, so sums of prices drift. A `Decimal` holds the
