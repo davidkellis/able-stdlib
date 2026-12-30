@@ -11,17 +11,20 @@ import able.kernel.{Array}
 ## repeatedly for sorted order.
 struct Heap T {
   data: Array T,
-  compare: (T, T) -> Ordering
+  ## Whether the first value leaves the heap before the second.
+  before: (T, T) -> bool
 }
 
 methods Heap T {
   ## An empty heap that gives the smallest value first. O(1).
-  fn new() -> Heap T where T: Ord { Heap.new_with { a, b => a.cmp(b) } }
+  fn new() -> Heap T where T: Ord { Heap T { data: Array.new(), before: { a, b => a < b } } }
 
   ## An empty heap that gives values in the order of `compare`. The highest
   ## priority first: `Heap.new_with { a, b => b.priority.cmp(a.priority) }`.
   ## O(1).
-  fn new_with(compare: (T, T) -> Ordering) -> Heap T { Heap T { data: Array.new(), compare } }
+  fn new_with(compare: (T, T) -> Ordering) -> Heap T {
+    Heap T { data: Array.new(), before: { a, b => compare(a, b) == Less {} } }
+  }
 
   ## A heap of `items`, built bottom-up in O(n).
   fn from(items: Iterable T) -> Heap T where T: Ord {
@@ -52,9 +55,12 @@ methods Heap T {
 
   ## Removes and returns the first value; nil when there is none. O(log n).
   fn pop(self: Self) -> ?T {
-    first := self.data.first()!
-    last := self.data.pop()!
-    if !self.data.is_empty() {
+    count := self.data.len()
+    if count == 0 { return nil }
+    first := self.data.read_slot(0)
+    last := self.data.read_slot(count - 1)
+    self.data.pop()
+    if count > 1 {
       self.data.write_slot(0, last)
       self.sift_down(0)
     }
@@ -67,7 +73,7 @@ methods Heap T {
     index := start
     while index > 0 {
       parent := (index - 1) // 2
-      if !self.before(value, self.data.read_slot(parent)) { break }
+      if !(self.before)(value, self.data.read_slot(parent)) { break }
       self.data.write_slot(index, self.data.read_slot(parent))
       index = parent
     }
@@ -82,15 +88,13 @@ methods Heap T {
     loop {
       child := 2 * index + 1
       if child >= count { break }
-      if child + 1 < count && self.before(self.data.read_slot(child + 1), self.data.read_slot(child)) { child = child + 1 }
-      if !self.before(self.data.read_slot(child), value) { break }
+      if child + 1 < count && (self.before)(self.data.read_slot(child + 1), self.data.read_slot(child)) { child = child + 1 }
+      if !(self.before)(self.data.read_slot(child), value) { break }
       self.data.write_slot(index, self.data.read_slot(child))
       index = child
     }
     self.data.write_slot(index, value)
   }
-
-  private fn before(self: Self, a: T, b: T) -> bool { (self.compare)(a, b) == Less {} }
 }
 
 impl Iterable T for Heap T {

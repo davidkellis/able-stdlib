@@ -37,4 +37,16 @@ describe("Heap") { suite =>
     expect(popped.join(" ")).to(eq("9 9 7 3 2 1"))
     expect(heap.pop()).to(be_nil())
   }
+
+  suite.it("holds nil like any other value") { _ctx =>
+    heap: Heap (?i64) := Heap.new_with { a, b => (a or { -1_i64 }).cmp(b or { -1_i64 }) }
+    heap.push(5_i64)
+    heap.push(nil)
+    heap.push(2_i64)
+    expect(heap.pop()).to(be_nil())
+    expect(heap.len()).to(eq(2))
+    expect(heap.pop()).to(eq(2))
+    expect(heap.pop()).to(eq(5))
+    expect(heap.is_empty()).to(eq(true))
+  }
 }
