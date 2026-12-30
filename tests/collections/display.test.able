@@ -1,0 +1,79 @@
+package collection_display_specs
+
+import able.spec.*
+import able.collections.array
+import able.collections.bit_set.{BitSet}
+import able.collections.counter.{Counter}
+import able.collections.deque.{Deque}
+import able.collections.hash_map.{HashMap}
+import able.collections.hash_set.{HashSet}
+import able.collections.heap.{Heap}
+import able.collections.lazy_seq.{LazySeq}
+import able.collections.linked_list.{LinkedList}
+import able.collections.list.{List}
+import able.collections.lru_cache.{LruCache}
+import able.collections.ordered_map.{OrderedMap}
+import able.collections.persistent_map.{PersistentMap, PersistentSet}
+import able.collections.persistent_queue.{PersistentQueue}
+import able.collections.persistent_sorted_map.{PersistentSortedMap}
+import able.collections.persistent_sorted_set.{PersistentSortedSet}
+import able.collections.queue.{Queue}
+import able.collections.tree_map.{TreeMap}
+import able.collections.tree_set.{TreeSet}
+import able.collections.vector.{Vector}
+import able.core.interfaces.{Display}
+
+fn text<T>(value: T) -> String where T: Display { value.to_string() }
+
+## A collection prints its contents: sequences as `[a, b]`, sets as `{a, b}`,
+## maps as `{k: v}`, and the HashMap as the literal that builds it.
+describe("collections as text") { suite =>
+  letters := ["a", "b"]
+  none: Array String := []
+
+  suite.it("print sequences like arrays") { _ctx =>
+    expect(text(Vector.from(letters))).to(eq("[a, b]"))
+    expect(text(List.from(letters))).to(eq("[a, b]"))
+    expect(text(LinkedList.from(letters))).to(eq("[a, b]"))
+    expect(text(Deque.from(letters))).to(eq("[a, b]"))
+    expect(text(Queue.from(letters))).to(eq("[a, b]"))
+    expect(text(PersistentQueue.from(letters))).to(eq("[a, b]"))
+    expect(text(Heap.from(letters))).to(eq("[a, b]"))
+    expect(text(Deque.from(none))).to(eq("[]"))
+    expect(`${Queue.from(letters)}`).to(eq("[a, b]"))
+  }
+
+  suite.it("print of a lazy sequence what it has pulled") { _ctx =>
+    items := LazySeq.from(letters)
+    expect(text(items)).to(eq("[...]"))
+    items.first()
+    expect(text(items)).to(eq("[a, ...]"))
+    items.len()
+    expect(text(items)).to(eq("[a, b]"))
+  }
+
+  suite.it("print sets in braces") { _ctx =>
+    expect(text(HashSet.from(["a"]))).to(eq("{a}"))
+    expect(text(HashSet.from(none))).to(eq("{}"))
+    expect(text(TreeSet.from(letters))).to(eq("{a, b}"))
+    expect(text(PersistentSet.from(["a"]))).to(eq("{a}"))
+    expect(text(PersistentSortedSet.from(letters))).to(eq("{a, b}"))
+    expect(text(BitSet.from([3_i64, 1]))).to(eq("{1, 3}"))
+  }
+
+  suite.it("print maps as key: value") { _ctx =>
+    entries := #{ "a": 1 }
+    expect(text(entries)).to(eq("#{a: 1}"))
+    expect(text(#{ "a": #{ 1: 'c' } })).to(eq("#{a: #{1: c}}"))
+    empty: HashMap String i64 := HashMap.new()
+    expect(text(empty)).to(eq("#{}"))
+    expect(text(TreeMap.from(entries))).to(eq("{a: 1}"))
+    expect(text(OrderedMap.from(entries))).to(eq("{a: 1}"))
+    expect(text(PersistentMap.from(entries))).to(eq("{a: 1}"))
+    expect(text(PersistentSortedMap.from(entries))).to(eq("{a: 1}"))
+    expect(text(Counter.from(letters))).to(eq("{a: 1, b: 1}"))
+    cache: LruCache String i64 := LruCache.new(2)
+    cache.set("a", 1)
+    expect(text(cache)).to(eq("{a: 1}"))
+  }
+}

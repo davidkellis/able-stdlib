@@ -1,7 +1,7 @@
 package lazy_seq
 import able.kernel.{Array}
 import able.collections.array
-import able.core.interfaces.{Default, Extend}
+import able.core.interfaces.{Default, Display, Extend}
 import able.core.iteration.{Iterator, IteratorEnd, Iterable, Enumerable}
 
 ## A sequence that pulls from its source on demand and caches what it has
@@ -153,3 +153,13 @@ impl Iterable T for LazySeq T {
 }
 
 impl Enumerable A for LazySeq {}
+
+## `[a, b, ...]`: the elements pulled so far, and `...` where the source may
+## hold more. Pulls nothing. O(cached).
+impl Display for LazySeq T where T: Display {
+  fn to_string(self: Self) -> String {
+    pulled := self.cache.join(", ")
+    if self.exhausted { return `[${pulled}]` }
+    if self.cache.is_empty() { "[...]" } else { `[${pulled}, ...]` }
+  }
+}
