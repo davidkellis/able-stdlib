@@ -3,6 +3,7 @@ package os
 import able.kernel.{Array, __able_os_args, __able_os_exit}
 import able.collections.array
 import able.io.{IOError, io_error_from_host, decode_utf8, string_to_bytes}
+import able.io.path.{Path}
 
 prelude go {
 import (
@@ -146,22 +147,33 @@ fn split_env_pair(pair: String) -> EnvVar {
   EnvVar { name: pair, value: "" }
 }
 
-## The current directory. Returns IOError.
-fn cwd() -> !String {
-  os_cwd()
+## The current directory.
+fn cwd() -> !Path { Path.new(os_cwd()!) }
+
+## Changes the current directory.
+fn chdir(path: Path | String) -> !void {
+  os_chdir(path match { case path: Path => path.to_string(), case text: String => text })
 }
 
-## Changes the current directory. Returns IOError.
-fn chdir(path: String) -> !void {
-  os_chdir(path)
+## The user's home directory, when there is one.
+fn home_dir() -> ?Path { Path.new(os_home_dir()!) }
+
+## The directory for temporary files. `able.io.temp` makes places in it.
+fn temp_dir() -> Path { Path.new(os_temp_dir()) }
+
+## `path` seen from the current directory; an absolute path stays as it is.
+fn absolute(path: Path | String) -> !Path {
+  place := Path.new(path)
+  if place.is_absolute() { place } else { cwd()!.join(place) }
 }
 
-fn home_dir() -> ?String {
-  os_home_dir()
-}
-
-fn temp_dir() -> String {
-  os_temp_dir()
+## `path` with a leading `~` replaced by the home directory. Unchanged when
+## there is no home directory; `~name` is not looked up.
+fn expand_home(path: Path | String) -> Path {
+  place := Path.new(path)
+  if place.is_absolute() || place.segments().first() != "~" { return place }
+  home := home_dir() or { return place }
+  Path { prefix: home.prefix, parts: home.parts.chain(place.parts.drop(1)) }
 }
 
 extern typescript fn os_env(name: String) -> ?String {

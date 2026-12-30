@@ -11,7 +11,7 @@ import able.fs
 import able.fs.{File}
 import able.io
 import able.io.{BytesReader, Close, Closed, IOError, Reader, io_java_error}
-import able.io.path.{Path, parse::parse_path}
+import able.io.path.{Path}
 import able.kernel.{Array}
 import able.text.string.{String}
 import able.time.{DateTime}
@@ -39,7 +39,7 @@ struct ZipArchive {
 ## IOError when the file cannot be read and CompressError when it is not a
 ## zip archive or needs an unsupported feature.
 fn open(path: Path | String) -> !ZipArchive {
-  native := fs.fs_path(path)
+  native := Path.new(path).to_string()
   handle := zip_host_open(native) match {
     case error: Error => { return zip_failure(error, native) },
     case opened: IoHandle => opened
@@ -94,7 +94,7 @@ methods ZipArchive {
   ## leaves its file behind.
   fn extract_all(self: Self, target: Path | String) -> !void {
     for entry in self.entries { check_name(entry.name)! }
-    root := parse_path(fs.fs_path(target))
+    root := Path.new(target)
     fs.create_dir_all(root)!
     for entry in self.entries {
       place := root.join(entry.name)

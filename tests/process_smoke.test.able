@@ -20,7 +20,7 @@ fn main() -> void {
   spec.cwd match {
     case value: String => {
       saw_cwd = true
-      assert(value == os.cwd()!!, "with_cwd should set cwd field")
+      assert(value == `${os.cwd()!!}`, "with_cwd should set cwd field")
     },
     case nil => {}
   }

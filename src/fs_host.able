@@ -240,7 +240,7 @@ extern go fn fs_metadata(path: String, follow: bool) -> IOError | FsMetadata {
   }
 }
 
-extern typescript fn fs_read_dir(path: String) -> IOError | Array DirEntry {
+extern typescript fn fs_read_dir(path: String) -> IOError | Array HostDirEntry {
   return (async () => {
     try {
       const entries = await fs.promises.readdir(path, { withFileTypes: true });
@@ -257,7 +257,7 @@ extern typescript fn fs_read_dir(path: String) -> IOError | Array DirEntry {
   })();
 }
 
-extern go fn fs_read_dir(path: String) -> IOError | Array DirEntry {
+extern go fn fs_read_dir(path: String) -> IOError | Array HostDirEntry {
   entries, err := os.ReadDir(path)
   if err != nil {
     return fsErrorFrom(err, &path)
@@ -507,16 +507,6 @@ extern go fn fs_read_text_fast(path: String) -> IOError | String {
     return fsErrorFrom(err, &path)
   }
   return fsStringFromOwnedBytes(data)
-}
-
-extern typescript fn fs_normalize_newlines_fast(value: String) -> String {
-  if (!value.includes("\r")) { return value; }
-  return value.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-}
-
-extern go fn fs_normalize_newlines_fast(value: String) -> String {
-  if !strings.Contains(value, "\r") { return value }
-  return strings.ReplaceAll(strings.ReplaceAll(value, "\r\n", "\n"), "\r", "\n")
 }
 
 extern typescript fn fs_split_lines_fast(value: String) -> Array String {

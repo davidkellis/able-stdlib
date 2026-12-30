@@ -6,12 +6,13 @@ import able.fs
 import able.fs.{DirEntry, File, FsMetadata, SeekCurrent, SeekEnd, SeekStart}
 import able.io
 import able.io.{IOError, Reader, Writer, NotFound, AlreadyExists, IsADirectory, NotADirectory, DirectoryNotEmpty, InvalidInput, PermissionDenied, Closed, Other}
+import able.io.path.{Path}
 import able.io.temp
 import able.kernel.{Array}
 
-fn joined(items: Array String) -> String { fs.join_lines(items, "|") }
+fn joined(items: Array String) -> String { items.join("|") }
 
-fn relative(root: String, full: String) -> String { full.replace(`${root}/`, "") }
+fn relative(root: Path, full: Path) -> String { full.relative_to(root).to_string() }
 
 fn kind_name(err: IOError) -> String {
   err.kind match {
@@ -35,14 +36,14 @@ fn kind_of(result: !void) -> String {
 ##   a.txt  b.log  .hidden
 ##   sub/ c.txt  deep/ d.txt  e.log
 ##   empty/
-fn make_tree() -> !String {
-  root := temp.dir("able-fs-walk-")!.path
-  fs.write_text(`${root}/a.txt`, "a", false)!
-  fs.write_text(`${root}/b.log`, "bb", false)!
-  fs.write_text(`${root}/.hidden`, "h", false)!
-  fs.write_text(`${root}/sub/c.txt`, "c", true)!
-  fs.write_text(`${root}/sub/deep/d.txt`, "d", true)!
-  fs.write_text(`${root}/sub/deep/e.log`, "e", true)!
+fn make_tree() -> !Path {
+  root := temp.dir("able-fs-walk-")!
+  fs.write_text(`${root}/a.txt`, "a")!
+  fs.write_text(`${root}/b.log`, "bb")!
+  fs.write_text(`${root}/.hidden`, "h")!
+  fs.write_text(`${root}/sub/c.txt`, "c", fs.WriteOptions { create_dirs: true })!
+  fs.write_text(`${root}/sub/deep/d.txt`, "d", fs.WriteOptions { create_dirs: true })!
+  fs.write_text(`${root}/sub/deep/e.log`, "e", fs.WriteOptions { create_dirs: true })!
   fs.create_dir(`${root}/empty`)!
   root
 }
@@ -92,13 +93,14 @@ describe("able.fs walk and metadata") { suite =>
   }
 
   suite.it("walks thousands of entries lazily") { _ctx =>
-    root := temp.dir("able-fs-walk-many-")!.path
+    root := temp.dir("able-fs-walk-many-")!
     do {
       d := 0
       while d < 20 {
+        fs.create_dir(`${root}/dir${d}`)!
         f := 0
         while f < 100 {
-          fs.write_text(`${root}/dir${d}/file${f}.txt`, "x", f == 0)!
+          fs.write_text(`${root}/dir${d}/file${f}.txt`, "x")!
           f = f + 1
         }
         d = d + 1
@@ -126,7 +128,7 @@ describe("able.fs walk and metadata") { suite =>
       expect(meta.modified_ms == meta.modified_nanos // 1000000_i64).to(be_truthy())
       expect(fs.stat(`${root}/sub`)!.is_dir).to(be_truthy())
       fs.symlink("sub/c.txt", `${root}/link`)!
-      expect(fs.read_link(`${root}/link`)!).to(eq("sub/c.txt"))
+      expect(fs.read_link(`${root}/link`)!).to(eq(Path.new("sub/c.txt")))
       expect(fs.is_symlink(`${root}/link`)).to(be_truthy())
       expect(fs.symlink_metadata(`${root}/link`)!.is_symlink).to(be_truthy())
       expect(fs.stat(`${root}/link`)!.is_file).to(be_truthy())
@@ -139,7 +141,7 @@ describe("able.fs walk and metadata") { suite =>
       fs.set_permissions(`${root}/a.txt`, 0o640)!
       expect(fs.stat(`${root}/a.txt`)!.permissions).to(eq(0o640))
       fs.set_permissions(`${root}/a.txt`, 0o444)!
-      expect(fs.stat(`${root}/a.txt`)!.readonly()).to(be_truthy())
+      expect(fs.stat(`${root}/a.txt`)!.is_readonly()).to(be_truthy())
       fs.set_permissions(`${root}/a.txt`, 0o644)!
       links: Array String := Array.new()
       for entry in fs.walk(root)! { if entry.is_symlink { links.push(entry.name) } }
@@ -154,12 +156,12 @@ describe("able.fs walk and metadata") { suite =>
     do {
       expect(fs.read_text(`${root}/missing`) match { case err: IOError => kind_name(err), case _ => "read" }).to(eq("NotFound"))
       expect(fs.read_text(`${root}/sub`) match { case err: IOError => kind_name(err), case _ => "read" }).to(eq("IsADirectory"))
-      expect(kind_of(fs.remove(`${root}/sub`, false))).to(eq("DirectoryNotEmpty"))
+      expect(kind_of(fs.remove(`${root}/sub`))).to(eq("DirectoryNotEmpty"))
       expect(kind_of(fs.create_dir(`${root}/sub`))).to(eq("AlreadyExists"))
       expect(kind_of(fs.create_dir_all(`${root}/a.txt/x`))).to(eq("NotADirectory"))
       expect(kind_of(fs.create_dir_all(`${root}/sub/new/deeper`))).to(eq("ok"))
       expect(kind_of(fs.remove_all(`${root}/not-there`))).to(eq("ok"))
-      expect(kind_of(fs.remove_file(`${root}/not-there`))).to(eq("NotFound"))
+      expect(kind_of(fs.remove(`${root}/not-there`))).to(eq("NotFound"))
       err := fs.read_bytes(`${root}/missing`) match { case e: IOError => e, case _ => IOError { kind: Other {}, message: "", path: nil } }
       expect(err.path == `${root}/missing`).to(be_truthy())
       expect(err.message.contains("missing")).to(be_truthy())

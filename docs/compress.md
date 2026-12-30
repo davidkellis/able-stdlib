@@ -35,24 +35,23 @@ import able.io.{BufferedReader}
 import able.io.temp
 
 fn main() -> !void {
-  dir := temp.dir("logs-")!
-  path := `${dir.path}/log.gz`
+  temp.with_dir { dir =>
+    path := dir / "log.gz"
 
-  file := File.create(path)!
-  gzip.with_writer(file, CompressOptions { level: 9 }) { out =>
-    for n in 1..3 { out.write_string(`event ${n}\n`)! }
-    void
-  }!
-  file.close()!
+    file := File.create(path)!
+    gzip.with_writer(file, CompressOptions { level: 9 }) { out =>
+      for n in 1..3 { out.write_string(`event ${n}\n`)! }
+      void
+    }!
+    file.close()!
 
-  packed := File.open(path)!
-  gzip.with_reader(packed) { input =>
-    for line in BufferedReader.wrap(input).lines() { print(line) }
-    void
-  }!
-  packed.close()!
-  temp.cleanup(dir)!
-  void
+    packed := File.open(path)!
+    gzip.with_reader(packed) { input =>
+      for line in BufferedReader.wrap(input).lines() { print(line) }
+      void
+    }!
+    packed.close()!
+  }
 }
 ```
 
@@ -72,21 +71,20 @@ import able.io.{decode_utf8, string_to_bytes}
 import able.io.temp
 
 fn main() -> !void {
-  dir := temp.dir("zip-")!
-  path := `${dir.path}/site.zip`
+  temp.with_dir { dir =>
+    path := dir / "site.zip"
 
-  zip.with_new_archive(path, nil) { archive =>
-    archive.add("index.html", string_to_bytes("<h1>Hello</h1>"))!
-    archive.add("css/site.css", string_to_bytes("h1 { color: teal }"))
-  }!
+    zip.with_new_archive(path, nil) { archive =>
+      archive.add("index.html", string_to_bytes("<h1>Hello</h1>"))!
+      archive.add("css/site.css", string_to_bytes("h1 { color: teal }"))
+    }!
 
-  zip.with_archive(path) { archive =>
-    for entry in archive.entries { print(`${entry.name}: ${entry.size} bytes`) }
-    print(decode_utf8(archive.read("index.html")!)!)
-    archive.extract_all(`${dir.path}/site`)
-  }!
-  temp.cleanup(dir)!
-  void
+    zip.with_archive(path) { archive =>
+      for entry in archive.entries { print(`${entry.name}: ${entry.size} bytes`) }
+      print(decode_utf8(archive.read("index.html")!)!)
+      archive.extract_all(dir / "site")
+    }!
+  }
 }
 ```
 

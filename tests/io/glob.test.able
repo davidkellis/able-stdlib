@@ -7,7 +7,6 @@ import able.core.iteration.{IteratorEnd}
 import able.fs
 import able.io.{IOError}
 import able.io.glob.{Glob, GlobError, GlobOptions}
-import able.io.path
 import able.io.path.{Path}
 import able.io.temp
 import able.kernel.{Array}
@@ -18,21 +17,21 @@ fn matches(pattern: String, name: String) -> bool { Glob.parse(pattern)!!.matche
 fn hidden(pattern: String) -> Glob { Glob.with_options(pattern, GlobOptions { match_hidden: true })!! }
 
 ## The files `glob` finds below `root`, relative to it, sorted and joined.
-fn found(glob: Glob, root: String) -> String {
+fn found(glob: Glob, root: Path) -> String {
   names: Array String := Array.new()
-  for file in glob.walk(root)!! { names.push(file.relative_to(path.parse(root)).to_string()) }
+  for file in glob.walk(root)!! { names.push(file.relative_to(root).to_string()) }
   names.sort()
   names.join("|")
 }
 
-fn make_tree() -> !String {
-  root := temp.dir("able-glob-")!.path
+fn make_tree() -> !Path {
+  root := temp.dir("able-glob-")!
   files := [
     "README.md", ".env", "src/main.able", "src/util.able", "src/main.md", "src/a/x.able", "src/a/y.txt",
     "src/a/b/z.able", "src/a/b/z.md", "src/a/b/.hid.able", "src/c/1.log", "src/c/12.log", "src/c/a-b.log",
     "docs/[x].md", "docs/guide.md", ".git/config", ".git/objects/o.able"
   ]
-  for file in files { fs.write_text(`${root}/${file}`, "", true)! }
+  for file in files { fs.write_text(`${root}/${file}`, "", fs.WriteOptions { create_dirs: true })! }
   fs.create_dir(`${root}/empty`)!
   fs.symlink("../src/a", `${root}/docs/link`)!
   fs.symlink("guide.md", `${root}/docs/alias.md`)!
@@ -112,8 +111,8 @@ describe("able.io.glob matching") { suite =>
     expect(matches("/usr/*", "/usr/bin")).to(eq(true))
     expect(matches("/usr/*", "usr/bin")).to(eq(false))
     expect(matches("**", "/usr")).to(eq(false))
-    expect(Glob.parse("/usr/**")!.matches(path.parse("/usr/lib/x"))).to(eq(true))
-    expect(Glob.parse("src/*.able")!.matches(path.parse("src/x/../y.able"))).to(eq(true))
+    expect(Glob.parse("/usr/**")!.matches(Path.new("/usr/lib/x"))).to(eq(true))
+    expect(Glob.parse("src/*.able")!.matches(Path.new("src/x/../y.able"))).to(eq(true))
     expect(matches("a", "")).to(eq(false))
   }
 
@@ -179,9 +178,9 @@ describe("able.io.glob walking") { suite =>
   suite.it("walks in order, from any root, with hidden files on request") { _ctx =>
     root := make_tree()!
     do {
-      ordered := Glob.parse("{docs,src}/**/{x,z,main}.able")!.walk(path.parse(root))!.map({ file => file.basename() }).to_array()
+      ordered := Glob.parse("{docs,src}/**/{x,z,main}.able")!.walk(Path.new(root))!.map({ file => file.basename() }).to_array()
       expect(ordered).to(eq(["z.able", "x.able", "main.able"]))
-      expect(found(Glob.parse("b/*.able")!, `${root}/src/a`)).to(eq("b/z.able"))
+      expect(found(Glob.parse("b/*.able")!, Path.new(`${root}/src/a`))).to(eq("b/z.able"))
       expect(found(Glob.parse(`${root}/src/*.md`)!, root)).to(eq("src/main.md"))
       expect(found(hidden("**/*.able"), root)).to(eq(".git/objects/o.able|src/a/b/.hid.able|src/a/b/z.able|src/a/x.able|src/main.able|src/util.able"))
       elsewhere := Glob.parse(`${root}/src/*.md`)!.walk("/nowhere")!.map({ file => file.to_string() }).to_array()

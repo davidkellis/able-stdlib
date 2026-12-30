@@ -25,29 +25,28 @@ union SeekFrom = SeekStart | SeekCurrent | SeekEnd
 ## at once.
 struct File {
   handle: IoHandle,
-  path: String
+  path: Path
 }
 
 methods File {
   ## Opens an existing file for reading.
   fn open(path: Path | String) -> !File {
-    File.open_with(path, read_only(), nil)
+    File.open_with(path, read_only())
   }
 
   ## Opens a file for writing, creating it or emptying an existing one.
   fn create(path: Path | String) -> !File {
-    File.open_with(path, write_only(true, true), nil)
+    File.open_with(path, write_only())
   }
 
   ## Opens a file for appending, creating it if needed.
   fn append(path: Path | String) -> !File {
-    File.open_with(path, append_only(true), nil)
+    File.open_with(path, append_only())
   }
 
   ## Opens a file with explicit flags and creation mode (default 0o644).
   fn open_with(path: Path | String, flags: FsOpenFlags, mode: ?FsMode) -> !File {
-    native := fs_path(path)
-    File { handle: fs_open(native, flags, mode)!, path: native }
+    File { handle: open(path, flags, mode)!, path: Path.new(path) }
   }
 
   ## Moves the position to `offset` bytes from `from` and returns the new
@@ -75,7 +74,7 @@ methods File {
   fn size(self: Self) -> !i64 { fs_handle_size(self.handle) }
 
   ## Metadata for the file's path.
-  fn metadata(self: Self) -> !FsMetadata { fs_metadata(self.path, true) }
+  fn metadata(self: Self) -> !FsMetadata { stat(self.path) }
 
   ## Forces written data to stable storage (fsync).
   fn sync(self: Self) -> !void { io.flush(self.handle) }

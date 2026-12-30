@@ -77,7 +77,6 @@ extern java fn fs_java_copy_file(source: String, destination: String) -> Array S
 extern java fn fs_java_copy_dir(source: String, destination: String) -> Array String { return FileSystem.copyDirectory(source, destination); }
 extern java fn fs_java_touch(path: String) -> Array String { return FileSystem.touch(path); }
 
-extern java fn fs_normalize_newlines_fast(value: String) -> String { return FileText.normalize(value); }
 extern java fn fs_split_lines_fast(value: String) -> Array String { return FileText.split(value); }
 
 fn fs_java_error(message: String, path: String) -> IOError {
@@ -155,15 +154,24 @@ fn fs_handle_size(handle: IoHandle) -> IOError | i64 {
   }
 }
 
-fn fs_read_dir(path: String) -> IOError | Array DirEntry {
+## A directory entry as the hosts report it.
+private struct HostDirEntry {
+  name: String,
+  path: String,
+  is_dir: bool,
+  is_file: bool,
+  is_symlink: bool
+}
+
+fn fs_read_dir(path: String) -> IOError | Array HostDirEntry {
   fs_java_read_dir(path) match {
     case error: Error => fs_java_error(error.message(), path),
     case cells: Array String => {
       count := cells.len() // 5
-      entries: Array DirEntry := Array.with_capacity(count)
+      entries: Array HostDirEntry := Array.with_capacity(count)
       for row in 0...count {
         at := row * 5
-        entries.push(DirEntry { name: cells.read_slot(at), path: cells.read_slot(at + 1), is_dir: cells.read_slot(at + 2) == "1", is_file: cells.read_slot(at + 3) == "1", is_symlink: cells.read_slot(at + 4) == "1" })
+        entries.push(HostDirEntry { name: cells.read_slot(at), path: cells.read_slot(at + 1), is_dir: cells.read_slot(at + 2) == "1", is_file: cells.read_slot(at + 3) == "1", is_symlink: cells.read_slot(at + 4) == "1" })
       }
       entries
     }

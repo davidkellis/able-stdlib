@@ -1,5 +1,6 @@
 package process
 
+import able.io.path.{Path}
 import able.kernel.{Array}
 import able.io.{IOError, io_error_from_host, io_java_error, io_java_decode_error}
 
@@ -338,8 +339,8 @@ methods ProcessSpec {
     }
   }
 
-  fn with_cwd(self: Self, cwd: String) -> ProcessSpec {
-    ProcessSpec { ...self, cwd }
+  fn with_cwd(self: Self, cwd: Path | String) -> ProcessSpec {
+    ProcessSpec { ...self, cwd: `${cwd}` }
   }
 
   fn with_env(self: Self, env: Array ProcessEnv) -> ProcessSpec {

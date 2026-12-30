@@ -27,7 +27,6 @@ import able.core.iteration.{Iterator, IteratorEnd}
 import able.fs
 import able.fs.{Walk}
 import able.io.{IOError, NotADirectory, NotFound}
-import able.io.path
 import able.io.path.{Path}
 import able.text.string.{String, StringBuilder}
 
@@ -110,7 +109,7 @@ methods Glob {
   ## Only directories that can hold a match are listed: `src/**/*.able` never
   ## leaves `src`. Fails with the IOError for a missing or unreadable `root`.
   fn walk(self: Self, root: Path | String) -> !GlobWalk {
-    top := if self.absolute { path.parse("/") } else { path.new(root) }
+    top := Path.new(if self.absolute { "/" } else { root })
     base := top
     state := start_state(self)
     for name in literal_prefix(self) {
@@ -168,7 +167,7 @@ impl Iterator Path for GlobWalk {
       if entry.is_dir {
         if can_continue(state) { self.states.push(state) } else { files.skip_dir() }
       } elsif is_match(state) && (entry.is_file || (entry.is_symlink && is_file(entry.path))) {
-        return path.parse(entry.path)
+        return entry.path
       }
     }
   }
@@ -179,7 +178,7 @@ impl Iterator Path for GlobWalk {
   }
 }
 
-private fn is_file(name: String) -> bool { fs.exists(name) && !fs.is_dir(name) }
+private fn is_file(path: Path) -> bool { fs.exists(path) && !fs.is_dir(path) }
 
 ## Matching runs all alternatives together. For each one, element i of its
 ## Array bool says that its first i segments can match the names seen so far;

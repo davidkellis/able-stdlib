@@ -1,428 +1,159 @@
 package path
 
-import able.kernel.{Array}
+## File-system paths as values: `Path.new("src") / "main.able"`. A Path is
+## only text taken apart; nothing here looks at the disk (see `able.fs`) or at
+## the process (see `os.cwd`, `os.absolute`).
+##
+## Every function of the library that takes a path takes `Path | String`, and
+## every one that returns a path returns a Path. `${path}` is its text.
+
 import able.collections.array
-import able.core.interfaces.{Div, Error}
-import able.os
+import able.core.interfaces.{Div}
+import able.kernel.{Array}
 import able.text.string
 
-## Immutable, normalized representation of filesystem paths.
+## A path without redundant parts: no empty or `.` names, and `..` only at the
+## start of a relative path. `prefix` is "/" for an absolute path, "" for a
+## relative one, "C:" for a Windows drive and "//server" for a network share.
+## Paths are immutable, compare name by name and can be map keys.
 struct Path {
   prefix: String,
   parts: Array String
 }
 
-private struct PathSplit {
-  root: String,
-  remainder: String
-}
-
-fn new(parts: Path | String | Array String) -> Path {
-  parts match {
-    case value: Path => value,
-    case value: String => parse(value),
-    case value: Array String => from_segments(value),
-  }
-}
-
-## The current directory. Returns IOError when it cannot be determined.
-fn current() -> !Path {
-  parse(os.cwd()!)
-}
-
-fn home() -> ?Path {
-  os.home_dir() match {
-    case nil => nil,
-    case value: String => parse(value),
-  }
-}
-
-fn parse(input: String) -> Path {
-  normalize_path(input)
-}
-
-fn from_segments(segments: Array String) -> Path {
-  Path { prefix: "", parts: normalize_segments(segments, false) }
-}
+derive Eq, Hash for Path
 
 methods Path {
-  fn root(self: Self) -> String { self.prefix }
-  fn segments(self: Self) -> Array String { clone_segments(self.parts) }
-
-  fn join(self: Self, other: Path | String) -> Path {
-    rhs := new(other)
-    if rhs.prefix != "" {
-      rhs
-    } else {
-      Path {
-        prefix: self.prefix,
-        parts: normalize_segments(concat_segments(self.parts, rhs.parts), self.is_absolute())
+  ## The path that `text` spells. `\` separates names as `/` does; "" is the
+  ## current directory, `.`.
+  fn new(text: Path | String) -> Path {
+    text match {
+      case path: Path => path,
+      case text: String => {
+        { first::prefix, second::names } := split_prefix(text.replace("\\", "/"))
+        Path { prefix, parts: resolve(names, prefix != "") }
       }
     }
   }
 
+  ## The names between the separators.
+  fn segments(self: Self) -> Array String { self.parts.clone() }
+
+  ## `other` seen from this directory; an absolute `other` is returned as it
+  ## is. `dir / "a.txt"` says the same.
+  fn join(self: Self, other: Path | String) -> Path {
+    tail := Path.new(other)
+    if tail.is_absolute() { return tail }
+    Path { prefix: self.prefix, parts: resolve(self.parts.chain(tail.parts), self.is_absolute()) }
+  }
+
+  ## The path without its last name; a path without names is its own parent.
   fn parent(self: Self) -> Path {
-    if self.parts.len() == 0 { return self }
-    segments := clone_segments(self.parts)
-    segments.pop();
-    return Path { prefix: self.prefix, parts: segments }
+    Path { prefix: self.prefix, parts: self.parts.take(self.parts.len() - 1) }
   }
 
-  fn basename(self: Self) -> String {
-    if self.parts.len() == 0 {
-      if self.prefix == "" { return "" }
-      return trim_trailing_separator(self.prefix)
-    }
-    self.parts.get(self.parts.len() - 1) match {
-      case nil => "",
-      case value: String => value,
-    }
-  }
+  ## The last name: "b.txt" for `a/b.txt`; the prefix when there are no names.
+  fn basename(self: Self) -> String { self.parts.last() or { self.prefix } }
 
-  fn basename_without_extension(self: Self) -> String {
+  ## The last name without its extension: "a.tar" for `a.tar.gz`.
+  fn stem(self: Self) -> String {
     name := self.basename()
     self.extension() match {
-      case nil => name,
-      case ext: String => {
-        name_len := string_len(name)
-        ext_len := string_len(ext)
-        substring_unchecked(name, 0, name_len - ext_len - 1)
-      },
+      case extension: String => name.strip_suffix(`.${extension}`)!!,
+      case nil => name
     }
   }
 
+  ## What follows the last dot of the last name: "gz" for `a.tar.gz`. nil when
+  ## there is no dot or only a leading one, as in `.profile`.
   fn extension(self: Self) -> ?String {
     name := self.basename()
-    name_len := string_len(name)
-    idx := name_len - 1
-    loop {
-      if idx < 0 { break }
-      char_at(name, idx) match {
-        case nil => { break },
-        case ch: String => {
-          if ch == "." {
-            if idx == 0 { return nil }
-            return substring_unchecked(name, idx + 1, name_len - (idx + 1))
-          }
-          if ch == "/" || ch == "\\" { break }
-        }
-      }
-      idx = idx - 1
-    }
-    nil
+    dot := name.last_index_of_bytes(".")!
+    if dot == 0 || name == ".." { return nil }
+    name.substring_bytes(dot + 1)!!
   }
 
-  fn with_extension(self: Self, ext: String) -> Path {
-    segments := clone_segments(self.parts)
-    base := self.basename_without_extension()
-    if segments.len() == 0 {
-      segments.push(if ext == "" { base } else { `${base}.${ext}` })
-    } else {
-      segments.set(segments.len() - 1, if ext == "" { base } else { `${base}.${ext}` })!!
-    }
-    Path { prefix: self.prefix, parts: segments }
+  ## The path with `extension` in place of its own; "" removes it.
+  fn with_extension(self: Self, extension: String) -> Path {
+    name := if extension.is_empty() { self.stem() } else { `${self.stem()}.${extension}` }
+    self.parent().join(name)
   }
 
-  fn is_absolute(self: Self) -> bool {
-    self.prefix != ""
-  }
+  ## True for a path that starts at a root, a drive or a share.
+  fn is_absolute(self: Self) -> bool { self.prefix != "" }
 
-  fn is_relative(self: Self) -> bool {
-    !self.is_absolute()
+  ## The way from the directory `base` to this path: `../lib/a.able`. A path
+  ## with another prefix is returned unchanged.
+  fn relative_to(self: Self, base: Path | String) -> Path {
+    start := Path.new(base)
+    if self.prefix != start.prefix { return self }
+    pairs := self.parts.zip(start.parts)
+    shared := pairs.position { pair => pair.first != pair.second } or { pairs.len() }
+    up := start.parts.drop(shared).map { _ => ".." }
+    Path { prefix: "", parts: up.chain(self.parts.drop(shared)) }
   }
+}
 
-  ## The path resolved against the current directory and cleaned. Returns
-  ## IOError when it is relative and the current directory cannot be
-  ## determined.
-  fn absolute(self: Self) -> !Path {
-    if self.is_absolute() { return self.clean() }
-    current()!.join(self).clean()
-  }
-
-  fn expand_home(self: Self) -> Path {
-    if self.prefix != "" { return self }
-    if self.parts.len() == 0 { return self }
-    self.parts.get(0) match {
-      case "~" => {
-        home() match {
-          case nil => self,
-          case home: Path => {
-            suffix := slice_segments(self.parts, 1)
-            if suffix.len() == 0 { home } else { home.join(from_segments(suffix)) }
-          }
-        }
-      },
-      case _ => self,
-    }
-  }
-
+impl Display for Path {
   fn to_string(self: Self) -> String {
-    build_unix_string(self.prefix, self.parts)
+    names := self.parts.join("/")
+    self.prefix match {
+      case "" => if names.is_empty() { "." } else { names },
+      case "/" => `/${names}`,
+      case prefix => if names.is_empty() { prefix } else { `${prefix}/${names}` }
+    }
   }
-
-  fn to_native(self: Self) -> String {
-    unified := self.to_string()
-    if os_separator() == "/" { unified } else { unified.replace("/", os_separator()) }
-  }
-
-  fn relative_to(self: Self, base: Path) -> Path {
-    relative_components(self.clean(), base.clean())
-  }
-
-  fn normalize(self: Self) -> Path { self.clean() }
-
-  fn clean(self: Self) -> Path {
-    Path { prefix: self.prefix, parts: normalize_segments(self.parts, self.is_absolute()) }
-  }
-
 }
 
+## `dir / "a.txt"` is `dir.join("a.txt")`.
 impl Div String Path for Path {
-  fn div(self: Self, rhs: String) -> Path {
-    self.join(rhs)
-  }
+  fn div(self: Self, name: String) -> Path { self.join(name) }
 }
 
-## ----- Helpers -----
+## Name by name, so a directory comes just before what is in it.
+impl Ord for Path {
+  fn partial_cmp(self: Self, other: Self) -> Ordering { self.cmp(other) }
 
-fn trim_trailing_separator(value: String) -> String {
-  if value == "/" || value == "" { return value }
-  if value.ends_with("/") || value.ends_with("\\") {
-    value_len := string_len(value)
-    substring_unchecked(value, 0, value_len - 1)
-  } else {
-    value
-  }
-}
-
-fn substring_unchecked(value: String, start: i64, length: i64) -> String {
-  value.substring_chars(start, length) match {
-    case err: Error => { raise err },
-    case result: String => result
-  }
-}
-
-fn normalize_path(input: String) -> Path {
-  if input == "" { return Path { prefix: "", parts: Array.new() } }
-  cleaned := input.replace("\\", "/")
-  split := split_root(cleaned)
-  raw_segments := split.remainder.split("/")
-  segments := normalize_segments(raw_segments, split.root != "")
-  Path { prefix: split.root, parts: segments }
-}
-
-fn split_root(path: String) -> PathSplit {
-  path_len := string_len(path)
-  if path.starts_with("//") {
-    without := substring_unchecked(path, 2, path_len - 2)
-    segments := without.split("/")
-    segments.get(0) match {
-      case nil => PathSplit { root: `//${without}`, remainder: "" },
-      case share: String => {
-        if segments.len() <= 1 {
-          PathSplit { root: `//${share}`, remainder: "" }
-        } else {
-          PathSplit { root: `//${share}`, remainder: join_segments_from(segments, 1) }
-        }
-      }
+  fn cmp(self: Self, other: Self) -> Ordering {
+    if self.prefix != other.prefix { return self.prefix.cmp(other.prefix) }
+    for pair in self.parts.lazy().zip(other.parts) {
+      if pair.first != pair.second { return pair.first.cmp(pair.second) }
     }
-  } elsif is_drive_prefix(path, path_len) {
-    drive := substring_unchecked(path, 0, 2)
-    rest := if path_len > 2 {
-      char_at(path, 2) match {
-        case next: String => {
-          if next == "/" {
-            substring_unchecked(path, 3, path_len - 3)
-          } else {
-            substring_unchecked(path, 2, path_len - 2)
-          }
-        },
-        case _ => substring_unchecked(path, 2, path_len - 2)
-      }
-    } else {
-      ""
-    }
-    PathSplit { root: drive, remainder: rest }
-  } elsif path.starts_with("/") {
-    PathSplit { root: "/", remainder: substring_unchecked(path, 1, path_len - 1) }
-  } else {
-    PathSplit { root: "", remainder: path }
+    self.parts.len().cmp(other.parts.len())
   }
 }
 
-fn string_len(value: String) -> i64 {
-  value.len_chars()
-}
-
-fn char_at(value: String, idx: i64) -> ?String {
-  if idx < 0 { return nil }
-  value.substring_chars(idx, 1) match {
-    case ch: String => ch,
-    case _ => nil
-  }
-}
-
-fn join_segments_from(segments: Array String, start: i64) -> String {
-  result := ""
-  idx := start
-  loop {
-    if idx >= segments.len() { break }
-    segments.get(idx) match {
-      case nil => {},
-      case value: String => {
-        if result == "" { result = value } else { result = `${result}/${value}` }
-      }
-    }
-    idx = idx + 1
-  }
-  result
-}
-
-fn is_drive_prefix(path: String, path_len: i64) -> bool {
-  if path_len < 2 { return false }
-  char_at(path, 1) match {
-    case nil => false,
-    case ch: String => ch == ":"
-  }
-}
-
-fn normalize_segments(source: Array String, absolute: bool) -> Array String {
-  result: Array String := Array.new()
-  idx := 0
-  loop {
-    if idx >= source.len() { break }
-    source.get(idx) match {
-      case nil => {},
-      case segment: String => {
-        if segment == "" || segment == "." { idx = idx + 1; continue }
-        if segment == ".." {
-          if result.len() > 0 && result.get(result.len() - 1) != ".." {
-            result.pop()
-          } elsif !absolute {
-            result.push("..")
-          }
-        } else {
-          result.push(segment)
-        }
-      }
-    }
-    idx = idx + 1
-  }
-  result
-}
-
-fn concat_segments(left: Array String, right: Array String) -> Array String {
-  result := clone_segments(left)
-  idx := 0
-  loop {
-    if idx >= right.len() { break }
-    right.get(idx) match {
-      case nil => {},
-      case value: String => result.push(value),
-    }
-    idx = idx + 1
-  }
-  result
-}
-
-fn clone_segments(source: Array String) -> Array String {
-  result: Array String := Array.new()
-  idx := 0
-  loop {
-    if idx >= source.len() { break }
-    source.get(idx) match {
-      case nil => {},
-      case value: String => result.push(value),
-    }
-    idx = idx + 1
-  }
-  result
-}
-
-fn slice_segments(source: Array String, start: i64) -> Array String {
-  result: Array String := Array.new()
-  idx := start
-  loop {
-    if idx >= source.len() { break }
-    source.get(idx) match {
-      case nil => {},
-      case value: String => result.push(value),
-    }
-    idx = idx + 1
-  }
-  result
-}
-
-fn build_unix_string(root: String, segments: Array String) -> String {
-  result := root
-  idx := 0
-  first := root == ""
-  loop {
-    if idx >= segments.len() { break }
-    segments.get(idx) match {
-      case nil => {},
-      case segment: String => {
-        if result == "" {
-          result = segment
-        } elsif result.ends_with("/") {
-          result = `${result}${segment}`
-        } elsif first {
-          result = `${result}${segment}`
-        } else {
-          result = `${result}/${segment}`
-        }
-        first = false
-      }
-    }
-    idx = idx + 1
-  }
-  if result == "" && root == "" { return "." }
-  result
-}
-
-fn relative_components(target: Path, base: Path) -> Path {
-  if target.prefix != base.prefix {
-    return target
-  }
-  shared := 0
-  idx := 0
-  loop {
-    if idx >= target.parts.len() || idx >= base.parts.len() { break }
-    target.parts.get(idx) match {
-      case nil => { break },
-      case tseg: String => {
-        base.parts.get(idx) match {
-          case nil => { break },
-          case bseg: String => {
-            if tseg == bseg { shared = shared + 1; idx = idx + 1; continue }
-            else { break }
-          },
-        }
-      },
+## Drops the empty and `.` names and takes one name back for each `..`. Above
+## the root there is only the root; above a relative path `..` stays.
+private fn resolve(names: Array String, absolute: bool) -> Array String {
+  parts: Array String := []
+  for name in names {
+    if name == "" || name == "." { continue }
+    if name != ".." {
+      parts.push(name)
+    } elsif !parts.is_empty() && parts.last() != ".." {
+      parts.pop()
+    } elsif !absolute {
+      parts.push(name)
     }
   }
-
-  segments: Array String := Array.new()
-  idx = shared
-  loop {
-    if idx >= base.parts.len() { break }
-    segments.push("..")
-    idx = idx + 1
-  }
-
-  idx = shared
-  loop {
-    if idx >= target.parts.len() { break }
-    target.parts.get(idx) match {
-      case nil => {},
-      case seg: String => segments.push(seg),
-    }
-    idx = idx + 1
-  }
-  Path { prefix: "", parts: segments }
+  parts
 }
 
-fn os_separator() -> String {
-  ## Placeholder: future runtime hook can override.
-  "/"
+## The prefix of a path written with `/`, and the names after it.
+private fn split_prefix(text: String) -> Pair String (Array String) {
+  text.split("/") match {
+    case [""] => Pair { first: "", second: [] },
+    case ["", "", server, ...names] if server != "" => Pair { first: `//${server}`, second: names },
+    case ["", ...names] => Pair { first: "/", second: names },
+    case [drive, ...names] if is_drive(drive) => Pair { first: drive, second: names },
+    case names => Pair { first: "", second: names }
+  }
+}
+
+private fn is_drive(name: String) -> bool {
+  name.chars().to_array() match {
+    case [letter, ':'] => letter.is_ascii_alphabetic(),
+    case _ => false
+  }
 }

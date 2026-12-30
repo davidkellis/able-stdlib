@@ -9,6 +9,7 @@ import able.core.interfaces.{Error}
 import able.encoding.hex
 import able.fs
 import able.io.{BrokenPipe, BytesReader, BytesWriter, Close, IOError, NotFound, Reader, decode_utf8, string_to_bytes}
+import able.io.path.{Path}
 import able.io.temp
 import able.kernel.{Array}
 import able.time.{DateTime}
@@ -22,19 +23,13 @@ ESCAPING := "504b0304140000000000c053975d8316dc8c0100000001000000060000006f6b2e7
 BZIP2 := "504b03042e0000000c00c053975d6a39e0d02a000000050000000100000061425a683931415926535959d598fc0000008180204440002000219a68334d011e2ee48a70a120b3ab31f8504b01022e032e0000000c00c053975d6a39e0d02a0000000500000001000000000000000000000080010000000061504b050600000000010001002f000000490000000000"
 ENCRYPTED := "504b03040a00090000008c13975de5e8a25c120000000600000005000000732e7478744d97ea7aaf53450f0700aa482af3d85823de504b0708e5e8a25c1200000006000000504b01021e030a00090000008c13975de5e8a25c1200000006000000050000000000000001000000a48100000000732e747874504b0506000000000100010033000000450000000000"
 
-## Runs `body` with the path of a fresh directory and removes it afterwards.
-fn in_directory(body: String -> !void) -> !void {
-  dir := temp.dir("able-zip-")!
-  do { body(dir.path) } ensure { temp.cleanup(dir)!! }
-}
-
-fn save(dir: String, bytes: Array u8) -> !String {
-  path := `${dir}/test.zip`
-  fs.write_bytes(path, bytes, false)!
+fn save(dir: Path, bytes: Array u8) -> !Path {
+  path := dir / "test.zip"
+  fs.write_bytes(path, bytes)!
   path
 }
 
-fn save_hex(dir: String, text: String) -> !String { save(dir, hex.decode(text)!) }
+fn save_hex(dir: Path, text: String) -> !Path { save(dir, hex.decode(text)!) }
 
 fn kind_of<T>(result: !T) -> String {
   result match {
@@ -60,7 +55,7 @@ impl Reader for Failing {
 
 describe("able.compress.zip reading") { suite =>
   suite.it("lists and reads entries") { _ctx =>
-    in_directory { dir =>
+    temp.with_dir { dir =>
       zip.with_archive(save_hex(dir, SAMPLE)!) { archive =>
         lines := archive.entries.map { e => `${e.name} ${e.size} ${e.compressed_size} ${e.is_directory}` }
         expect(lines.join(", ")).to(eq("a.txt 5 7 false, dir/ 0 2 true, dir/é.txt 4 6 false"))
@@ -77,7 +72,7 @@ describe("able.compress.zip reading") { suite =>
   }
 
   suite.it("reports files that are not usable archives") { _ctx =>
-    in_directory { dir =>
+    temp.with_dir { dir =>
       expect(kind_of(zip.open(`${dir}/absent.zip`))).to(eq("not found"))
       expect(kind_of(zip.open(save(dir, string_to_bytes("not a zip file"))!))).to(eq("corrupt"))
       expect(kind_of(zip.open(save(dir, [])!))).to(eq("corrupt"))
@@ -91,11 +86,11 @@ describe("able.compress.zip reading") { suite =>
   }
 
   suite.it("extracts a tree, replacing files") { _ctx =>
-    in_directory { dir =>
+    temp.with_dir { dir =>
       out := `${dir}/new/out`
       zip.with_archive(save_hex(dir, SAMPLE)!) { archive =>
         archive.extract_all(out)!
-        fs.write_text(`${out}/a.txt`, "a longer text", false)!
+        fs.write_text(`${out}/a.txt`, "a longer text")!
         archive.extract_all(out)
       }!
       expect(fs.read_text(`${out}/a.txt`)!).to(eq("alpha"))
@@ -105,7 +100,7 @@ describe("able.compress.zip reading") { suite =>
   }
 
   suite.it("extracts nothing from an archive with an escaping name") { _ctx =>
-    in_directory { dir =>
+    temp.with_dir { dir =>
       out := `${dir}/out`
       zip.with_archive(save_hex(dir, ESCAPING)!) { archive =>
         expect(archive.entries.len()).to(eq(2))
@@ -128,7 +123,7 @@ describe("able.compress.zip reading") { suite =>
 
 describe("able.compress.zip writing") { suite =>
   suite.it("writes an archive that reads back") { _ctx =>
-    in_directory { dir =>
+    temp.with_dir { dir =>
       path := `${dir}/made.zip`
       options := ZipOptions { ...ZipOptions.default(), modified: DateTime.new(2026, 12, 23, 10, 30, 0, 0)! }
       zip.with_new_archive(path, options) { archive =>
@@ -150,7 +145,7 @@ describe("able.compress.zip writing") { suite =>
   }
 
   suite.it("writes to any Writer") { _ctx =>
-    in_directory { dir =>
+    temp.with_dir { dir =>
       sink := BytesWriter.new()
       archive := ZipWriter.new(sink)
       archive.add("x", string_to_bytes("one"))!
@@ -173,7 +168,7 @@ describe("able.compress.zip writing") { suite =>
     archive.add("y", [3_u8])!
     archive.close()!
     expect(kind_of(archive.add("z", []))).to(eq("io"))
-    in_directory { dir =>
+    temp.with_dir { dir =>
       zip.with_archive(save(dir, sink.to_bytes())!) { read =>
         expect(read.entries.map({ e => e.name }).join(",")).to(eq("x,y"))
         void
@@ -187,7 +182,7 @@ describe("able.compress.zip writing") { suite =>
     expect(kind_of(archive.add_from("x", Failing {}))).to(eq("io"))
     expect(kind_of(archive.add("y", []))).to(eq("truncated"))
     expect(kind_of(archive.close())).to(eq("truncated"))
-    in_directory { dir =>
+    temp.with_dir { dir =>
       path := `${dir}/half.zip`
       failed := zip.with_new_archive(path, nil) { half =>
         half.add("a", [1_u8])!
