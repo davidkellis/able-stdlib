@@ -21,24 +21,24 @@ fn stringify(document: TomlTable) -> !String {
 ## Writes the entries of the table called `path` ("" for the document).
 private fn write_table(out: StringBuilder, table: TomlTable, path: String) -> !void {
   check_keys(table)!
-  for entry in table.table_entries {
-    if !has_header(entry.entry_value) {
+  for entry in table.entries {
+    if !has_header(entry.value) {
       out.push_string(`${key_text(entry.key)} = `)
-      write_value(out, entry.entry_value)!
+      write_value(out, entry.value)!
       out.push_string("\n")
     }
   }
-  for entry in table.table_entries {
-    if !has_header(entry.entry_value) { continue }
+  for entry in table.entries {
+    if !has_header(entry.value) { continue }
     name := if path == "" { key_text(entry.key) } else { `${path}.${key_text(entry.key)}` }
-    entry.entry_value match? {
+    entry.value match? {
       case child: TomlTable => {
         ## A table that only holds tables is implied by their headers.
-        if child.len() == 0 || child.table_entries.any({ e => !has_header(e.entry_value) }) { write_header(out, `[${name}]`) }
+        if child.len() == 0 || child.entries.any({ e => !has_header(e.value) }) { write_header(out, `[${name}]`) }
         write_table(out, child, name)!
       },
       case tables: TomlArray => {
-        for element in tables.array_values {
+        for element in tables.items {
           write_header(out, `[[${name}]]`)
           write_table(out, element as TomlTable, name)!
         }
@@ -56,14 +56,14 @@ private fn write_header(out: StringBuilder, header: String) -> void {
 private fn has_header(value: TomlValue) -> bool {
   value match {
     case _: TomlTable => true,
-    case TomlArray { array_values } => array_values.len() > 0 && array_values.all { v => v match { case _: TomlTable => true, case _ => false } },
+    case TomlArray { items } => items.len() > 0 && items.all { v => v match { case _: TomlTable => true, case _ => false } },
     case _ => false
   }
 }
 
 private fn check_keys(table: TomlTable) -> !void {
   seen: HashSet String := HashSet.new()
-  for entry in table.table_entries {
+  for entry in table.entries {
     if !seen.add(entry.key) { return value_error(`the key "${entry.key}" occurs twice in a table`) }
   }
   void
@@ -71,10 +71,10 @@ private fn check_keys(table: TomlTable) -> !void {
 
 private fn write_value(out: StringBuilder, value: TomlValue) -> !void {
   value match {
-    case TomlString { string_value } => write_string(out, string_value),
-    case TomlInteger { integer_value } => out.push_string(`${integer_value}`),
-    case TomlFloat { float_value } => out.push_string(if float_value == float_value { `${float_value}` } else { "nan" }),
-    case TomlBool { bool_value } => out.push_string(`${bool_value}`),
+    case TomlString { value } => write_string(out, value),
+    case TomlInteger { value } => out.push_string(`${value}`),
+    case TomlFloat { value } => out.push_string(if value == value { `${value}` } else { "nan" }),
+    case TomlBool { value } => out.push_string(`${value}`),
     case TomlOffsetDateTime { instant, offset_minutes } => {
       if offset_minutes <= -1440 || offset_minutes >= 1440 { return value_error(`the offset ${offset_minutes} is a day or more`) }
       out.push_string(datetime_text(shift_minutes(instant, offset_minutes))!)
@@ -87,10 +87,10 @@ private fn write_value(out: StringBuilder, value: TomlValue) -> !void {
     case TomlLocalTime { hour, minute, second, nanosecond } => {
       out.push_string(datetime_text(DateTime { year: 2000, month: 1, day: 1, hour, minute, second, nanosecond })!.split("T").read_slot(1))
     },
-    case TomlArray { array_values } => {
+    case TomlArray { items } => {
       out.push_string("[")
       separator := ""
-      for element in array_values {
+      for element in items {
         out.push_string(separator)
         write_value(out, element)!
         separator = ", "
@@ -101,9 +101,9 @@ private fn write_value(out: StringBuilder, value: TomlValue) -> !void {
       check_keys(table)!
       out.push_string("{")
       separator := " "
-      for entry in table.table_entries {
+      for entry in table.entries {
         out.push_string(`${separator}${key_text(entry.key)} = `)
-        write_value(out, entry.entry_value)!
+        write_value(out, entry.value)!
         separator = ", "
       }
       out.push_string(if table.len() == 0 { "}" } else { " }" })

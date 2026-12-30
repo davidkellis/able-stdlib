@@ -1,0 +1,58 @@
+package sorted_specs
+
+import able.collections.array
+import able.collections.hash_map
+import able.core.interfaces.{Equal, Greater, Less}
+import able.spec.*
+import able.text.string
+
+struct Person { first: String, last: String, age: i64 }
+
+PEOPLE := [
+  Person { first: "Ann", last: "Lee", age: 40 },
+  Person { first: "Bob", last: "Ash", age: 25 },
+  Person { first: "Cid", last: "Lee", age: 25 }
+]
+
+fn names(people: Array Person) -> String { people.map { person => person.first }.join(" ") }
+
+describe("sorted copies and counts") { suite =>
+  suite.it("sorts any iterable into a new array") { _ctx =>
+    numbers := [3, 1, 2]
+    expect(numbers.sorted()).to(eq([1, 2, 3]))
+    expect(numbers).to(eq([3, 1, 2]))
+    expect((1..4).lazy().map { n => n * 7 % 5 }.sorted()).to(eq([1, 2, 3, 4]))
+    expect((1..40).lazy().map { n => 41 - n }.sorted()).to(eq((1..40).to_array()))
+  }
+
+  suite.it("sorts by a key, keeping equal elements in order") { _ctx =>
+    expect(names(PEOPLE.sorted_by { person => person.age })).to(eq("Bob Cid Ann"))
+    expect(names(PEOPLE.sorted_by { person => -person.age })).to(eq("Ann Bob Cid"))
+    expect(names(PEOPLE.sorted_by { person => person.last })).to(eq("Bob Ann Cid"))
+  }
+
+  suite.it("sorts by several keys with then and reverse") { _ctx =>
+    by_age_down := PEOPLE.sorted_with { a, b => a.age.cmp(b.age).reverse().then(b.first.cmp(a.first)) }
+    expect(names(by_age_down)).to(eq("Ann Cid Bob"))
+    expect(1.cmp(2).reverse()).to(eq(Greater {}))
+    expect(1.cmp(1).reverse().then(Less {})).to(eq(Less {}))
+    expect(2.cmp(1).then(Less {})).to(eq(Greater {}))
+  }
+
+  suite.it("counts by a key") { _ctx =>
+    ages := PEOPLE.count_by { person => person.age }
+    expect(ages.sorted_by { entry => entry.key }.map { entry => `${entry.key}:${entry.value}` }).to(eq(["25:2", "40:1"]))
+    expect("".chars().count_by { c => c }.len()).to(eq(0))
+  }
+
+  suite.it("takes the entry of a map with the largest value") { _ctx =>
+    counts := "banana".chars().count_by { c => c }
+    expect(counts.max_by { entry => entry.value }?.key).to(eq('a'))
+  }
+
+  suite.it("joins text of any kind") { _ctx =>
+    expect([1, 2, 3].join(", ")).to(eq("1, 2, 3"))
+    expect(["\u{e9}", "", "\u{1f600}"].join("-")).to(eq("\u{e9}--\u{1f600}"))
+    expect(Array.new().filter { text: String => true }.join("-")).to(eq(""))
+  }
+}

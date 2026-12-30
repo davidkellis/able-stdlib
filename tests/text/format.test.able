@@ -102,4 +102,15 @@ describe("printf-style format") { suite =>
     expect(format_failure({ => 1.format("%d %d") })).to(eq_string("FormatError: format spec has more than one directive: \"%d %d\""))
     expect(format_failure({ => 1.format("%5") })).to(eq_string("FormatError: format directive has no verb: \"%5\""))
   }
+
+  suite.it("groups digits in threes") { _ctx =>
+    expect(1234567.format("%,d")).to(eq_string("1,234,567"))
+    expect((-1234567).format("[%-,12d]")).to(eq_string("[-1,234,567  ]"))
+    expect(100000.format("%,10d")).to(eq_string("   100,000"))
+    expect(999.format("%,d")).to(eq_string("999"))
+    expect(12800.5.format("%,.2f")).to(eq_string("12,800.50"))
+    expect(0.12345.format("%,.4f")).to(eq_string("0.1235"))
+    expect((1.0 / 0.0).format("%,.1f")).to(eq_string("inf"))
+    expect(format_failure({ => 255.format("%,x") })).to(eq_string("FormatError: format flag ',' does not apply to verb 'x'"))
+  }
 }

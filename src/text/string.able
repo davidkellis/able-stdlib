@@ -110,38 +110,6 @@ methods String {
     builder.push_bytes(__able_String_from_builtin(self))
     builder
   }
-
-  ## All `strings` joined with no separator. O(total bytes).
-  fn concat(strings: Array String) -> String {
-    builder := StringBuilder.new();
-    idx := 0
-    loop {
-      strings.get(idx) match {
-        case nil => { break },
-        case value: String => builder.push_string(unwrap_string(value))
-      }
-      idx = idx + 1
-    }
-    builder.finish() match { case result: String => wrap_string(result), case err: Error => { raise err } }
-  }
-
-  ## `strings` joined with `separator` between them. O(total bytes).
-  fn join(strings: Array String, separator: String) -> String {
-    builder := StringBuilder.new();
-    sep := unwrap_string(separator)
-    idx := 0
-    loop {
-      strings.get(idx) match {
-        case nil => { break },
-        case value: String => {
-          if idx > 0 { builder.push_string(sep) }
-          builder.push_string(unwrap_string(value))
-        }
-      }
-      idx = idx + 1
-    }
-    builder.finish() match { case result: String => wrap_string(result), case err: Error => { raise err } }
-  }
 }
 
 private fn to_result_string(value: Result String) -> Result String {

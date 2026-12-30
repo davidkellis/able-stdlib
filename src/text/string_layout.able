@@ -1,0 +1,28 @@
+package string
+
+## Laying out text in lines.
+
+import able.collections.array
+
+methods String {
+  ## The words of the text in lines of at most `width` chars, broken only at
+  ## whitespace, which collapses to one space. A longer word gets a line of
+  ## its own; blank text has no lines. O(n).
+  fn wrap(self: Self, width: i64) -> Array String {
+    lines: Array String := []
+    line: Array String := []
+    length: i64 := 0
+    for word in self.split_whitespace() {
+      size := word.len_chars()
+      if !line.is_empty() && length + 1 + size > width {
+        lines.push(line.join(" "))
+        line = []
+        length = 0
+      }
+      length += if line.is_empty() { size } else { size + 1 }
+      line.push(word)
+    }
+    if !line.is_empty() { lines.push(line.join(" ")) }
+    lines
+  }
+}

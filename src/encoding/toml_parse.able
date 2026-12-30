@@ -62,13 +62,13 @@ private fn new_scope(origin: i64) -> TomlScope {
 methods TomlScope {
   private fn add_value(self: Self, key: String, value: TomlValue) -> void {
     self.slots.set(key, TomlSlot { scope: nil, tables: nil })
-    self.table.table_entries.push(TomlEntry { key, entry_value: value })
+    self.table.entries.push(TomlEntry { key, value })
   }
 
   private fn add_scope(self: Self, key: String, origin: i64) -> TomlScope {
     scope := new_scope(origin)
     self.slots.set(key, TomlSlot { scope, tables: nil })
-    self.table.table_entries.push(TomlEntry { key, entry_value: scope.table })
+    self.table.entries.push(TomlEntry { key, value: scope.table })
     scope
   }
 }
@@ -141,13 +141,13 @@ methods TomlParser {
     scope := new_scope(TOML_HEADER)
     parent.slots.get(key) match {
       case nil => {
-        tables := TomlArray { array_values: [scope.table] }
+        tables := TomlArray { items: [scope.table] }
         parent.add_value(key, tables)
         parent.slots.set(key, TomlSlot { scope, tables })
       },
       case slot: TomlSlot => {
         tables := slot.tables or { return self.fail_at(start, `"${key}" is already defined and is not an array of tables`) }
-        tables.array_values.push(scope.table)
+        tables.items.push(scope.table)
         slot.scope = scope
       }
     }
@@ -205,10 +205,10 @@ methods TomlParser {
   private fn value(self: Self) -> !TomlValue {
     byte := self.peek()
     if byte == TOML_QUOTE {
-      return TomlString { string_value: (if self.at_triple(byte) { self.multiline_basic() } else { self.basic_string() })! }
+      return TomlString { value: (if self.at_triple(byte) { self.multiline_basic() } else { self.basic_string() })! }
     }
     if byte == TOML_APOSTROPHE {
-      return TomlString { string_value: (if self.at_triple(byte) { self.multiline_literal() } else { self.literal_string() })! }
+      return TomlString { value: (if self.at_triple(byte) { self.multiline_literal() } else { self.literal_string() })! }
     }
     if byte != TOML_OPEN && byte != TOML_OPEN_BRACE { return self.scalar() }
     if byte == TOML_OPEN_BRACE { return self.inline_table() }
@@ -230,12 +230,12 @@ methods TomlParser {
     self.at = self.at + 1
     loop {
       self.skip_lines()!
-      if self.take(TOML_CLOSE) { return TomlArray { array_values: values } }
+      if self.take(TOML_CLOSE) { return TomlArray { items: values } }
       values.push(self.value()!)
       self.skip_lines()!
       if self.take(TOML_COMMA) { continue }
       if !self.take(TOML_CLOSE) { return self.fail("expected \",\" or \"]\" in the array") }
-      return TomlArray { array_values: values }
+      return TomlArray { items: values }
     }
   }
 
@@ -406,14 +406,14 @@ methods TomlParser {
     }
     text := self.text_from(start)
     text match {
-      case "true" => TomlBool { bool_value: true },
-      case "false" => TomlBool { bool_value: false },
-      case "inf" => TomlFloat { float_value: 1.0 / 0.0 },
-      case "+inf" => TomlFloat { float_value: 1.0 / 0.0 },
-      case "-inf" => TomlFloat { float_value: -1.0 / 0.0 },
-      case "nan" => TomlFloat { float_value: 0.0 / 0.0 },
-      case "+nan" => TomlFloat { float_value: 0.0 / 0.0 },
-      case "-nan" => TomlFloat { float_value: 0.0 / 0.0 },
+      case "true" => TomlBool { value: true },
+      case "false" => TomlBool { value: false },
+      case "inf" => TomlFloat { value: 1.0 / 0.0 },
+      case "+inf" => TomlFloat { value: 1.0 / 0.0 },
+      case "-inf" => TomlFloat { value: -1.0 / 0.0 },
+      case "nan" => TomlFloat { value: 0.0 / 0.0 },
+      case "+nan" => TomlFloat { value: 0.0 / 0.0 },
+      case "-nan" => TomlFloat { value: 0.0 / 0.0 },
       case _ => self.number(start, text)
     }
   }
@@ -456,14 +456,14 @@ methods TomlParser {
     if leading_zero { return self.fail_at(start, `"${text}" has a leading zero`) }
     if !is_float { return self.integer_from(start, text, parse_i64(digits.finish()!)) }
     parse_f64(digits.finish()!) match {
-      case float_value: f64 => TomlFloat { float_value },
+      case value: f64 => TomlFloat { value },
       case _: Error => self.fail_at(start, `the float "${text}" is out of range`)
     }
   }
 
   private fn integer_from(self: Self, start: i64, text: String, parsed: !i64) -> !TomlValue {
     parsed match {
-      case integer_value: i64 => TomlInteger { integer_value },
+      case value: i64 => TomlInteger { value },
       case _: Error => self.fail_at(start, `the integer "${text}" does not fit in 64 bits`)
     }
   }

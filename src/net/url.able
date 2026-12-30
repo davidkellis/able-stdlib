@@ -255,7 +255,7 @@ fn encode_query(params: Array QueryParam) -> String {
   for param in params {
     parts.push(`${percent_encode_query(param.name)}=${percent_encode_query(param.value)}`)
   }
-  String.join(parts, "&")
+  parts.join("&")
 }
 
 private fn decode_part(text: String) -> !String {
