@@ -3,7 +3,7 @@ package statistics
 ## Matrix products and summary statistics.
 
 import able.collections.array
-import able.math
+import able.math.stats
 import able.random.{Random}
 import able.text.format
 import able.text.string
@@ -33,25 +33,14 @@ impl Display for Matrix {
   }
 }
 
-fn mean(xs: Array f64) -> f64 { xs.sum() / xs.len() }
-
-fn deviation(xs: Array f64) -> f64 {
-  center := mean(xs)
-  math.sqrt(xs.lazy().map { x => (x - center) * (x - center) }.sum() / (xs.len() - 1))
-}
-
-fn median(xs: Array f64) -> f64 {
-  sorted := xs.sorted_with { a, b => a.partial_cmp(b) }
-  middle := sorted.len() // 2
-  if sorted.len() % 2 == 1 { sorted[middle]!! } else { (sorted[middle - 1]!! + sorted[middle]!!) / 2 }
-}
-
 fn main() -> void {
   a := Matrix { rows: [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]] }
   print(a * a.transpose())
 
   heights := [1.72, 1.65, 1.8, 1.77, 1.59, 1.91]
-  print(`mean ${mean(heights).format_fixed(3)}, median ${median(heights).format_fixed(3)}, deviation ${deviation(heights).format_fixed(3)}`)
+  for { first::name, second::value } in ["mean", "median", "deviation"].zip([stats.mean(heights), stats.median(heights), stats.stddev(heights)]) {
+    print(`${name.pad_end_chars(10)}${value!!.format("%.3f")}`)
+  }
 
   random := Random.seeded(42)
   rolls := (1..600).lazy().map { _ => random.int_in(1, 7) }.to_array()
@@ -62,5 +51,7 @@ fn main() -> void {
 ## Prints:
 ##      14.00    32.00
 ##      32.00    77.00
-##   mean 1.740, median 1.745, deviation 0.113
+##   mean      1.740
+##   median    1.745
+##   deviation 0.113
 ##   true

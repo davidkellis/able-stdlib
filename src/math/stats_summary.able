@@ -1,0 +1,70 @@
+package stats
+
+import able.core.interfaces.{Default, Extend}
+import able.math
+
+## Count, mean, deviation and extremes of values that come one at a time and
+## are not kept (Welford's method):
+##
+##     times := Summary.new()
+##     for request in requests { times.add(handle(request)) }
+##     print(`${times.count} requests, ${times.mean()} ms on average`)
+##
+## Tasks can each fill one of their own; `merge` puts them together.
+struct Summary {
+  count: i64,
+  ## The smallest and the largest value; +inf and -inf before the first.
+  min: f64,
+  max: f64,
+  ## The running mean, and the squared distances from it summed up.
+  center: f64,
+  squares: f64
+}
+
+methods Summary {
+  fn new() -> Summary { Summary { count: 0, min: 1.0 / 0.0, max: -1.0 / 0.0, center: 0.0, squares: 0.0 } }
+
+  ## The summary of `values`. O(n).
+  fn from(values: Iterable f64) -> Summary {
+    summary := Summary.new()
+    for value in values { summary.add(value) }
+    summary
+  }
+
+  ## O(1).
+  fn add(self: Self, value: f64) -> void {
+    self.count += 1
+    distance := value - self.center
+    self.center += distance / self.count
+    self.squares += distance * (value - self.center)
+    if value < self.min { self.min = value }
+    if value > self.max { self.max = value }
+  }
+
+  ## Adds everything that `other` has seen. O(1).
+  fn merge(self: Self, other: Summary) -> void {
+    count := self.count + other.count
+    if count == 0 { return }
+    distance := other.center - self.center
+    self.squares += other.squares + distance * distance * self.count * other.count / count
+    self.center += distance * other.count / count
+    self.count = count
+    self.min = math.min(self.min, other.min)
+    self.max = math.max(self.max, other.max)
+  }
+
+  fn mean(self: Self) -> ?f64 { if self.count == 0 { nil } else { self.center } }
+
+  ## The sample variance and deviation, as `stats.variance` and
+  ## `stats.stddev` give them; nil for fewer than two values.
+  fn variance(self: Self) -> ?f64 { if self.count < 2 { nil } else { self.squares / (self.count - 1) } }
+  fn stddev(self: Self) -> ?f64 { math.sqrt(self.variance()!) }
+}
+
+impl Default for Summary { fn default() -> Summary { Summary.new() } }
+impl Extend f64 for Summary {
+  fn extend(self: Self, value: f64) -> Self {
+    self.add(value)
+    self
+  }
+}

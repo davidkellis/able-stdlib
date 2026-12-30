@@ -93,6 +93,7 @@ needs no import. [docs/collections.md](docs/collections.md) says which is which.
 | `text.format` | numbers as text: digits, padding, bases, `1,234.50` | |
 | `text.regex` | regular expressions in linear time, named groups, replacement | [regex](docs/regex.md) |
 | `numbers.*` | exact decimals for money (`decimal`), `bigint`, `biguint`, `rational`; `parse`, `float`, `bounds` | [numbers](docs/numbers.md) |
+| `math.stats` | mean, median, quantiles, deviation, correlation, linear fit, histogram | [numbers](docs/numbers.md) |
 | `math`, `random` | functions and constants; a seedable generator with `int_in`, `shuffle`, `choose` | |
 | `fs`, `io.path`, `io.temp`, `io.glob` | files, directories, paths, temporary files, patterns | [files](docs/files.md), [glob](docs/glob.md) |
 | `io` | `Reader`, `Writer`, buffering, the standard streams | |

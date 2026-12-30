@@ -83,3 +83,72 @@ invalid Decimal literal: "1,50"
 - Coefficients up to an `i64` are computed without a BigInt.
 
 `BigInt` has `div_mod` for the quotient and remainder of its division.
+
+## Statistics (`able.math.stats`)
+
+```able
+import able.collections.array
+import able.math.stats
+import able.text.format
+import able.text.string
+
+struct Run { size: f64, millis: f64 }
+
+fn main() -> void {
+  runs := [
+    Run { size: 1.0, millis: 12.1 },
+    Run { size: 2.0, millis: 19.8 },
+    Run { size: 3.0, millis: 31.0 },
+    Run { size: 4.0, millis: 41.5 },
+    Run { size: 5.0, millis: 50.4 }
+  ]
+  times := runs.map { run => run.millis }
+  print(`mean ${stats.mean(times)!!.format("%.2f")}, median ${stats.median(times)!!}, deviation ${stats.stddev(times)!!.format("%.2f")}`)
+  print(`95% took at most ${stats.quantile(times, 0.95)!!.format("%.2f")}`)
+
+  line := stats.linear_fit(runs.map { run => run.size }, times)!!
+  print(`a size of 10 will take about ${line.at(10.0).format("%.1f")}`)
+
+  for { from, to, count } in stats.histogram(times, 3) { print(`${from.format("%5.1f")} - ${to.format("%4.1f")}: ${"*".repeat(count)}`) }
+}
+```
+
+```
+mean 30.96, median 31.0, deviation 15.57
+95% took at most 48.62
+a size of 10 will take about 99.8
+ 12.1 - 24.9: **
+ 24.9 - 37.6: *
+ 37.6 - 50.4: **
+```
+
+Every function takes anything iterable of `f64`, and gives nil where there is
+no answer, such as the mean of nothing.
+
+- `variance`, `stddev` and `covariance` divide by n - 1, for a sample;
+  `population_variance` and `population_stddev` divide by n.
+- `quantile` interpolates between the two nearest values (type 7, as NumPy, R
+  and spreadsheets do). `quantiles(times, [0.5, 0.95, 0.99])` sorts once for all.
+- `correlation(xs, ys)` lies between -1 and 1.
+- The most common value needs no function of its own:
+  `Counter.from(values).most_common(1)` ([collections](collections.md)).
+
+A `Summary` takes values one at a time and does not keep them. Two of them,
+from two tasks perhaps, merge into one:
+
+```able
+import able.math.stats.{Summary}
+
+fn main() -> void {
+  morning := Summary.from([12.0, 15.0])
+  evening := Summary.new()
+  for degrees in [9.0, 8.0, 11.0] { evening.add(degrees) }
+
+  morning.merge(evening)
+  print(`${morning.count} values from ${morning.min} to ${morning.max}, mean ${morning.mean()!!}`)
+}
+```
+
+```
+5 values from 8.0 to 15.0, mean 11.0
+```

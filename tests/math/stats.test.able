@@ -1,0 +1,103 @@
+package stats_specs
+
+## Expected values are those of Python's statistics module.
+
+import able.collections.array
+import able.math.stats
+import able.math.stats.{Summary}
+import able.spec.*
+
+XS := [2.5, 0.5, 2.25, -1.0, 7.75, 3.0, 3.0]
+YS := [1.0, 4.0, 2.0, 5.5, -3.0, 0.5, 1.25]
+NONE: Array f64 := []
+
+fn near(value: ?f64, expected: f64) -> void { expect(value!!).to(be_within(1.0e-12, expected)) }
+
+describe("stats") { suite =>
+  suite.module_path("math/stats")
+
+  suite.it("finds the mean without losing digits") { _ =>
+    near(stats.mean(XS), 2.5714285714285716)
+    near(stats.mean([1.0e16, 1.0, -1.0e16]), 1.0 / 3.0)
+    expect(stats.mean((1..10).lazy().map { n => 0.1 })!!).to(eq(0.1))
+    expect(stats.mean(NONE)).to(be_nil())
+    expect(stats.mean([1.0, 1.0 / 0.0])!!).to(eq(1.0 / 0.0))
+  }
+
+  suite.it("measures the spread of a sample and of a population") { _ =>
+    near(stats.variance(XS), 7.3898809523809526)
+    near(stats.population_variance(XS), 6.334183673469388)
+    near(stats.stddev(XS), 2.7184335475381687)
+    near(stats.population_stddev(XS), 2.5167804182068383)
+    near(stats.variance([1.0e9 + 4, 1.0e9 + 7, 1.0e9 + 13, 1.0e9 + 16]), 30.0)
+    expect(stats.variance([4.0])).to(be_nil())
+    expect(stats.stddev(NONE)).to(be_nil())
+    near(stats.population_variance([4.0]), 0.0)
+    expect(stats.population_stddev(NONE)).to(be_nil())
+  }
+
+  suite.it("finds quantiles between the values") { _ =>
+    near(stats.median(XS), 2.5)
+    near(stats.median(XS.take(6)), 2.375)
+    deciles := [-0.1, 0.85, 1.9, 2.35, 2.5, 2.8, 3.0, 3.0, 4.9]
+    found := stats.quantiles(XS, (1..9).lazy().map { n => n / 10 }.to_array())!!
+    for { first, second } in found.zip(deciles) { expect(first).to(be_within(1.0e-12, second)) }
+    expect(stats.quantiles(XS, [0.0, 1.0])!!).to(eq([-1.0, 7.75]))
+    expect(stats.quantile([3.0], 0.9)!!).to(eq(3.0))
+    expect(stats.quantile(NONE, 0.9)).to(be_nil())
+    expect({ => stats.quantile(XS, 95.0) }).to(raise_error_with_message("a quantile is between 0 and 1, not 95.0"))
+    expect(XS.first()!!).to(eq(2.5))
+  }
+
+  suite.it("relates two series") { _ =>
+    near(stats.covariance(XS, YS), -7.238095238095238)
+    near(stats.correlation(XS, YS), -0.9834289864136108)
+    line := stats.linear_fit(XS, YS)!!
+    near(line.slope, -0.9794603302456705)
+    near(line.intercept, 4.125755134917439)
+    near(line.at(10.0), -5.668848167539266)
+    near(stats.correlation([1.0, 2.0, 3.0], [0.1, 0.2, 0.3]), 1.0)
+    expect(stats.correlation([1.0, 2.0], [5.0, 5.0])).to(be_nil())
+    expect(stats.linear_fit([1.0, 1.0], [2.0, 3.0])).to(be_nil())
+    expect(stats.covariance([1.0], [2.0])).to(be_nil())
+    expect(stats.covariance(NONE, NONE)).to(be_nil())
+    expect({ => stats.covariance([1.0], NONE) }).to(raise_error_with_message("1 values cannot be paired with 0"))
+  }
+
+  suite.it("counts values in bins") { _ =>
+    bins := stats.histogram([1.0, 2.0, 2.5, 3.0, 9.0, 4.999, 5.0], 4)
+    expect(bins.map { bin => bin.from }).to(eq([1.0, 3.0, 5.0, 7.0]))
+    expect(bins.map { bin => bin.to }).to(eq([3.0, 5.0, 7.0, 9.0]))
+    expect(bins.map { bin => bin.count }).to(eq([3_i64, 2, 1, 1]))
+
+    tenths := (0..10).lazy().map { n => n / 10 }.to_array()
+    expect(stats.histogram(tenths, 10).map { bin => bin.count }).to(eq([1_i64, 1, 1, 1, 1, 1, 1, 1, 1, 2]))
+    expect(stats.histogram([2.0, 2.0], 5).map { bin => bin.count }).to(eq([2_i64]))
+    expect(stats.histogram(NONE, 5).is_empty()).to(be_truthy())
+    expect({ => stats.histogram(XS, 0) }).to(raise_error_with_message("a histogram needs at least 1 bin, not 0"))
+  }
+
+  suite.it("sums up values as they come") { _ =>
+    summary := Summary.from(XS)
+    expect(summary.count).to(eq(7_i64))
+    near(summary.mean(), 2.5714285714285716)
+    near(summary.variance(), 7.3898809523809526)
+    near(summary.stddev(), 2.7184335475381687)
+    expect([summary.min, summary.max]).to(eq([-1.0, 7.75]))
+    empty := Summary.new()
+    expect(empty.mean()).to(be_nil())
+    expect(Summary.from([1.0]).stddev()).to(be_nil())
+  }
+
+  suite.it("merges summaries") { _ =>
+    left := Summary.from(XS.take(3))
+    left.merge(Summary.from(XS.drop(3)))
+    left.merge(Summary.new())
+    fresh := Summary.new()
+    fresh.merge(left)
+    expect(fresh.count).to(eq(7_i64))
+    near(fresh.mean(), 2.5714285714285716)
+    near(fresh.variance(), 7.3898809523809526)
+    expect([fresh.min, fresh.max]).to(eq([-1.0, 7.75]))
+  }
+}
