@@ -1,0 +1,234 @@
+package postgres_server_specs
+
+## `able.sql` against a real PostgreSQL server, only when the environment names
+## one: `tests/sql/server/start.sh` starts it and prints the settings.
+
+import able.collections.array
+import able.concurrency.{parallel_map, with_timeout}
+import able.kernel.{Array}
+import able.numbers.float
+import able.numbers.decimal.{Decimal}
+import able.spec.*
+import able.spec.gen
+import able.sql.{
+  ConnectionLost, ConstraintViolation, Database, DatabaseOptions, ForeignKeyViolation, InvalidSql, Queries, Row,
+  SerializationFailure, SqlError, SqlErrorKind, UniqueViolation
+}
+import able.text.string
+import able.time.{DateTime, Duration, Instant, sleep}
+import able.uuid.{Uuid}
+import able.os
+
+ADDRESS := os.env("ABLE_TEST_POSTGRES") or { "" }
+ROOT := os.env("ABLE_TEST_POSTGRES_ROOT") or { "" }
+
+fn url(user: String, settings: String) -> String { `postgres://${user}:tea-test@${ADDRESS}/able?${settings}` }
+
+fn with_db(body: Database -> !void) -> !void {
+  db := Database.open(url("able", ""))!
+  body(db) ensure { db.close()! }
+}
+
+## The outcome of opening: "encrypted", "plain", or the message of the error.
+fn way(user: String, settings: String) -> String {
+  Database.open(url(user, settings)) match {
+    case error: Error => error.message(),
+    case db: Database => {
+      encrypted := db.query_one("select ssl from pg_stat_ssl where pid = pg_backend_pid()")!!.bool(0)!!
+      db.close()!!
+      if encrypted { "encrypted" } else { "plain" }
+    }
+  }
+}
+
+fn kind_of<T>(outcome: !T) -> ?SqlErrorKind { outcome match { case error: SqlError => error.kind, case _ => nil } }
+
+fn count(on: Queries, table: String) -> !i64 { on.query_one(`select count(*) from ${table}`)!.integer(0) }
+
+if ADDRESS != "" {
+  describe("able.sql login to a PostgreSQL server") { suite =>
+    suite.it("works with each kind of password") { _ =>
+      for user in ["able", "plain_md5"] { expect(way(user, "sslmode=disable")).to(eq("plain")) }
+      expect(way("plain_text", `sslmode=verify-full&sslrootcert=${ROOT}`)).to(eq("encrypted"))
+    }
+
+    suite.it("does what each sslmode promises") { _ =>
+      expect(way("able", "sslmode=disable")).to(eq("plain"))
+      expect(way("able", "sslmode=allow")).to(eq("plain"))
+      expect(way("only_tls", "sslmode=allow")).to(eq("encrypted"))
+      expect(way("only_tls", "sslmode=disable")).to(include_substring("only_tls"))
+      for mode in ["prefer", "require", `verify-ca&sslrootcert=${ROOT}`, `verify-full&sslrootcert=${ROOT}`] {
+        expect(way("only_tls", `sslmode=${mode}`)).to(eq("encrypted"))
+      }
+      expect(way("able", "sslmode=verify-full")).not_to(eq("encrypted"))
+    }
+
+    suite.it("reports a wrong password and database") { _ =>
+      expect(Database.open(`postgres://able:wrong@${ADDRESS}/able`)).to(fail_with("password authentication failed for user \"able\""))
+      expect(Database.open(`postgres://able:tea-test@${ADDRESS}/nothing`)).to(fail_with("database \"nothing\" does not exist"))
+    }
+  }
+
+  describe("able.sql values on a PostgreSQL server") { suite =>
+    suite.it("come back as they were") { _ =>
+      with_db { db =>
+        id := Uuid.parse("6ba7b810-9dad-11d1-80b4-00c04fd430c8")!
+        time := DateTime.parse("2026-12-30T17:45:06.123456Z")!
+        row := db.query_one("select $1::bool a, $2::int2 b, $3::int8 c, $4::float8 d, $5::numeric e, $6::text f, $7::bytea g, $8::timestamptz h, $9::uuid i, $10::text j",
+          [true, -7_i16, 9223372036854775807_i64, 0.1, Decimal.parse("-1234567890.000100")!, "ché 🍵 '\"\\", [0_u8, 255, 92], time, id, nil])!
+        expect(row.bool("a")!).to(eq(true))
+        expect(row.read<i16>("b")!).to(eq(-7_i16))
+        expect(row.integer("c")!).to(eq(9223372036854775807_i64))
+        expect(row.number("d")!).to(eq(0.1))
+        expect(row.read<Decimal>("e")!).to(eq(Decimal.parse("-1234567890.0001")!))
+        expect(row.string("f")!).to(eq("ché 🍵 '\"\\"))
+        expect(row.read<Array u8>("g")!).to(eq([0_u8, 255, 92]))
+        expect(row.read<DateTime>("h")!).to(eq(time))
+        expect(row.read<Uuid>("i")!).to(eq(id))
+        expect(row.optional<String>("j")!.value).to(be_nil())
+        void
+      }
+    }
+
+    suite.it("include what the server writes in its own ways") { _ =>
+      with_db { db =>
+        row := db.query_one("select 'NaN'::float8 a, '-Infinity'::float8 b, 1e300::float8 c, '2026-12-30'::date d, '{1,2}'::int[] e, '{\"a\": 1}'::jsonb f, 'x'::char(3) g")!
+        expect(row.number("a")!.is_nan()).to(eq(true))
+        expect(row.number("b")! < 0.0).to(eq(true))
+        expect(row.number("c")!).to(eq(1.0e300))
+        expect(row.read<DateTime>("d")!).to(eq(DateTime.parse("2026-12-30T00:00:00Z")!))
+        expect(row.string("e")!).to(eq("{1,2}"))
+        expect(row.string("f")!).to(eq("{\"a\": 1}"))
+        expect(row.string("g")!).to(eq("x  "))
+        db.transaction { tx =>
+          tx.execute("set time zone 'Asia/Kolkata'")!
+          expect(tx.query_one("select '2026-01-01T00:00:00Z'::timestamptz")!.read<DateTime>(0)!).to(eq(DateTime.parse("2026-01-01T00:00:00Z")!))
+          void
+        }
+      }
+    }
+
+    suite.it("are never taken for a part of the statement") { _ =>
+      with_db { db =>
+        nasty := "'; drop table pg_class; --"
+        expect(db.query_one("select $1::text", [nasty])!.string(0)!).to(eq(nasty))
+        void
+      }
+    }
+
+    suite.property("texts survive the way there and back", gen.text()) { text =>
+      sent := text.replace("\u{0}", "")
+      with_db { db =>
+        expect(db.query_one("select $1::text", [sent])!.string(0)!).to(eq(sent))
+        void
+      }
+    }
+  }
+
+  describe("able.sql statements on a PostgreSQL server") { suite =>
+    suite.it("read many rows in portions, and stop early") { _ =>
+      with_db { db =>
+        sum := 0_i64
+        for row in db.query("select generate_series(1, 20000)")! { sum += row.integer(0)! }
+        expect(sum).to(eq(200010000_i64))
+        for row in db.query("select generate_series(1, 100000000)")! { if row.integer(0)! == 3 { break } }
+        expect(db.query_one("select 1")!.integer(0)!).to(eq(1_i64))
+        void
+      }
+    }
+
+    suite.it("tell errors apart") { _ =>
+      with_db { db =>
+        db.transaction { tx =>
+          tx.execute_script("
+            create temp table teas (id serial primary key, name text unique not null, grams int check (grams > 0));
+            create temp table cups (tea int references teas);
+          ")!
+          fn failure(sql: String) -> ?SqlErrorKind { kind_of(tx.transaction { part => part.execute(sql) }) }
+          expect(tx.query_one("insert into teas (name, grams) values ($1, $2) returning id", ["oolong", 5])!.integer(0)!).to(eq(1_i64))
+          expect(failure("insert into teas (name, grams) values ('oolong', 5)") == UniqueViolation).to(eq(true))
+          expect(failure("insert into teas (name, grams) values ('green', 0)") == ConstraintViolation).to(eq(true))
+          expect(failure("insert into teas (grams) values (1)") == ConstraintViolation).to(eq(true))
+          expect(failure("insert into cups values (99)") == ForeignKeyViolation).to(eq(true))
+          expect(failure("selct 1") == InvalidSql).to(eq(true))
+          expect(count(tx, "teas")!).to(eq(1_i64))
+          changed := tx.execute("update teas set grams = grams + 1")!
+          expect(changed.rows_affected).to(eq(1_i64))
+          void
+        }
+      }
+    }
+
+    suite.it("prepare again after the table has changed") { _ =>
+      db := Database.open(url("able", ""), DatabaseOptions { ...DatabaseOptions.default(), max_connections: 1 })!
+      do {
+        db.execute("create temp table shapes (a int)")!
+        db.execute("insert into shapes values (1)")!
+        expect(db.query_one("select * from shapes")!.len()).to(eq(1_i64))
+        db.execute("alter table shapes add b text default 'new'")!
+        expect(db.query_one("select * from shapes")!.string("b")!).to(eq("new"))
+        db.execute("discard all")!
+        expect(db.query("select * from pg_class limit 1")!.read_all<Row>()!.len()).to(eq(1_i64))
+        void
+      } ensure { db.close()! }
+    }
+  }
+
+  describe("able.sql tasks on a PostgreSQL server") { suite =>
+    suite.it("share a few connections") { _ =>
+      with_db { db =>
+        db.execute_script("drop table if exists able_counter; create table able_counter (n int); insert into able_counter values (0)")!
+        parallel_map((1..200).to_array(), 20) { _ => db.execute("update able_counter set n = n + 1")!! }
+        expect(db.query_one("select n from able_counter")!.integer(0)!).to(eq(200_i64))
+        sessions := db.query_one("select count(*) from pg_stat_activity where usename = 'able' and backend_type = 'client backend'")!.integer(0)!
+        expect(sessions <= 10).to(eq(true))
+        db.execute("drop table able_counter")!
+        void
+      }
+    }
+
+    suite.it("stop a query that is cancelled") { _ =>
+      with_db { db =>
+        start := Instant.now()
+        stopped := with_timeout(Duration.from_millis(300)) { => db.query_one("select pg_sleep(30)") }
+        expect(stopped match { case _: Error => true, case _ => false }).to(eq(true))
+        expect(start.elapsed() < Duration.from_secs(10)).to(eq(true))
+        ## The server hears of it over another connection, a moment later.
+        fn running() -> i64 {
+          db.query_one("select count(*) from pg_stat_activity where query like 'select pg_sleep(30)%' and state = 'active'")!!.integer(0)!!
+        }
+        while running() > 0 && start.elapsed() < Duration.from_secs(5) { sleep(Duration.from_millis(20)) }
+        expect(running()).to(eq(0_i64))
+        void
+      }
+    }
+
+    suite.it("notice a conflict of serializable transactions") { _ =>
+      with_db { db =>
+        db.execute_script("drop table if exists able_dots; create table able_dots (color text); insert into able_dots values ('black'), ('white')")!
+        outcome := db.transaction { one =>
+          one.execute("set transaction isolation level serializable")!
+          one.execute("update able_dots set color = 'black' where color = 'white'")!
+          db.transaction { two =>
+            two.execute("set transaction isolation level serializable")!
+            two.execute("update able_dots set color = 'white' where color = 'black'")!
+            void
+          }!
+          void
+        }
+        expect(kind_of(outcome) == SerializationFailure).to(eq(true))
+        db.execute("drop table able_dots")!
+        void
+      }
+    }
+
+    suite.it("get a new connection after the server has ended one") { _ =>
+      with_db { db =>
+        lost := db.execute("select pg_terminate_backend(pg_backend_pid())")
+        expect(kind_of(lost) == ConnectionLost).to(eq(true))
+        expect(db.query_one("select 1")!.integer(0)!).to(eq(1_i64))
+        void
+      }
+    }
+  }
+}
