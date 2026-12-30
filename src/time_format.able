@@ -78,6 +78,33 @@ private fn bad_pattern(pattern: String, reason: String) -> TimeError {
 
 private fn is_ascii_digit_byte(byte: u8) -> bool { byte >= 48_u8 && byte <= 57_u8 }
 
+private fn is_directive(letter: u8, flag: u8) -> bool {
+  if flag == 58_u8 { return letter == 122_u8 }
+  if flag >= 49_u8 { return letter == 78_u8 }
+  __able_char_from_codepoint(letter as i32) match {
+    case 'm' => true,
+    case 'd' => true,
+    case 'H' => true,
+    case 'I' => true,
+    case 'M' => true,
+    case 'S' => true,
+    case 'j' => true,
+    case 'Y' => flag == 0_u8,
+    case 'B' => flag == 0_u8,
+    case 'b' => flag == 0_u8,
+    case 'A' => flag == 0_u8,
+    case 'a' => flag == 0_u8,
+    case 'F' => flag == 0_u8,
+    case 'T' => flag == 0_u8,
+    case 'p' => flag == 0_u8,
+    case 'N' => flag == 0_u8,
+    case 'z' => flag == 0_u8,
+    case 'Z' => flag == 0_u8,
+    case '%' => flag == 0_u8,
+    case _ => false
+  }
+}
+
 ## The directive whose `%` is at `at`.
 private fn directive_at(bytes: Array u8, at: i64, pattern: String) -> Directive {
   next := at + 1
@@ -90,16 +117,7 @@ private fn directive_at(bytes: Array u8, at: i64, pattern: String) -> Directive 
     if next >= bytes.len() { raise bad_pattern(pattern, "it ends in the middle of a directive") }
     letter = bytes.read_slot(next)
   }
-  allowed: Array u8 := if flag == 0_u8 {
-    __able_String_from_builtin("YmBbdAajFTHIpMSNzZ%")
-  } elsif flag == 45_u8 {
-    __able_String_from_builtin("mdHIMSj")
-  } elsif flag == 58_u8 {
-    __able_String_from_builtin("z")
-  } else {
-    __able_String_from_builtin("N")
-  }
-  for known in allowed { if known == letter { return Directive { letter, flag, next: next + 1 } } }
+  if is_directive(letter, flag) { return Directive { letter, flag, next: next + 1 } }
   raise bad_pattern(pattern, `it has no directive "${__able_String_to_builtin(bytes.slice(at, char_end(bytes, next))!!)}"`)
 }
 
@@ -114,6 +132,11 @@ private fn push_text(out: Array u8, text: String) -> void { out.push_all(__able_
 
 ## `value`, at least `width` digits.
 private fn push_number(out: Array u8, value: i64, width: i64) -> void {
+  if width == 2 && value < 100 {
+    out.push((48 + value // 10) as u8)
+    out.push((48 + value % 10) as u8)
+    return
+  }
   scale := 1_i64
   digits := 1_i64
   while digits < width || value // scale >= 10 {

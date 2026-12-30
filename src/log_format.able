@@ -6,7 +6,7 @@ import able.kernel.{Array}
 import able.collections.array
 import able.json.{JsonObject, JsonValue, encode}
 import able.text.string.{String}
-import able.time.{SystemTime}
+import able.time.{SystemTime, zero_pad}
 
 private fn format_record(format: LogFormat, time: ?SystemTime, level: LogLevel, message: String, fields: JsonObject) -> String {
   format match {
@@ -47,7 +47,11 @@ private fn writable(value: JsonValue) -> JsonValue {
 }
 
 ## RFC 3339 in UTC with exactly three fraction digits, so that lines align.
-private fn timestamp(time: SystemTime) -> String { time.format("%FT%T.%3NZ") }
+private fn timestamp(time: SystemTime) -> String {
+  seconds := SystemTime.from_unix_secs(time.unix_secs()).to_iso8601()
+  millis := time.unix_millis() - time.unix_secs() * 1000
+  `${seconds.strip_suffix("Z") or { seconds }}.${zero_pad(millis, 3)}Z`
+}
 
 private fn text_value(value: JsonValue) -> String {
   value match {
