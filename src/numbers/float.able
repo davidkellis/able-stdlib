@@ -84,7 +84,6 @@ impl Ord for FloatKey {
     if self == other { return Equal }
     if self.value.is_nan() { Greater } else { Less }
   }
-  fn partial_cmp(self: Self, other: FloatKey) -> Ordering { self.cmp(other) }
 }
 
 impl Hash for FloatKey {

@@ -10,6 +10,29 @@ Each example is a whole program; what it prints follows it.
 | exact fractions such as 1/3 | `Rational` of `able.numbers.rational` |
 | averages, spread, trends | [`able.math.stats`](#statistics-ablemathstats) |
 
+## Limits (`able.numbers.bounds`)
+
+```able
+import able.numbers.bounds
+
+fn main() -> void {
+  print(i64.max_value())
+  print(u8.max_value())
+  lowest := i64.max_value()
+  for price in [30_i64, 12, 25] { if price < lowest { lowest = price } }
+  print(lowest)
+}
+```
+
+```
+9223372036854775807
+255
+12
+```
+
+`min_value()` is the other end. Generic code asks for `T: Bounded`. For a float
+these are the largest finite values; `f64.infinity()` is in `able.numbers.float`.
+
 ## Sorting and looking up floats (`able.numbers.float`)
 
 An `f64` can be NaN, which is neither less than, equal to nor greater than
