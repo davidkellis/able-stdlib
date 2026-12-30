@@ -1,0 +1,24 @@
+package io
+
+import able.kernel.{Array}
+
+## The lines of standard input, read as they arrive:
+## `for line in io.stdin_lines() { ... }`. Raises IOError when reading
+## fails. Reads ahead, so use either this or `gets`.
+fn stdin_lines() -> BufferedLines { BufferedReader.new(stdin()).lines() }
+
+## All of standard input as text. Returns IOError, or StringEncodingError
+## when it is not UTF-8. O(n).
+fn stdin_text() -> !String { decode_utf8(read_all(stdin(), 65536)!) }
+
+## Prints `question` and reads the answer from the same line; nil at the end
+## of input: `name := io.ask("Your name? ") or { "stranger" }`. Raises IOError
+## when the terminal fails.
+fn ask(question: String) -> ?String {
+  write_all(stdout(), string_to_bytes(question))!!
+  flush(stdout())!!
+  gets() match {
+    case line: ?String => line,
+    case error: Error => { raise error }
+  }
+}

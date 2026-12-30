@@ -277,7 +277,12 @@ struct IOError {
 }
 
 impl Error for IOError {
-  fn message(self: Self) -> String { self.message }
+  ## "notes.txt: no such file or directory"; the field `message` has only
+  ## what the system said.
+  fn message(self: Self) -> String {
+    path := self.path or { return self.message }
+    if path == "" || self.message.contains(path) { self.message } else { `${path}: ${self.message}` }
+  }
   fn cause(self: Self) -> ?Error { nil }
 }
 

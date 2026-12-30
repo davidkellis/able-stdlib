@@ -64,6 +64,29 @@ are in `able.os` with `os.cwd()`, `os.chdir(path)` and `os.home_dir()`.
 | add to the end | `fs.append_text`, `fs.append_bytes` |
 | read and write in pieces | `File.open(path)`, `File.create(path)`, with `io.BufferedReader` and `io.BufferedWriter` |
 
+An error says which file it was about: `notes.txt: no such file or directory`.
+Its `kind` is there to act on: `case IOError { kind: NotFound } => ...`.
+
+## The terminal and standard input
+
+| To | Use |
+|---|---|
+| ask for one line | `io.ask("Your name? ") -> ?String` |
+| read line by line, as lines arrive | `for line in io.stdin_lines()` |
+| read everything | `io.stdin_text()!` |
+
+```able
+import able.io
+
+fn main() -> void {
+  name := io.ask("Your name? ") or { "stranger" }
+  print(`Hello, ${name}.`)
+}
+```
+
+`ask` gives nil when the input has ended. `stdin_lines` reads ahead, so do not
+mix it with `ask`.
+
 ## The tree
 
 `fs.create_dir` makes one directory and fails if it exists; `fs.create_dir_all`

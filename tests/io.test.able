@@ -285,3 +285,14 @@ describe("able.io") { suite =>
     expect(fs.exists(temp_file.path)).to(be_false())
   }
 }
+
+describe("IOError") { suite =>
+  suite.it("names its file, once") { _ctx =>
+    missing := fs.read_text("/no/such/file")
+    expect(missing).to(fail_with("/no/such/file: no such file or directory"))
+    named := IOError { kind: NotFound {}, message: "cannot open x.txt", path: "x.txt" }
+    expect(named.message()).to(eq("cannot open x.txt"))
+    plain := IOError { kind: NotFound {}, message: "gone", path: nil }
+    expect(plain.message()).to(eq("gone"))
+  }
+}
