@@ -1,0 +1,71 @@
+package date_specs
+
+import able.spec.*
+import able.collections.array
+import able.collections.hash_map.{HashMap}
+import able.json
+import able.time.{Date, DateTime, TimeError}
+
+fn day(text: String) -> Date { Date.parse(text)!! }
+
+describe("Date") { suite =>
+  suite.it("reads and prints days") { _ctx =>
+    expect(`${day("2026-12-30")}`).to(eq("2026-12-30"))
+    expect(`${Date.new(7, 1, 2)!!}`).to(eq("0007-01-02"))
+    expect(Date.parse("30.12.2026", "%d.%m.%Y")!!).to(eq(day("2026-12-30")))
+    expect(day("2026-07-04").format("%-d %B %Y")).to(eq("4 July 2026"))
+  }
+
+  suite.it("refuses days that do not exist, and other text") { _ctx =>
+    expect(Date.new(2027, 2, 29)).to(fail_with<TimeError>())
+    expect(Date.new(2027, 13, 1)).to(fail_with<TimeError>())
+    expect(Date.parse("2027-02-29")).to(fail_with<TimeError>())
+    expect(Date.parse("2027-02-28T10:00:00Z")).to(fail_with<TimeError>())
+    expect(Date.parse("tomorrow")).to(fail_with<TimeError>())
+  }
+
+  suite.it("counts days across months, years and the epoch") { _ctx =>
+    expect(day("2028-02-28").add_days(2)).to(eq(day("2028-03-01")))
+    expect(day("2026-01-01").add_days(-1)).to(eq(day("2025-12-31")))
+    expect(day("2026-12-30").days_since(day("1969-12-31"))).to(eq(20818_i64))
+    expect(day("1969-12-31").days_since(day("2026-12-30"))).to(eq(-20818_i64))
+    expect(day("2027-01-31").add_months(1)).to(eq(day("2027-02-28")))
+    expect(day("2028-02-29").add_years(1)).to(eq(day("2029-02-28")))
+  }
+
+  suite.it("counts whole years, in both directions") { _ctx =>
+    born := day("1992-05-17")
+    expect(day("2026-05-16").years_since(born)).to(eq(33_i64))
+    expect(day("2026-05-17").years_since(born)).to(eq(34_i64))
+    expect(born.years_since(day("2026-05-16"))).to(eq(-33_i64))
+    expect(born.years_since(day("2026-05-17"))).to(eq(-34_i64))
+    expect(born.years_since(born)).to(eq(0_i64))
+  }
+
+  suite.it("goes through the days up to another") { _ctx =>
+    days := day("2026-12-31").through(day("2027-01-02")).to_array()
+    expect(days).to(eq([day("2026-12-31"), day("2027-01-01"), day("2027-01-02")]))
+    expect(days[0]!!.through(days[0]!!).to_array().len()).to(eq(1))
+    expect(day("2026-12-31").through(day("2026-12-30")).to_array().len()).to(eq(0))
+  }
+
+  suite.it("orders, finds and sorts by the calendar") { _ctx =>
+    expect(day("2026-02-01") > day("2026-01-31")).to(eq(true))
+    sales: HashMap Date i64 := #{ day("2026-01-05"): 3_i64 }
+    expect(sales[day("2026-01-05")]!!).to(eq(3_i64))
+    expect([day("2027-01-01"), day("2026-06-01")].sorted()[0]!!).to(eq(day("2026-06-01")))
+  }
+
+  suite.it("goes to and from a time of day") { _ctx =>
+    expect(`${day("2026-12-30").at_time(9, 5)!!}`).to(eq("2026-12-30T09:05:00Z"))
+    expect(DateTime.new(2026, 12, 30, 23, 59, 59, 0)!!.to_date()).to(eq(day("2026-12-30")))
+    expect(day("2026-12-30").weekday()).to(eq(3))
+    expect(day("2028-12-31").day_of_year()).to(eq(366))
+  }
+
+  suite.it("is a string in JSON") { _ctx =>
+    text := json.encode([day("2026-12-30")])!!
+    expect(text).to(eq("[\"2026-12-30\"]"))
+    expect(json.decode<Array Date>(text)!!).to(eq([day("2026-12-30")]))
+  }
+}

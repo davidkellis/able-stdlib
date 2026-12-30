@@ -100,7 +100,7 @@ needs no import. [docs/collections.md](docs/collections.md) says which is which.
 | `io` | `Reader`, `Writer`, buffering, the standard streams | |
 | `os`, `process`, `term` | arguments, environment and directories; other programs; the terminal | [process](docs/process.md) |
 | `cli`, `log` | options and subcommands with help; structured logging | [cli](docs/cli.md), [log](docs/log.md) |
-| `time`, `time.zone` | `Duration`, `Instant`, `SystemTime`, `DateTime`, ISO 8601, patterns such as `%d/%m/%Y`, `sleep`; time zones | [time](docs/time.md) |
+| `time`, `time.zone` | `Date`, `DateTime`, `Duration`, `Instant`, `SystemTime`, ISO 8601, patterns such as `%d/%m/%Y`, `sleep`; time zones | [time](docs/time.md) |
 | `json` | JSON values, your own types, streams, JSON Lines | [json](docs/json.md) |
 | `encoding.*` | `csv`, `toml`, `binary`, `base32`, `base64`, `hex`, `url` | [encoding](docs/encoding.md) |
 | `compress.*` | `gzip`, `zlib`, `deflate`, `zip` | [compress](docs/compress.md) |

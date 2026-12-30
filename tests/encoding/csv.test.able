@@ -79,6 +79,14 @@ describe("able.encoding.csv reading") { suite =>
     expect(shown(csv.parse("a,1;'b;''c';\"d\"", options))).to(eq("a,1|b;'c|\"d\""))
   }
 
+  suite.it("gives fields by name and by position") { _ctx =>
+    row := csv.parse_with_header("name,born\nAda,1815\n")!!.rows[0]!!
+    expect(row["born"]!!).to(eq("1815"))
+    expect(row[0]!!).to(eq("Ada"))
+    expect(row["died"]).to(fail_with("CSV line 2: no column \"died\""))
+    expect(row[2]).to(fail_with("CSV line 2: the row has no field 2"))
+  }
+
   suite.it("skips a byte order mark and keeps text beyond ASCII") { _ctx =>
     expect(parsed("\u{feff}é,\"日本\",😀\n")).to(eq("é|日本|😀"))
   }
