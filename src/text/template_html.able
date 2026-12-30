@@ -1,0 +1,545 @@
+package template
+
+## Where in an HTML page the text of a template has got to, so that each value
+## is written as its place needs. `HtmlPlace.read` follows the tokenizer of the
+## HTML standard (13.2.5) over the text between two tags of the template, and
+## `value_form` says how a value is written there, or why it cannot be.
+
+import able.collections.array
+import able.core.interfaces.{PartialEq}
+import able.kernel.{Array, __able_String_from_builtin}
+import able.text.html
+import able.text.string.{String}
+
+## Kinds of places.
+private BETWEEN := 0_i32         ## between tags
+private TAG_START := 1_i32       ## after `<`, or within the name of a tag
+private IN_TAG := 2_i32          ## in a tag, where an attribute may begin
+private TAG_JOINT := 3_i32       ## in a tag, where a space or its end must follow
+private ATTRIBUTE_NAME := 4_i32  ## within the name of an attribute
+private AFTER_NAME := 5_i32      ## after the name of an attribute and a space
+private BEFORE_VALUE := 6_i32    ## after `=`
+private BARE_VALUE := 7_i32      ## in a value without quotes
+private QUOTED_VALUE := 8_i32    ## in a value with quotes
+private RAW := 9_i32             ## in an element that has no tags in it, such as a script
+private COMMENT := 10_i32        ## in a comment
+private DECLARATION := 11_i32    ## in `<!...>` or `<?...>`
+
+## How far the address in an attribute has got. No scheme can follow from
+## URL_ADDRESS on.
+private URL_START := 0_i32    ## at its start
+private URL_SCHEME := 1_i32   ## in text that could still be a scheme
+private URL_VALUE := 2_i32    ## as URL_SCHEME, after a value of the template
+private URL_ADDRESS := 3_i32  ## in what follows mailto: or tel:
+private URL_REST := 4_i32     ## where nothing can be a scheme any more
+
+## How a value is written.
+private AS_TEXT := 0_i32         ## as it is, for a template that is not HTML
+private AS_HTML := 1_i32         ## escaped, but Html as it is
+private AS_ESCAPED := 2_i32      ## escaped, Html as well
+private AS_URL := 3_i32          ## an address: a harmful one is replaced
+private AS_URL_PART := 4_i32     ## percent-encoded
+private AS_URL_ADDRESS := 5_i32  ## percent-encoded, except @ and +
+private AS_SCRIPT := 6_i32       ## JSON in a script
+
+struct HtmlPlace {
+  kind: i32,
+  ## The element whose tag this is or, in RAW, whose text. Lower case.
+  element: String,
+  closing: bool,
+  attribute: String,
+  quote: u8,
+  ## In the value of an attribute, its text since the last tag of the template.
+  text: String,
+  url: i32,
+  scheme: String,
+  ## Of a script or a meta tag, what its attributes said.
+  is_json: bool,
+  is_refresh: bool,
+  has_content: bool,
+  ## In a JavaScript script, whether a string, comment or regular expression
+  ## may have begun; in a JSON script, whether this is within a string.
+  in_string: bool
+}
+
+derive PartialEq for HtmlPlace
+
+private fn html_start() -> HtmlPlace {
+  HtmlPlace {
+    kind: BETWEEN, element: "", closing: false, attribute: "", quote: 0_u8, text: "", url: URL_START, scheme: "",
+    is_json: false, is_refresh: false, has_content: false, in_string: false
+  }
+}
+
+## The place in words, for errors.
+private fn place_name(place: HtmlPlace) -> String {
+  place.kind match {
+    case 0 => "between tags",
+    case 8 => `in the attribute ${place.attribute}`,
+    case 9 => `in <${place.element}>`,
+    case 10 => "in a comment",
+    case 11 => "in a declaration",
+    case _ => `in the tag <${place.element}>`
+  }
+}
+
+private fn is_space(byte: u8) -> bool { byte == 32_u8 || (byte >= 9_u8 && byte <= 13_u8 && byte != 11_u8) }
+
+private fn is_letter(byte: u8) -> bool {
+  lower := byte .| 32_u8
+  lower >= 97_u8 && lower <= 122_u8
+}
+
+private fn text_at(bytes: Array u8, start: i64, end: i64) -> String { String.from_bytes_unchecked(bytes.slice(start, end)!!) }
+
+private fn is_one_of(name: String, names: Array String) -> bool { names.any { each => each == name } }
+
+## Elements whose text the browser does not search for tags.
+private RAW_ELEMENTS := ["script", "style", "title", "textarea", "xmp", "iframe", "noembed", "noframes", "plaintext"]
+
+private URL_ATTRIBUTES := [
+  "href", "action", "formaction", "poster", "cite", "data", "background", "ping", "manifest", "longdesc", "icon",
+  "codebase", "classid", "profile", "usemap", "archive", "dynsrc", "lowsrc"
+]
+
+private ANIMATIONS := ["animate", "animatemotion", "animatetransform", "set"]
+
+## The name of an attribute without a namespace such as `xlink:` or `data-`.
+private fn base_name(attribute: String) -> String {
+  parts := attribute.split(":")
+  name := parts.read_slot(parts.len() - 1)
+  name.strip_prefix("data-") or { name }
+}
+
+## Whether the attribute has several addresses, with sizes and commas between.
+private fn is_address_list(attribute: String) -> bool { attribute == "srcset" || attribute == "imagesrcset" }
+
+private fn is_url_attribute(attribute: String) -> bool {
+  name := base_name(attribute)
+  is_one_of(name, URL_ATTRIBUTES) || name.contains("src") || name.contains("url") || name.contains("uri")
+}
+
+methods HtmlPlace {
+  ## Reads the text of the template from `start` to `end`. The error is what
+  ## the text does wrong and where.
+  private fn read(self: Self, bytes: Array u8, start: i64, end: i64) -> ?Misplaced {
+    at := start
+    while at < end {
+      byte := bytes.read_slot(at)
+      at = self.kind match {
+        case 0 => self.read_between(bytes, at, end),
+        case 2 => self.read_in_tag(byte, at),
+        case 3 => {
+          if !is_space(byte) && byte != 62_u8 && byte != 47_u8 {
+            return Misplaced { at, reason: "a space must stand between this and what comes before it" }
+          }
+          self.kind = IN_TAG
+          at
+        },
+        case 4 => self.read_attribute_name(bytes, at, end),
+        case 5 => {
+          if is_space(byte) {
+            at + 1
+          } elsif byte == 61_u8 {
+            self.kind = BEFORE_VALUE
+            at + 1
+          } else {
+            self.kind = IN_TAG
+            at
+          }
+        },
+        case 6 => self.read_before_value(byte, at),
+        case 7 => self.read_bare_value(bytes, at, end),
+        case 8 => {
+          if self.completes_scheme(bytes, at, end) {
+            return Misplaced { at, reason: "`:` after a value would make the value a scheme such as javascript:" }
+          }
+          self.read_quoted_value(bytes, at, end)
+        },
+        case 9 => {
+          problem := self.check_raw(bytes, at, end)
+          problem match { case nil => {}, case found: Misplaced => { return found } }
+          if self.is_end_tag(bytes, at, end) { self.read_tag_name(bytes, at + 2, end, true) } else { self.read_raw(byte, at) }
+        },
+        case 10 => if ends_comment(bytes, at, end) { self.kind = BETWEEN; at + 3 } else { at + 1 },
+        case _ => { if byte == 62_u8 { self.kind = BETWEEN }; at + 1 }
+      }
+      if self.kind == BETWEEN && self.is_refresh && self.has_content {
+        return Misplaced { at: at - 1, reason: "a value cannot stand in the content of a <meta> tag with http-equiv" }
+      }
+      if self.kind == BETWEEN { self.is_refresh = false; self.has_content = false }
+    }
+    nil
+  }
+
+  private fn read_between(self: Self, bytes: Array u8, at: i64, end: i64) -> i64 {
+    if bytes.read_slot(at) != 60_u8 { return at + 1 }
+    if at + 1 == end { self.kind = TAG_START; self.element = ""; return end }
+    next := bytes.read_slot(at + 1)
+    if is_letter(next) { return self.read_tag_name(bytes, at + 1, end, false) }
+    if next == 47_u8 {
+      if at + 2 == end { self.kind = TAG_START; self.element = ""; return end }
+      if is_letter(bytes.read_slot(at + 2)) { return self.read_tag_name(bytes, at + 2, end, true) }
+      self.kind = DECLARATION
+      return at + 2
+    }
+    if next == 33_u8 {
+      if at + 3 < end && bytes.read_slot(at + 2) == 45_u8 && bytes.read_slot(at + 3) == 45_u8 {
+        self.kind = COMMENT
+        ## `<!-->` and `<!--->` are whole comments.
+        return at + 2
+      }
+      self.kind = DECLARATION
+      return at + 2
+    }
+    if next == 63_u8 { self.kind = DECLARATION; return at + 2 }
+    at + 1
+  }
+
+  private fn read_tag_name(self: Self, bytes: Array u8, start: i64, end: i64, closing: bool) -> i64 {
+    at := start
+    while at < end && !is_space(bytes.read_slot(at)) && bytes.read_slot(at) != 47_u8 && bytes.read_slot(at) != 62_u8 { at = at + 1 }
+    self.element = text_at(bytes, start, at).to_lower()
+    self.closing = closing
+    self.is_json = false
+    self.in_string = false
+    self.kind = if at == end { TAG_START } else { IN_TAG }
+    self.attribute = ""
+    at
+  }
+
+  private fn read_in_tag(self: Self, byte: u8, at: i64) -> i64 {
+    if byte == 62_u8 {
+      self.kind = BETWEEN
+      if !self.closing && is_one_of(self.element, RAW_ELEMENTS) {
+        self.kind = RAW
+        self.in_string = false
+      }
+      self.attribute = ""
+      return at + 1
+    }
+    if !is_space(byte) && byte != 47_u8 { self.kind = ATTRIBUTE_NAME; return at }
+    at + 1
+  }
+
+  private fn read_attribute_name(self: Self, bytes: Array u8, start: i64, end: i64) -> i64 {
+    ## A name may begin with `=`.
+    at := start + 1
+    while at < end && !is_space(bytes.read_slot(at)) && bytes.read_slot(at) != 47_u8 && bytes.read_slot(at) != 62_u8 && bytes.read_slot(at) != 61_u8 { at = at + 1 }
+    self.attribute = text_at(bytes, start, at).to_lower()
+    if self.element == "meta" && self.attribute == "http-equiv" { self.is_refresh = true }
+    if at < end { self.kind = AFTER_NAME }
+    at
+  }
+
+  private fn read_before_value(self: Self, byte: u8, at: i64) -> i64 {
+    if is_space(byte) { return at + 1 }
+    if byte == 62_u8 { self.kind = IN_TAG; return at }
+    self.text = ""
+    self.url = URL_START
+    self.scheme = ""
+    if byte == 34_u8 || byte == 39_u8 {
+      self.kind = QUOTED_VALUE
+      self.quote = byte
+      return at + 1
+    }
+    self.kind = BARE_VALUE
+    at
+  }
+
+  private fn read_bare_value(self: Self, bytes: Array u8, start: i64, end: i64) -> i64 {
+    at := start
+    while at < end && !is_space(bytes.read_slot(at)) && bytes.read_slot(at) != 62_u8 { at = at + 1 }
+    self.text = text_at(bytes, start, at)
+    if at < end { self.end_value(IN_TAG) }
+    at
+  }
+
+  private fn read_quoted_value(self: Self, bytes: Array u8, start: i64, end: i64) -> i64 {
+    at := start
+    while at < end && bytes.read_slot(at) != self.quote { at = at + 1 }
+    self.text = text_at(bytes, start, at)
+    if at == end { return end }
+    self.end_value(TAG_JOINT)
+    at + 1
+  }
+
+  ## Whether the text from `start` makes a scheme of a value before it.
+  private fn completes_scheme(self: Self, bytes: Array u8, start: i64, end: i64) -> bool {
+    if self.url != URL_VALUE || !is_url_attribute(self.attribute) { return false }
+    at := start
+    while at < end && bytes.read_slot(at) != self.quote { at = at + 1 }
+    first_break(html.unescape(text_at(bytes, start, at))) == 58_u8
+  }
+
+  ## Leaves the value of an attribute.
+  private fn end_value(self: Self, kind: i32) -> void {
+    if self.element == "script" && self.attribute == "type" {
+      media_type := html.unescape(self.text).trim().to_lower()
+      self.is_json = media_type == "application/json" || media_type.ends_with("+json") || is_one_of(media_type, ["importmap", "speculationrules"])
+    }
+    self.kind = kind
+    self.attribute = ""
+    self.text = ""
+    self.url = URL_START
+    self.scheme = ""
+    self.quote = 0_u8
+  }
+
+  ## In RAW, whether the end tag of the element is at `at`.
+  private fn is_end_tag(self: Self, bytes: Array u8, at: i64, end: i64) -> bool {
+    name := __able_String_from_builtin(self.element)
+    after := at + 2 + name.len()
+    if after >= end || bytes.read_slot(at) != 60_u8 || bytes.read_slot(at + 1) != 47_u8 || self.element == "plaintext" { return false }
+    for index in 0...name.len() {
+      if (bytes.read_slot(at + 2 + index) .| 32_u8) != name.read_slot(index) { return false }
+    }
+    next := bytes.read_slot(after)
+    is_space(next) || next == 47_u8 || next == 62_u8
+  }
+
+  ## Refuses in RAW what a browser may read in two ways.
+  private fn check_raw(self: Self, bytes: Array u8, at: i64, end: i64) -> ?Misplaced {
+    if bytes.read_slot(at) != 60_u8 || self.is_end_tag(bytes, at, end) { return nil }
+    next := if at + 1 < end { bytes.read_slot(at + 1) } else { 0_u8 }
+    if self.element == "script" {
+      return if next == 33_u8 { Misplaced { at, reason: "<! cannot stand in a script: browsers may take it for a comment" } } else { nil }
+    }
+    if next == 33_u8 || is_letter(next) { return Misplaced { at, reason: `a tag cannot stand in <${self.element}>: browsers take it for text` } }
+    nil
+  }
+
+  private fn read_raw(self: Self, byte: u8, at: i64) -> i64 {
+    if self.element != "script" { return at + 1 }
+    if self.is_json {
+      if byte == 92_u8 && self.in_string { return at + 2 }
+      if byte == 34_u8 { self.in_string = !self.in_string }
+    } elsif byte == 34_u8 || byte == 39_u8 || byte == 96_u8 || byte == 47_u8 {
+      self.in_string = true
+    }
+    at + 1
+  }
+
+  ## Called at each tag of the template, after `read` of the text before it,
+  ## which ends at `end`: moves `text` into what is known of the address and
+  ## returns what is wrong with a tag here.
+  private fn settle(self: Self, bytes: Array u8, end: i64) -> ?String {
+    if self.kind == AFTER_NAME { self.kind = IN_TAG }
+    if self.kind == TAG_START && self.element == "" { return "a tag of the template cannot stand right after `<`" }
+    if self.kind == TAG_START || self.kind == ATTRIBUTE_NAME { self.kind = TAG_JOINT }
+    if self.kind == BEFORE_VALUE || self.kind == BARE_VALUE { return `the value of the attribute ${self.attribute} needs quotes` }
+    if self.kind == RAW && may_begin_tag(bytes, end) { return "a tag of the template cannot stand right after `<`" }
+    if self.kind != QUOTED_VALUE { return nil }
+    if in_number(bytes, end) { return "a tag of the template cannot stand within a character reference" }
+    text := html.unescape(self.text)
+    self.text = ""
+    if is_address_list(self.attribute) {
+      if text != "" {
+        self.url = if text.ends_with(" ") || text.ends_with(",") || text.is_blank() { URL_START } else { URL_REST }
+      }
+    } elsif is_url_attribute(self.attribute) {
+      self.follow_url(text)
+    }
+    nil
+  }
+
+  ## Follows an address over `text`.
+  private fn follow_url(self: Self, text: String) -> void {
+    if self.url == URL_REST { return }
+    if self.url == URL_ADDRESS {
+      if text.contains("?") || text.contains("#") { self.url = URL_REST }
+      return
+    }
+    seen := self.scheme + without_controls(text)
+    first_break(seen) match {
+      case 0 => {
+        self.scheme = if self.url == URL_VALUE { "" } else { seen }
+        if self.url == URL_START && seen != "" { self.url = URL_SCHEME }
+      },
+      case 58 => {
+        scheme := seen.split(":").read_slot(0).to_lower()
+        self.scheme = ""
+        ## The type of a data: address counts too, and may not be whole yet.
+        if scheme == "data" && !is_image_data(seen) || scheme == "javascript" || scheme == "vbscript" {
+          self.url = URL_REST
+          self.scheme = scheme
+        } else {
+          self.url = if (scheme == "mailto" || scheme == "tel" || scheme == "sms") && !seen.contains("?") { URL_ADDRESS } else { URL_REST }
+        }
+      },
+      case _ => {
+        self.url = URL_REST
+        self.scheme = ""
+      }
+    }
+  }
+
+  ## How a value is written here, or why none can be. `is_json` says that the
+  ## last filter is `json`.
+  private fn value_form(self: Self, is_json: bool) -> i32 | String {
+    if self.kind == BETWEEN { return AS_HTML }
+    if self.kind == RAW { return self.raw_form(is_json) }
+    if self.kind != QUOTED_VALUE { return `a value cannot stand ${place_name(self)}` }
+    name := self.attribute
+    if base_name(name) == "style" { return "a value cannot stand in a style: choose a class instead" }
+    if name.starts_with("on") { return `a value cannot stand in the script of ${name}: put it in a data- attribute and read that` }
+    if name == "srcdoc" { return "a value cannot stand in srcdoc" }
+    if self.element == "script" && name == "type" { return "a value cannot be the type of a script" }
+    if is_one_of(self.element, ANIMATIONS) && is_one_of(name, ["attributename", "to", "from", "by", "values"]) {
+      return `a value cannot stand in ${name} of <${self.element}>`
+    }
+    if self.element == "meta" && name == "http-equiv" { return "a value cannot stand in http-equiv" }
+    if self.element == "meta" && name == "content" { self.has_content = true }
+    if is_address_list(name) {
+      return if self.url == URL_START { `an address in ${name} must begin with text of the template` } else { AS_URL_PART }
+    }
+    if !is_url_attribute(name) { return AS_ESCAPED }
+    if self.scheme != "" && self.url == URL_REST { return `a value cannot stand in a ${self.scheme}: address` }
+    form := if self.url == URL_START {
+      if is_one_of(self.element, ["script", "object", "embed", "base"]) {
+        return `the address in ${name} of <${self.element}> must begin with text of the template`
+      }
+      AS_URL
+    } elsif self.url == URL_ADDRESS {
+      AS_URL_ADDRESS
+    } else {
+      AS_URL_PART
+    }
+    if self.url == URL_START || self.url == URL_SCHEME {
+      self.url = URL_VALUE
+      self.scheme = ""
+    }
+    form
+  }
+
+  private fn raw_form(self: Self, is_json: bool) -> i32 | String {
+    if self.element == "title" || self.element == "textarea" { return AS_ESCAPED }
+    if self.element != "script" { return `a value cannot stand in <${self.element}>` }
+    if !is_json { return "a value in a script must be JSON: {{ value | json }}" }
+    if self.is_json && self.in_string { return "a value cannot stand within a string of a JSON script: it is a whole JSON value" }
+    if !self.is_json && self.in_string {
+      return "a value in a script must come before the first quote and `/`: begin with const data = {{ data | json }}"
+    }
+    AS_SCRIPT
+  }
+
+  ## The place after branches that end here and in `other`; nil if they differ.
+  private fn join(self: Self, other: HtmlPlace) -> ?HtmlPlace {
+    if self.kind == BETWEEN && other.kind == BETWEEN { return html_start() }
+    joined := self.clone()
+    twin := other.clone()
+    if joined.kind == TAG_JOINT || twin.kind == TAG_JOINT {
+      if joined.kind == IN_TAG { joined.kind = TAG_JOINT }
+      if twin.kind == IN_TAG { twin.kind = TAG_JOINT }
+    }
+    if joined.kind == QUOTED_VALUE && is_address_list(joined.attribute) && joined.url != twin.url {
+      joined.url = URL_START
+      twin.url = URL_START
+    }
+    if joined.kind == QUOTED_VALUE && (joined.url != twin.url || joined.scheme != twin.scheme) {
+      ends_address := joined.url >= URL_ADDRESS && twin.url >= URL_ADDRESS && joined.scheme == twin.scheme
+      joined.url = if ends_address { URL_REST } else { URL_VALUE }
+      if !ends_address {
+        ## After javascript: in one branch no value may follow.
+        if joined.url_is_harmful() || twin.url_is_harmful() { return nil }
+        joined.scheme = ""
+      }
+      twin.url = joined.url
+      twin.scheme = joined.scheme
+    }
+    if joined.kind == RAW && !joined.is_json {
+      joined.in_string = joined.in_string || twin.in_string
+      twin.in_string = joined.in_string
+    }
+    joined.has_content = joined.has_content || twin.has_content
+    twin.has_content = joined.has_content
+    joined.is_refresh = joined.is_refresh || twin.is_refresh
+    twin.is_refresh = joined.is_refresh
+    if joined.kind == IN_TAG || joined.kind == TAG_JOINT { twin.attribute = joined.attribute }
+    if joined == twin { joined } else { nil }
+  }
+
+  private fn url_is_harmful(self: Self) -> bool { self.url == URL_REST && self.scheme != "" }
+
+  ## The place at the start of a loop's body, which also comes after its end.
+  private fn at_loop(self: Self) -> HtmlPlace {
+    place := self.clone()
+    if place.kind == IN_TAG { place.kind = TAG_JOINT }
+    if place.kind == QUOTED_VALUE && (place.url == URL_START || place.url == URL_SCHEME) && is_url_attribute(place.attribute) {
+      place.url = URL_VALUE
+      place.scheme = ""
+    }
+    if is_address_list(place.attribute) { place.url = URL_START }
+    if place.url == URL_ADDRESS { place.url = URL_REST }
+    if place.kind == RAW && place.element == "script" && !place.is_json { place.in_string = true }
+    place
+  }
+
+  private fn clone(self: Self) -> HtmlPlace {
+    HtmlPlace {
+      kind: self.kind, element: self.element, closing: self.closing, attribute: self.attribute, quote: self.quote,
+      text: self.text, url: self.url, scheme: self.scheme, is_json: self.is_json, is_refresh: self.is_refresh,
+      has_content: self.has_content, in_string: self.in_string
+    }
+  }
+}
+
+## What the text of a template does wrong, and at which byte.
+private struct Misplaced { at: i64, reason: String }
+
+private fn ends_comment(bytes: Array u8, at: i64, end: i64) -> bool {
+  at + 2 < end && bytes.read_slot(at) == 45_u8 && bytes.read_slot(at + 1) == 45_u8 && bytes.read_slot(at + 2) == 62_u8
+}
+
+## Whether the bytes before `end` are `<`, `</` or `</name`.
+private fn may_begin_tag(bytes: Array u8, end: i64) -> bool {
+  at := end
+  while at > 0 && is_letter(bytes.read_slot(at - 1)) { at = at - 1 }
+  if at > 0 && bytes.read_slot(at - 1) == 47_u8 { at = at - 1 } elsif at < end { return false }
+  at > 0 && bytes.read_slot(at - 1) == 60_u8
+}
+
+## Whether the bytes before `end` begin a reference such as `&#58`.
+private fn in_number(bytes: Array u8, end: i64) -> bool {
+  at := end
+  while at > 0 && (is_letter(bytes.read_slot(at - 1)) || (bytes.read_slot(at - 1) >= 48_u8 && bytes.read_slot(at - 1) <= 57_u8)) { at = at - 1 }
+  at > 1 && bytes.read_slot(at - 1) == 35_u8 && bytes.read_slot(at - 2) == 38_u8
+}
+
+## `text` as browsers read an address: without tabs and line breaks, and
+## without spaces and control chars at its start.
+private fn without_controls(text: String) -> String {
+  kept := text.filter { char => char != '\t' && char != '\n' && char != '\r' }
+  start := 0_i64
+  bytes := __able_String_from_builtin(kept)
+  while start < bytes.len() && bytes.read_slot(start) <= 32_u8 { start = start + 1 }
+  text_at(bytes, start, bytes.len())
+}
+
+## The first of `:/?#\\` in an address, as a byte, or 0.
+private fn first_break(address: String) -> u8 {
+  for byte in __able_String_from_builtin(address) {
+    if byte == 58_u8 || byte == 47_u8 || byte == 63_u8 || byte == 35_u8 || byte == 92_u8 { return byte }
+  }
+  0_u8
+}
+
+private fn is_image_data(address: String) -> bool {
+  lower := address.to_lower()
+  lower.starts_with("data:image/") && !lower.starts_with("data:image/svg") && lower.contains(",")
+}
+
+private SAFE_SCHEMES := ["http", "https", "mailto", "tel", "sms", "ftp"]
+
+## Whether a browser that follows `address` runs no script: it has no scheme or
+## a known one.
+private fn is_safe_address(address: String) -> bool {
+  seen := without_controls(address)
+  colon := __able_String_from_builtin(seen)
+  for index in 0...colon.len() {
+    byte := colon.read_slot(index)
+    if byte == 47_u8 || byte == 63_u8 || byte == 35_u8 { return true }
+    if byte == 58_u8 { return is_one_of(text_at(colon, 0, index).to_lower(), SAFE_SCHEMES) || is_image_data(seen) }
+  }
+  true
+}

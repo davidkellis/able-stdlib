@@ -60,7 +60,7 @@ fn main() -> !void {
 - A path parameter takes a `Path` or a `String`; `dir / "name"` joins.
 - `with_...` functions close or remove what they open when their block ends.
 
-[examples](examples) has twenty-five small programs, from a word count to a web
+[examples](examples) has twenty-six small programs, from a word count to a web
 crawler; each ends with what it prints. `able run examples/todo.able` runs one.
 
 ## Imports
@@ -91,6 +91,7 @@ needs no import. [docs/collections.md](docs/collections.md) says which is which.
 | `collections.*` | `array`, `hash_map`, `hash_set`, `deque`, `queue`, `heap`, `linked_list`, `bit_set`, `tree_map`, `tree_set`, `ordered_map`, `lru_cache`, `counter`, `union_find`, `lazy_seq`; persistent `vector`, `list`, `persistent_map` (and `PersistentSet`), `persistent_queue`, `persistent_sorted_map`, `persistent_sorted_set` | [collections](docs/collections.md) |
 | `text.string` | search, trim, case, split, wrap, pad; chars and graphemes are named | [strings](docs/strings.md) |
 | `text.format` | numbers as text: digits, padding, bases, `1,234.50` | |
+| `text.html`, `text.template` | escaping; templates that write each value as its place in the page needs | [html](docs/html.md) |
 | `text.regex` | regular expressions in linear time, named groups, replacement | [regex](docs/regex.md) |
 | `numbers.*` | exact decimals for money (`decimal`), `bigint`, `biguint`, `rational`; `parse`, `float`, `bounds` | [numbers](docs/numbers.md) |
 | `math.stats` | mean, median, quantiles, deviation, correlation, linear fit, histogram | [numbers](docs/numbers.md) |

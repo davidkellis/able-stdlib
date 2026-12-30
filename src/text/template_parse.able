@@ -1,0 +1,472 @@
+package template
+
+import able.collections.array
+import able.collections.hash_map
+import able.core.interfaces.{Error}
+import able.json
+import able.json.{JsonNull, JsonValue}
+import able.kernel.{Array, HashMap, __able_String_from_builtin}
+import able.text.html.{Html}
+import able.text.string.{String}
+
+## A template as it is run.
+private struct Program {
+  name: String,
+  is_html: bool,
+  source: Array u8,
+  nodes: Array Node,
+  ## How many loop variables can exist at once.
+  locals: i64
+}
+
+private union Node = TextNode | ValueNode | IfNode | ForNode | IncludeNode
+
+private struct TextNode { bytes: Array u8 }
+private struct ValueNode { value: Expr, form: i32, at: i64 }
+private struct IfNode { branches: Array Branch, otherwise: Array Node }
+private struct Branch { condition: Expr, body: Array Node }
+## The variables are in the slots `slot` and, for the index, `slot + 1`.
+private struct ForNode { items: Expr, slot: i64, body: Array Node, otherwise: Array Node, at: i64 }
+private struct IncludeNode { program: Program, data: ?Expr, at: i64 }
+
+private union Expr = Constant | Path | Not | Logic | Compare | Filtered
+
+private struct Constant { value: JsonValue }
+## Fields and indexes from a loop variable or, with slot -1, from the data.
+private struct Path { slot: i64, names: Array String, at: i64 }
+private struct Not { operand: Expr }
+private struct Logic { is_and: bool, left: Expr, right: Expr }
+private struct Compare { operator: String, left: Expr, right: Expr, at: i64 }
+private struct Filtered { operand: Expr, name: String, filter: Filter, at: i64 }
+
+private struct Filter { to_json: ?(JsonValue -> !JsonValue), to_html: ?(JsonValue -> !Html) }
+
+## What ended the nodes that were read: the word of the tag, or the text itself.
+private END_OF_TEXT := ""
+
+private fn parse_program(set: Templates, name: String, source: String) -> !Program {
+  bytes := __able_String_from_builtin(source)
+  program := Program { name, is_html: set.is_html, source: bytes, nodes: [], locals: 0 }
+  parser := Parser { set, program, bytes, at: 0, tag_at: 0, place: html_start(), names: [], trims: false }
+  word := parser.nodes(program.nodes)!
+  if word != END_OF_TEXT { return parser.fail(parser.tag_at, `{{ ${word} }} without {{ if }} or {{ for }}`) }
+  if set.is_html && parser.place.kind != BETWEEN {
+    return parser.fail(bytes.len(), `the template ends ${place_name(parser.place)}, but must end between tags`)
+  }
+  program
+}
+
+private struct Parser {
+  set: Templates,
+  program: Program,
+  bytes: Array u8,
+  at: i64,
+  ## Where the tag being read begins.
+  tag_at: i64,
+  place: HtmlPlace,
+  ## The loop variables in reach, by slot.
+  names: Array String,
+  ## Whether the last tag removes the white space after it.
+  trims: bool
+}
+
+private RESERVED := ["if", "elsif", "else", "end", "for", "in", "include", "with", "true", "false", "nil", "this"]
+
+methods Parser {
+  private fn fail(self: Self, at: i64, reason: String) -> TemplateError { error_at(self.program, at, reason, nil) }
+
+  private fn peek(self: Self, ahead: i64) -> u8 {
+    if self.at + ahead < self.bytes.len() { self.bytes.read_slot(self.at + ahead) } else { 0_u8 }
+  }
+
+  private fn skip_space(self: Self) -> void { while is_space(self.peek(0)) { self.at = self.at + 1 } }
+
+  ## Appends nodes to `out` up to a tag that ends them, whose word it returns
+  ## with the cursor after it.
+  private fn nodes(self: Self, out: Array Node) -> !String {
+    loop {
+      if !self.text(out)! { return END_OF_TEXT }
+      self.skip_space()
+      if self.peek(0) == 35_u8 {
+        self.comment()!
+        continue
+      }
+      start := self.at
+      word := self.word()
+      word match {
+        case "if" => out.push(self.if_node()!),
+        case "for" => out.push(self.for_node()!),
+        case "include" => out.push(self.include_node(start)!),
+        case "elsif" => { return word },
+        case "else" => { return word },
+        case "end" => { return word },
+        case _ => {
+          self.at = start
+          out.push(self.value_node(start)!)
+        }
+      }
+    }
+  }
+
+  ## Reads the text up to the next tag and the braces that open it. False at
+  ## the end of the template.
+  private fn text(self: Self, out: Array Node) -> !bool {
+    bytes := self.bytes
+    count := bytes.len()
+    if self.trims { self.skip_space() }
+    self.trims = false
+    start := self.at
+    tag := start
+    while tag < count && !(bytes.read_slot(tag) == 123_u8 && tag + 1 < count && bytes.read_slot(tag + 1) == 123_u8) { tag = tag + 1 }
+    self.tag_at = tag
+    self.at = if tag < count { tag + 2 } else { tag }
+    end := tag
+    if tag < count && self.peek(0) == 45_u8 {
+      self.at = self.at + 1
+      while end > start && is_space(bytes.read_slot(end - 1)) { end = end - 1 }
+    }
+    if self.set.is_html {
+      self.place.read(bytes, start, end) match {
+        case nil => {},
+        case Misplaced { at, reason } => { return self.fail(at, reason) }
+      }
+    }
+    if end > start { out.push(TextNode { bytes: bytes.slice(start, end)!! }) }
+    if tag == count { return false }
+    if self.set.is_html {
+      self.place.settle(bytes, end) match {
+        case nil => {},
+        case reason: String => { return self.fail(tag, reason) }
+      }
+    }
+    true
+  }
+
+  ## Reads the braces that close a tag.
+  private fn close(self: Self) -> !void {
+    self.skip_space()
+    if self.peek(0) == 45_u8 && self.peek(1) == 125_u8 {
+      self.trims = true
+      self.at = self.at + 1
+    }
+    if self.peek(0) != 125_u8 || self.peek(1) != 125_u8 { return self.unexpected("}}") }
+    self.at = self.at + 2
+    void
+  }
+
+  private fn unexpected(self: Self, wanted: String) -> TemplateError {
+    if self.at >= self.bytes.len() { return self.fail(self.tag_at, "this tag has no }}") }
+    self.fail(self.at, `expected ${wanted}`)
+  }
+
+  private fn comment(self: Self) -> !void {
+    while self.at < self.bytes.len() && !(self.peek(0) == 125_u8 && self.peek(1) == 125_u8) { self.at = self.at + 1 }
+    if self.bytes.read_slot(self.at - 1) == 45_u8 { self.at = self.at - 1 }
+    self.close()
+  }
+
+  ## Reads a name; empty when there is none.
+  private fn word(self: Self) -> String {
+    start := self.at
+    if is_letter(self.peek(0)) || self.peek(0) == 95_u8 {
+      while is_name_byte(self.peek(0)) { self.at = self.at + 1 }
+    }
+    text_at(self.bytes, start, self.at)
+  }
+
+  ## Continues after a branch from where it and the others end.
+  private fn join(self: Self, other: HtmlPlace, at: i64) -> !void {
+    if !self.set.is_html { return void }
+    self.place.join(other) match {
+      case joined: HtmlPlace => { self.place = joined },
+      case nil => {
+        here := place_name(self.place)
+        there := place_name(other)
+        return self.fail(at, if here == there { `it leaves the HTML ${here} in different states` } else { `one way through it ends ${here}, another ${there}` })
+      }
+    }
+    void
+  }
+
+  ## ---- Tags ----
+
+  private fn value_node(self: Self, at: i64) -> !Node {
+    if self.peek(0) == 125_u8 { return self.fail(self.tag_at, "this tag is empty") }
+    value := self.expression()!
+    makes_html := false
+    is_json := false
+    value match {
+      case Filtered { operand, name, filter } => {
+        makes_html = filter.to_html != nil
+        is_json = name == "json"
+        self.no_html(operand)!
+      },
+      case _ => self.no_html(value)!
+    }
+    self.close()!
+    if !self.set.is_html { return ValueNode { value, form: AS_TEXT, at } }
+    self.place.value_form(is_json) match {
+      case reason: String => self.fail(self.tag_at, reason),
+      case form: i32 => {
+        if makes_html && form != AS_HTML && form != AS_ESCAPED { return self.fail(self.tag_at, "HTML cannot stand in an address or a script") }
+        ValueNode { value, form, at }
+      }
+    }
+  }
+
+  private fn if_node(self: Self) -> !Node {
+    opened := self.tag_at
+    node := IfNode { branches: [], otherwise: [] }
+    before := self.place.clone()
+    ends: Array HtmlPlace := []
+    word := "elsif"
+    while word == "elsif" {
+      condition := self.expression()!
+      self.no_html(condition)!
+      self.close()!
+      self.place = before.clone()
+      body: Array Node := []
+      word = self.nodes(body)!
+      ends.push(self.place)
+      node.branches.push(Branch { condition, body })
+    }
+    self.place = before
+    if word == "else" {
+      self.close()!
+      word = self.nodes(node.otherwise)!
+    }
+    self.end_of(word, "if", opened)!
+    for place in ends { self.join(place, opened)! }
+    node
+  }
+
+  ## Reads the rest of `{{ end }}`.
+  private fn end_of(self: Self, word: String, opener: String, opened: i64) -> !void {
+    if word == END_OF_TEXT { return self.fail(opened, `this {{ ${opener} }} has no {{ end }}`) }
+    if word != "end" { return self.fail(self.tag_at, `{{ ${word} }} cannot stand here: expected {{ end }}`) }
+    self.close()
+  }
+
+  private fn for_node(self: Self) -> !Node {
+    opened := self.tag_at
+    slot := self.names.len()
+    self.variable()!
+    self.skip_space()
+    if self.peek(0) == 44_u8 {
+      self.at = self.at + 1
+      self.variable()!
+    } else {
+      self.names.push("")
+    }
+    self.skip_space()
+    if self.word() != "in" { return self.unexpected("`in`: {{ for item in items }}") }
+    item := self.names.read_slot(slot)
+    index := self.names.read_slot(slot + 1)
+    ## The variables do not exist yet in what is looped over.
+    self.names.pop()
+    self.names.pop()
+    at := self.at
+    items := self.expression()!
+    self.no_html(items)!
+    self.close()!
+    self.names.push(item)
+    self.names.push(index)
+    if self.names.len() > self.program.locals { self.program.locals = self.names.len() }
+    before := self.place.clone()
+    node := ForNode { items, slot, body: [], otherwise: [], at }
+    start := if self.set.is_html { self.place.at_loop() } else { before }
+    self.place = start.clone()
+    word := self.nodes(node.body)!
+    self.names.pop()
+    self.names.pop()
+    self.join(start, opened)!
+    after := self.place
+    self.place = before
+    if word == "else" {
+      self.close()!
+      word = self.nodes(node.otherwise)!
+    }
+    self.end_of(word, "for", opened)!
+    self.join(after, opened)!
+    node
+  }
+
+  private fn variable(self: Self) -> !void {
+    self.skip_space()
+    at := self.at
+    name := self.word()
+    if name == "" { return self.unexpected("a name: {{ for item in items }}") }
+    if is_one_of(name, RESERVED) { return self.fail(at, `\`${name}\` cannot be the name of a variable`) }
+    self.names.push(name)
+    void
+  }
+
+  private fn include_node(self: Self, at: i64) -> !Node {
+    self.skip_space()
+    name_at := self.at
+    if self.peek(0) != 34_u8 { return self.unexpected("the name of a template in quotes") }
+    name := `${self.literal()!}`
+    self.skip_space()
+    data: ?Expr := nil
+    if self.word() == "with" {
+      value := self.expression()!
+      self.no_html(value)!
+      data = value
+    }
+    self.close()!
+    if self.set.is_html && self.place.kind != BETWEEN {
+      return self.fail(self.tag_at, `a template cannot be included ${place_name(self.place)}, only between tags`)
+    }
+    if name == self.program.name && name != "" { return IncludeNode { program: self.program, data, at } }
+    self.set.programs.get(name) match {
+      case program: Program => IncludeNode { program, data, at },
+      case nil => self.fail(name_at, `there is no template "${name}" in the set yet`)
+    }
+  }
+
+  ## ---- Expressions ----
+
+  private fn expression(self: Self) -> !Expr {
+    left := self.conjunction()!
+    while self.operator("||") { left = Logic { is_and: false, left, right: self.conjunction()! } }
+    left
+  }
+
+  private fn conjunction(self: Self) -> !Expr {
+    left := self.comparison()!
+    while self.operator("&&") { left = Logic { is_and: true, left, right: self.comparison()! } }
+    left
+  }
+
+  private fn comparison(self: Self) -> !Expr {
+    left := self.unary()!
+    self.skip_space()
+    at := self.at
+    for operator in ["==", "!=", "<=", ">=", "<", ">"] {
+      if self.operator(operator) { return Compare { operator, left, right: self.unary()!, at } }
+    }
+    left
+  }
+
+  private fn unary(self: Self) -> !Expr {
+    self.skip_space()
+    if self.peek(0) == 33_u8 && self.peek(1) != 61_u8 {
+      self.at = self.at + 1
+      return Not { operand: self.unary()! }
+    }
+    value := self.primary()!
+    self.skip_space()
+    while self.peek(0) == 124_u8 && self.peek(1) != 124_u8 {
+      self.at = self.at + 1
+      self.skip_space()
+      at := self.at
+      name := self.word()
+      if name == "" { return self.unexpected("the name of a filter") }
+      self.set.filters.get(name) match {
+        case nil => { return self.fail(at, `there is no filter "${name}"`) },
+        case filter: Filter => { value = Filtered { operand: value, name, filter, at } }
+      }
+      self.skip_space()
+    }
+    value
+  }
+
+  private fn primary(self: Self) -> !Expr {
+    self.skip_space()
+    byte := self.peek(0)
+    if byte == 40_u8 {
+      self.at = self.at + 1
+      value := self.expression()!
+      if !self.operator(")") { return self.unexpected("`)`") }
+      return value
+    }
+    if byte == 34_u8 || byte == 45_u8 || is_digit(byte) { return Constant { value: self.literal()! } }
+    at := self.at
+    name := self.word()
+    names: Array String := []
+    slot := -1_i64
+    name match {
+      case "" => { return self.unexpected("a value") },
+      case "true" => { return Constant { value: true } },
+      case "false" => { return Constant { value: false } },
+      case "nil" => { return Constant { value: JsonNull } },
+      case "this" => {},
+      case _ => {
+        if is_one_of(name, RESERVED) { return self.fail(at, `expected a value, not \`${name}\`; a field of that name is this.${name}`) }
+        slot = self.names.len() - 1
+        while slot >= 0 && self.names.read_slot(slot) != name { slot = slot - 1 }
+        if slot < 0 { names.push(name) }
+      }
+    }
+    while self.peek(0) == 46_u8 {
+      self.at = self.at + 1
+      start := self.at
+      while is_name_byte(self.peek(0)) { self.at = self.at + 1 }
+      if self.at == start { return self.unexpected("the name of a field") }
+      names.push(text_at(self.bytes, start, self.at))
+    }
+    Path { slot, names, at }
+  }
+
+  ## Reads a string in double quotes or a number, both as JSON has them.
+  private fn literal(self: Self) -> !JsonValue {
+    start := self.at
+    if self.peek(0) == 34_u8 {
+      self.at = self.at + 1
+      while self.at < self.bytes.len() && self.peek(0) != 34_u8 { self.at = self.at + (if self.peek(0) == 92_u8 { 2_i64 } else { 1_i64 }) }
+      if self.at >= self.bytes.len() { return self.fail(start, "this string has no end") }
+      self.at = self.at + 1
+    } else {
+      self.at = self.at + 1
+      while is_digit(self.peek(0)) || (self.peek(0) == 46_u8 && is_digit(self.peek(1))) { self.at = self.at + 1 }
+    }
+    json.parse(text_at(self.bytes, start, self.at)) match {
+      case _: Error => self.fail(start, if self.bytes.read_slot(start) == 34_u8 { "this string has an unknown escape or a line break" } else { "expected a number" }),
+      case value: JsonValue => value
+    }
+  }
+
+  ## Reads `text` if it comes next.
+  private fn operator(self: Self, text: String) -> bool {
+    self.skip_space()
+    wanted := __able_String_from_builtin(text)
+    for index in 0...wanted.len() { if self.peek(index) != wanted.read_slot(index) { return false } }
+    self.at = self.at + wanted.len()
+    true
+  }
+
+  ## Refuses a filter that makes HTML where its result is no longer inserted.
+  private fn no_html(self: Self, value: Expr) -> !void {
+    value match {
+      case _: Constant => {},
+      case _: Path => {},
+      case Not { operand } => self.no_html(operand)!,
+      case Logic { left, right } => { self.no_html(left)!; self.no_html(right)! },
+      case Compare { left, right } => { self.no_html(left)!; self.no_html(right)! },
+      case Filtered { operand, name, filter, at } => {
+        if filter.to_html != nil { return self.fail(at, `"${name}" makes HTML, so it must be the last thing in {{ value | ${name} }}`) }
+        self.no_html(operand)!
+      }
+    }
+    void
+  }
+}
+
+private fn is_digit(byte: u8) -> bool { byte >= 48_u8 && byte <= 57_u8 }
+
+private fn is_name_byte(byte: u8) -> bool { is_letter(byte) || is_digit(byte) || byte == 95_u8 }
+
+private fn error_at(program: Program, at: i64, reason: String, cause: ?Error) -> TemplateError {
+  line := 1_i64
+  column := 1_i64
+  for index in 0...at {
+    byte := program.source.read_slot(index)
+    if byte == 10_u8 {
+      line = line + 1
+      column = 1
+    } elsif byte < 128_u8 || byte >= 192_u8 {
+      column = column + 1
+    }
+  }
+  TemplateError { reason, template: program.name, line, column, cause }
+}

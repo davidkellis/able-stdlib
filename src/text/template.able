@@ -1,0 +1,150 @@
+package template
+
+## Templates for HTML pages, mails and other texts.
+##
+##     page := Template.html("<h1>{{ title }}</h1>{{ for item in items }}<p>{{ item.name }}{{ end }}")!
+##     page.render(JsonObject.new().with("title", "Fish & Chips").with("items", items))!
+##
+## The data is any type with `ToJson`. A template is checked when it is made:
+## its syntax, the names of its filters, and in HTML that every value stands
+## where it can be written safely. Values are escaped as their place needs: as
+## text, in an attribute, in an address, or as JSON in a script.
+##
+## | Tag | |
+## |---|---|
+## | `{{ user.name }}` | the value of a field; `list.0` is an element |
+## | `{{ price \| money }}` | the value after a filter |
+## | `{{ if a && !b }}` `{{ elsif c == 1 }}` `{{ else }}` `{{ end }}` | |
+## | `{{ for item in items }}` ... `{{ else }}` when there are none ... `{{ end }}` | |
+## | `{{ for item, index in items }}` | `index` from 0; for an object `value, key` |
+## | `{{ include "row" }}`, `{{ include "row" with item }}` | another template of the set |
+## | `{{ # a comment }}` | |
+##
+## `{{-` and `-}}` remove the white space before and after the tag.
+##
+## This file has the public types; template_parse.able reads templates,
+## template_html.able follows the HTML around values and template_render.able
+## fills templates in.
+
+import able.collections.array
+import able.collections.hash_map
+import able.core.interfaces.{Error}
+import able.json.{FromJson, JsonValue, ToJson}
+import able.kernel.{Array, HashMap}
+import able.text.html.{Html}
+import able.text.string.{String}
+
+## A mistake in a template, or data that does not fit it.
+struct TemplateError {
+  reason: String,
+  ## The name of the template in its set; empty for a template without a set.
+  template: String,
+  ## Where in the template, counted from 1, columns in chars. Both are 0 for
+  ## a mistake outside a template.
+  line: i64,
+  column: i64,
+  ## The error of a filter.
+  cause: ?Error
+}
+
+impl Error for TemplateError {
+  fn message(self: Self) -> String {
+    if self.line == 0 { return self.reason }
+    name := if self.template == "" { "template" } else { `template "${self.template}"` }
+    `${name} line ${self.line}, column ${self.column}: ${self.reason}`
+  }
+  fn cause(self: Self) -> ?Error { self.cause }
+}
+
+private fn misuse(reason: String) -> TemplateError { TemplateError { reason, template: "", line: 0, column: 0, cause: nil } }
+
+## A template that has been read and checked. It does not change, so any number
+## of tasks can use it.
+struct Template {
+  program: Program,
+  slots: HashMap String Html
+}
+
+methods Template {
+  ## Reads a template for HTML. The text must begin and end between tags. O(n).
+  fn html(source: String) -> !Template { Templates.html().add("", source) }
+
+  ## Reads a template for plain text, in which nothing is escaped. O(n).
+  fn text(source: String) -> !Template { Templates.text().add("", source) }
+
+  ## Fills the template in. Returns `TemplateError` for a field that the data
+  ## does not have, a value that is no text, and the error of a filter.
+  ## `null` is written as nothing. O(length of the result).
+  fn render<T: ToJson>(self: Self, data: T) -> !String { render_program(self, data.to_json()) }
+
+  ## `render`, for a page that is put into another with `with_html`. Raises for
+  ## a template of plain text.
+  fn render_html<T: ToJson>(self: Self, data: T) -> !Html {
+    if !self.program.is_html { raise misuse("render_html needs a template made by Template.html or Templates.html") }
+    Html.trusted(render_program(self, data.to_json())!)
+  }
+
+  ## This template with `html` as the value of `name`, which is inserted
+  ## between tags as it is: `layout.with_html("body", page)`. It goes before a
+  ## field of the data with that name, also in included templates. O(n) in such
+  ## values.
+  fn with_html(self: Self, name: String, html: Html) -> Template {
+    slots: HashMap String Html := HashMap.new()
+    for { key, value } in self.slots { slots.set(key, value) }
+    slots.set(name, html)
+    Template { program: self.program, slots }
+  }
+}
+
+## Templates that include each other by name, with filters of your own. Set it
+## up before use: filters first, then each template after those it includes.
+struct Templates {
+  is_html: bool,
+  programs: HashMap String Program,
+  filters: HashMap String Filter
+}
+
+methods Templates {
+  ## An empty set of templates for HTML.
+  fn html() -> Templates { Templates { is_html: true, programs: HashMap.new(), filters: built_in_filters() } }
+
+  ## An empty set of templates for plain text.
+  fn text() -> Templates { Templates { is_html: false, programs: HashMap.new(), filters: built_in_filters() } }
+
+  ## Adds a filter, a function that `{{ value | name }}` calls:
+  ## `pages.filter("money") { cents: i64 => ... }`. What it returns is escaped
+  ## as any value. Raises when there is one of that name; `json` is built in.
+  fn filter<A: FromJson, B: ToJson>(self: Self, name: String, apply: A -> !B) -> void {
+    self.add_filter(name, Filter {
+      to_json: { json: JsonValue => apply(A.from_json(json)!) match { case error: Error => error, case made: B => made.to_json() } },
+      to_html: nil
+    })
+  }
+
+  ## Adds a filter that makes HTML, which is inserted as it is:
+  ## `pages.html_filter("markdown") { text: String => Html.trusted(...) }`.
+  fn html_filter<A: FromJson>(self: Self, name: String, apply: A -> !Html) -> void {
+    self.add_filter(name, Filter { to_json: nil, to_html: { json: JsonValue => apply(A.from_json(json)!) } })
+  }
+
+  private fn add_filter(self: Self, name: String, filter: Filter) -> void {
+    if self.filters.get(name) != nil { raise misuse(`there is a filter "${name}" already`) }
+    self.filters.set(name, filter)
+  }
+
+  ## Reads a template and adds it under `name`, in place of one with that name.
+  ## It can include those added before, and itself. O(n).
+  fn add(self: Self, name: String, source: String) -> !Template {
+    program := parse_program(self, name, source)!
+    if name != "" { self.programs.set(name, program) }
+    Template { program, slots: HashMap.new() }
+  }
+
+  ## The template added as `name`; `TemplateError` when there is none. O(1).
+  fn get(self: Self, name: String) -> !Template {
+    self.programs.get(name) match {
+      case nil => misuse(`there is no template "${name}"`),
+      case program: Program => Template { program, slots: HashMap.new() }
+    }
+  }
+}

@@ -1,0 +1,295 @@
+package template
+
+import able.collections.array
+import able.collections.hash_map
+import able.core.interfaces.{Error}
+import able.encoding.url
+import able.json
+import able.json.{JsonArray, JsonNull, JsonObject, JsonValue}
+import able.kernel.{Array, HashMap, __able_String_from_builtin}
+import able.numbers.bigint.{BigInt}
+import able.numbers.decimal.{Decimal}
+import able.numbers.parse
+import able.text.html
+import able.text.html.{Html}
+import able.text.string.{String}
+
+## Templates that include each other deeper than this do so without end.
+private DEEPEST_INCLUDE := 200_i64
+
+private fn built_in_filters() -> HashMap String Filter {
+  filters: HashMap String Filter := HashMap.new()
+  filters.set("json", Filter { to_json: { value: JsonValue => json.encode(value)! }, to_html: nil })
+  filters
+}
+
+private fn render_program(template: Template, data: JsonValue) -> !String {
+  out: Array u8 := Array.with_capacity(template.program.source.len() * 2)
+  run_program(template.program, data, template.slots, 0, out)!
+  String.from_bytes_unchecked(out)
+}
+
+private fn run_program(program: Program, data: JsonValue, slots: HashMap String Html, depth: i64, out: Array u8) -> !void {
+  locals: Array JsonValue := []
+  for _ in 0...program.locals { locals.push(JsonNull) }
+  Run { program, data, slots, locals, depth, out }.nodes(program.nodes)
+}
+
+## One template being filled in.
+private struct Run {
+  program: Program,
+  data: JsonValue,
+  slots: HashMap String Html,
+  locals: Array JsonValue,
+  depth: i64,
+  out: Array u8
+}
+
+methods Run {
+  private fn fail(self: Self, at: i64, reason: String) -> TemplateError { error_at(self.program, at, reason, nil) }
+
+  private fn nodes(self: Self, nodes: Array Node) -> !void {
+    for node: Node in nodes {
+      node match {
+        case TextNode { bytes } => self.out.push_all(bytes),
+        case value: ValueNode => self.value(value)!,
+        case IfNode { branches, otherwise } => {
+          chosen := otherwise
+          for { condition, body } in branches {
+            if is_true(self.evaluate(condition, true)!) {
+              chosen = body
+              break
+            }
+          }
+          self.nodes(chosen)!
+        },
+        case each: ForNode => self.each(each)!,
+        case IncludeNode { program, data, at } => {
+          if self.depth == DEEPEST_INCLUDE { return self.fail(at, `the templates include each other more than ${DEEPEST_INCLUDE} deep`) }
+          passed := data match { case nil => self.data, case value: Expr => self.evaluate(value, false)! }
+          run_program(program, passed, self.slots, self.depth + 1, self.out)!
+        }
+      }
+    }
+    void
+  }
+
+  private fn each(self: Self, node: ForNode) -> !void {
+    count := 0_i64
+    self.evaluate(node.items, false)! match {
+      case JsonNull => {},
+      case JsonArray { items } => {
+        for item in items {
+          self.locals.write_slot(node.slot, item)
+          self.locals.write_slot(node.slot + 1, count)
+          self.nodes(node.body)!
+          count = count + 1
+        }
+      },
+      case JsonObject { entries } => {
+        for { key, value } in entries {
+          self.locals.write_slot(node.slot, value)
+          self.locals.write_slot(node.slot + 1, key)
+          self.nodes(node.body)!
+          count = count + 1
+        }
+      },
+      case other => { return self.fail(node.at, `cannot loop over ${kind_of(other)}`) }
+    }
+    if count == 0 { self.nodes(node.otherwise) } else { void }
+  }
+
+  ## ---- Values ----
+
+  private fn value(self: Self, node: ValueNode) -> !void {
+    self.html_of(node.value) match {
+      case error: Error => { return error },
+      case found: Html => { return self.write_html(node, found) },
+      case nil => {}
+    }
+    text := self.evaluate(node.value, false)! match {
+      case JsonNull => "",
+      case found: JsonArray => { return self.no_text(node.at, found) },
+      case found: JsonObject => { return self.no_text(node.at, found) },
+      case found => `${found}`
+    }
+    self.write(node.form match {
+      case 0 => text,
+      case 3 => html.escape(if is_safe_address(text) { text } else { "about:invalid" }),
+      case 4 => url.encode(text),
+      case 5 => url.encode(text).replace("%40", "@").replace("%2B", "+"),
+      case 6 => for_script(text),
+      case _ => html.escape(text)
+    })
+  }
+
+  private fn no_text(self: Self, at: i64, found: JsonValue) -> TemplateError {
+    self.fail(at, `${kind_of(found)} has no text: loop over it, name a field or use | json`)
+  }
+
+  ## The value if it is HTML: from `with_html` or a filter that makes it.
+  private fn html_of(self: Self, value: Expr) -> !(?Html) {
+    value match {
+      case Path { slot, names } => if slot < 0 && names.len() == 1 { self.slots.get(names.read_slot(0)) } else { nil },
+      case Filtered { operand, name, filter, at } => filter.to_html match {
+        case nil => nil,
+        case apply => {
+          input := self.evaluate(operand, false)!
+          apply(input) match {
+            case error: Error => self.filter_failed(name, at, error),
+            case made: Html => made
+          }
+        }
+      },
+      case _ => nil
+    }
+  }
+
+  private fn write_html(self: Self, node: ValueNode, value: Html) -> !void {
+    if node.form == AS_HTML || node.form == AS_TEXT {
+      self.write(value.source)
+    } elsif node.form == AS_ESCAPED {
+      self.write(html.escape(value.source))
+    } else {
+      return self.fail(node.at, "HTML cannot stand in an address or a script")
+    }
+    void
+  }
+
+  private fn write(self: Self, text: String) -> void { self.out.push_all(__able_String_from_builtin(text)) }
+
+  private fn filter_failed(self: Self, name: String, at: i64, error: Error) -> TemplateError {
+    error_at(self.program, at, `"${name}" failed: ${error.message()}`, error)
+  }
+
+  ## The value of an expression. Where `may_lack` is set, as in a condition, a
+  ## field that does not exist is null.
+  private fn evaluate(self: Self, value: Expr, may_lack: bool) -> !JsonValue {
+    value match {
+      case constant: Constant => constant.value,
+      case path: Path => self.look_up(path, may_lack),
+      case Not { operand } => !is_true(self.evaluate(operand, true)!),
+      case Logic { is_and, left, right } => {
+        first := self.evaluate(left, true)!
+        if is_true(first) == is_and { self.evaluate(right, may_lack) } else { first }
+      },
+      case Compare { operator, left, right, at } => self.compare(operator, self.evaluate(left, true)!, self.evaluate(right, true)!, at),
+      case Filtered { operand, name, filter, at } => {
+        input := self.evaluate(operand, false)!
+        filter.to_json match {
+          case nil => JsonNull,
+          case apply => apply(input) match {
+            case error: Error => self.filter_failed(name, at, error),
+            case result: JsonValue => result
+          }
+        }
+      }
+    }
+  }
+
+  private fn look_up(self: Self, path: Path, may_lack: bool) -> !JsonValue {
+    found: JsonValue := if path.slot >= 0 { self.locals.read_slot(path.slot) } else { self.data }
+    for index in 0...path.names.len() {
+      name := path.names.read_slot(index)
+      next: ?JsonValue := found match {
+        case JsonObject { entries } => entries.get(name),
+        case JsonArray { items } => element(items, name),
+        case _ => nil
+      }
+      next match {
+        case value: JsonValue => { found = value },
+        case nil => {
+          if index == 0 && path.slot < 0 && self.slots.get(name) != nil { return true }
+          if may_lack { return JsonNull }
+          return self.fail(path.at, found match {
+            case _: JsonObject => `there is no field "${name}"`,
+            case _: JsonArray => `there is no element "${name}"`,
+            case _ => `cannot take "${name}" of ${kind_of(found)}`
+          })
+        }
+      }
+    }
+    found
+  }
+
+  private fn compare(self: Self, operator: String, left: JsonValue, right: JsonValue, at: i64) -> !JsonValue {
+    order := order_of(left, right)
+    if operator == "==" || operator == "!=" {
+      equal := order match { case nil => left == right, case found: Ordering => found == Equal }
+      return equal == (operator == "==")
+    }
+    order match {
+      case nil => self.fail(at, `cannot order ${kind_of(left)} and ${kind_of(right)}`),
+      case found: Ordering => operator match {
+        case "<" => found == Less,
+        case "<=" => found != Greater,
+        case ">" => found == Greater,
+        case _ => found != Less
+      }
+    }
+  }
+}
+
+private fn element(items: Array JsonValue, name: String) -> ?JsonValue {
+  i64.parse(name) match { case index: i64 => items.get(index), case _: Error => nil }
+}
+
+## Everything but null and false, as in Able.
+private fn is_true(value: JsonValue) -> bool {
+  value match { case JsonNull => false, case found: bool => found, case _ => true }
+}
+
+private fn kind_of(value: JsonValue) -> String {
+  value match {
+    case JsonNull => "null",
+    case _: bool => "a bool",
+    case _: String => "a string",
+    case _: JsonArray => "an array",
+    case _: JsonObject => "an object",
+    case _ => "a number"
+  }
+}
+
+## The order of two numbers or two strings; nil for anything else.
+private fn order_of(left: JsonValue, right: JsonValue) -> ?Ordering {
+  left match {
+    case a: String => right match { case b: String => a.cmp(b), case _ => nil },
+    case a: i64 => right match {
+      case b: i64 => a.cmp(b),
+      case b: f64 => order_of_floats(a as f64, b),
+      case _ => order_of_decimals(left, right)
+    },
+    case a: f64 => right match {
+      case b: f64 => order_of_floats(a, b),
+      case b: i64 => order_of_floats(a, b as f64),
+      case _ => order_of_decimals(left, right)
+    },
+    case _ => order_of_decimals(left, right)
+  }
+}
+
+private fn order_of_floats(a: f64, b: f64) -> ?Ordering {
+  if a < b { Less } elsif a > b { Greater } elsif a == b { Equal } else { nil }
+}
+
+private fn order_of_decimals(left: JsonValue, right: JsonValue) -> ?Ordering {
+  a := decimal_of(left) or { return nil }
+  b := decimal_of(right) or { return nil }
+  a.cmp(b)
+}
+
+private fn decimal_of(value: JsonValue) -> ?Decimal {
+  value match {
+    case found: Decimal => found,
+    case found: i64 => Decimal.from_i64(found),
+    case found: BigInt => Decimal.from_bigint(found),
+    case found: f64 => Decimal.from_f64(found) match { case exact: Decimal => exact, case _: Error => nil },
+    case _ => nil
+  }
+}
+
+## JSON that ends no script and no line of JavaScript.
+private fn for_script(text: String) -> String {
+  text.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    .replace("\u{2028}", "\\u2028").replace("\u{2029}", "\\u2029")
+}

@@ -1,0 +1,51 @@
+package guest_book
+
+## The page of a guest book. What the guests wrote stays text, whatever they
+## tried.
+
+import able.collections.array
+import able.json.{JsonArray, JsonObject, JsonValue, ToJson}
+import able.text.template.{Templates}
+import able.time.{SystemTime}
+
+struct Entry { author: String, site: ?String, text: String, written: SystemTime }
+
+impl ToJson for Entry {
+  fn to_json(self: Self) -> JsonValue {
+    JsonObject.new().with("author", #author).with("site", #site).with("text", #text).with("written", #written.unix_secs())
+  }
+}
+
+ENTRY := "<li>{{ if site }}<a href=\"{{ site }}\">{{ author }}</a>{{ else }}{{ author }}{{ end }}, {{ written | date }}: {{ text }}
+"
+
+PAGE := "<title>{{ title }} ({{ entries | count }})</title>
+<ul>
+{{ for entry in entries -}}
+  {{ include \"entry\" with entry }}
+{{- else -}}
+  <li>Nobody was here yet.
+{{ end -}}
+</ul>"
+
+fn main() -> !void {
+  entries := [
+    Entry { author: "Ada", site: "https://example.com/?a=1&b=2", text: "I <3 this page", written: SystemTime.from_unix_secs(1785000000) },
+    Entry { author: "Mallory", site: "javascript:alert(1)", text: "<script>alert(\"gotcha\")</script>", written: SystemTime.from_unix_secs(1785090000) },
+    Entry { author: "Bob", site: nil, text: "Hello", written: SystemTime.from_unix_secs(1785180000) }
+  ]
+  pages := Templates.html()
+  pages.filter("date") { seconds: i64 => SystemTime.from_unix_secs(seconds).format("%-d %B %Y") }
+  pages.filter("count") { items: JsonArray => items.len() }
+  pages.add("entry", ENTRY)!
+  page := pages.add("page", PAGE)!
+  print(page.render(JsonObject.new().with("title", "Guests").with("entries", entries))!)
+}
+
+## Prints:
+##   <title>Guests (3)</title>
+##   <ul>
+##   <li><a href="https://example.com/?a=1&amp;b=2">Ada</a>, 25 July 2026: I &lt;3 this page
+##   <li><a href="about:invalid">Mallory</a>, 26 July 2026: &lt;script&gt;alert(&quot;gotcha&quot;)&lt;/script&gt;
+##   <li>Bob, 27 July 2026: Hello
+##   </ul>

@@ -1,0 +1,157 @@
+package text_template_specs
+
+import able.collections.array
+import able.json
+import able.json.{JsonObject, JsonValue}
+import able.spec.*
+import able.text.html.{Html}
+import able.text.string
+import able.text.template.{Template, TemplateError, Templates}
+
+DATA := json.parse("{\"name\": \"Ada\", \"user\": {\"name\": \"O'Hara\", \"admin\": false, \"nick\": null}, \"n\": 3, \"half\": 0.5, \"items\": [\"a\", \"b\", \"c\"], \"none\": [], \"ages\": {\"Ada\": 36, \"Bob\": 41}, \"rows\": [[1, 2], [3]], \"yes\": true}")!!
+
+## What a plain text template makes of DATA, or its error.
+fn text(source: String) -> String { shown(Template.text(source), DATA) }
+
+fn shown(template: !Template, data: JsonValue) -> String {
+  template match {
+    case error: TemplateError => error.message(),
+    case error: Error => `not a TemplateError: ${error.message()}`,
+    case found: Template => found.render(data) match {
+      case error: TemplateError => error.message(),
+      case error: Error => `not a TemplateError: ${error.message()}`,
+      case result: String => result
+    }
+  }
+}
+
+fn refuse(_: String) -> !String { TemplateError { reason: "no", template: "", line: 0, column: 0, cause: nil } }
+
+describe("A template") { suite =>
+  suite.it("writes values") { _ctx =>
+    expect(text("Dear {{ name }}, {{user.name}} & {{ n }} {{ half }} {{ yes }}.")).to(eq("Dear Ada, O'Hara & 3 0.5 true."))
+    expect(text("{{ items.1 }}{{ rows.0.1 }}{{ user.nick }}|{{ this.name }}")).to(eq("b2|Ada"))
+    expect(text("{{ \"{{ \\\"é\\\" }}\" }} {{ -2 }} {{ 1.5 }} {{ true }} {{ nil }}")).to(eq("{{ \"é\" }} -2 1.5 true "))
+    expect(text("")).to(eq(""))
+    expect(text("{ a } }} é")).to(eq("{ a } }} é"))
+    expect(Template.text("{{ this }}, {{ this }}")!.render("x")!).to(eq("x, x"))
+  }
+
+  suite.it("chooses") { _ctx =>
+    source := "{{ if n == 1 }}one{{ elsif n == 3 }}three{{ else }}many{{ end }}"
+    expect(text(source)).to(eq("three"))
+    expect(shown(Template.text(source), JsonObject.new().with("n", 1))).to(eq("one"))
+    expect(shown(Template.text(source), JsonObject.new().with("n", 7))).to(eq("many"))
+    expect(text("{{ if user.admin }}a{{ end }}{{ if !user.admin }}b{{ end }}{{ if none }}c{{ end }}{{ if n == 0 }}d{{ end }}")).to(eq("bc"))
+  }
+
+  suite.it("compares") { _ctx =>
+    for row in [
+      ["n < 4 && n >= 3", "true"], ["n <= 2 || half > 0.4", "true"], ["n == 3.0", "true"], ["n != 3", "false"], ["name < \"Bob\"", "true"],
+      ["name == \"Ada\" && !(n == 3)", "false"], ["user.nick == nil", "true"], ["missing == nil", "true"], ["missing.deep.er", "false"],
+      ["items.0 == \"a\"", "true"], ["items == rows", "false"], ["name == 3", "false"], ["yes == true", "true"], ["half >= 1", "false"]
+    ] {
+      condition := row.read_slot(0)
+      expected := row.read_slot(1)
+      expect(`${condition}: ${text(`{{ if ${condition} }}true{{ else }}false{{ end }}`)}`).to(eq(`${condition}: ${expected}`))
+    }
+    expect(text("{{ user.nick || \"nobody\" }} {{ name && n }}")).to(eq("nobody 3"))
+    expect(text("{{ if n < name }}{{ end }}")).to(eq("template line 1, column 9: cannot order a number and a string"))
+  }
+
+  suite.it("loops") { _ctx =>
+    expect(text("{{ for item in items }}{{ item }}{{ end }}")).to(eq("abc"))
+    expect(text("{{ for item, i in items }}{{ if i > 0 }}, {{ end }}{{ i }}={{ item }}{{ end }}")).to(eq("0=a, 1=b, 2=c"))
+    expect(text("{{ for age, name in ages }}{{ name }} {{ age }};{{ end }}{{ name }}")).to(eq("Ada 36;Bob 41;Ada"))
+    expect(text("{{ for x in none }}x{{ else }}nothing{{ end }}{{ for x in user.nick }}x{{ else }} at all{{ end }}")).to(eq("nothing at all"))
+    expect(text("{{ for row in rows }}{{ for cell, i in row }}{{ cell }}:{{ i }} {{ end }}/{{ end }}")).to(eq("1:0 2:1 /3:0 /"))
+    expect(text("{{ for x in name }}{{ end }}")).to(eq("template line 1, column 12: cannot loop over a string"))
+  }
+
+  suite.it("trims and has comments") { _ctx =>
+    expect(text("a \n {{- name -}} \n b {{ # a comment {{ -}}  c")).to(eq("aAdab c"))
+    expect(text("[{{- # x -}} ]")).to(eq("[]"))
+    expect(text("<ul>\n{{- for x in items }}\n  {{ x }}\n{{- end }}\n</ul>")).to(eq("<ul>\n  a\n  b\n  c\n</ul>"))
+  }
+
+  suite.it("says what does not fit the data") { _ctx =>
+    expect(text("é\n\né {{ user.email }}")).to(eq("template line 3, column 6: there is no field \"email\""))
+    expect(text("{{ items.3 }}")).to(eq("template line 1, column 4: there is no element \"3\""))
+    expect(text("{{ name.first }}")).to(eq("template line 1, column 4: cannot take \"first\" of a string"))
+    expect(text("{{ items }}")).to(eq("template line 1, column 4: an array has no text: loop over it, name a field or use | json"))
+  }
+
+  suite.it("says where it cannot be read") { _ctx =>
+    for row in [
+      ["a {{ name", "column 3: this tag has no }}"],
+      ["{{ }}", "column 1: this tag is empty"],
+      ["{{ name name }}", "column 9: expected }}"],
+      ["{{ if n }}", "column 1: this {{ if }} has no {{ end }}"],
+      ["x{{ end }}", "column 2: {{ end }} without {{ if }} or {{ for }}"],
+      ["{{ if n }}{{ else }}{{ else }}{{ end }}", "column 21: {{ else }} cannot stand here: expected {{ end }}"],
+      ["{{ for x in items }}{{ elsif n }}{{ end }}", "column 21: {{ elsif }} cannot stand here: expected {{ end }}"],
+      ["{{ for if in items }}", "column 8: `if` cannot be the name of a variable"],
+      ["{{ for x of items }}", "column 12: expected `in`: {{ for item in items }}"],
+      ["{{ name | shout }}", "column 11: there is no filter \"shout\""],
+      ["{{ name. }}", "column 9: expected the name of a field"],
+      ["{{ \"abc }}", "column 4: this string has no end"],
+      ["{{ (n }}", "column 7: expected `)`"],
+      ["{{ n + 1 }}", "column 6: expected }}"],
+      ["{{ else.x }}", "column 1: {{ else }} without {{ if }} or {{ for }}"],
+      ["{{ n == in }}", "column 9: expected a value, not `in`; a field of that name is this.in"],
+      ["{{ include \"row\" }}", "column 12: there is no template \"row\" in the set yet"]
+    ] {
+      source := row.read_slot(0)
+      message := row.read_slot(1)
+      expect(text(source)).to(eq(`template line 1, ${message}`))
+    }
+  }
+}
+
+describe("Templates") { suite =>
+  suite.it("include each other") { _ctx =>
+    pages := Templates.html()
+    pages.add("row", "<li>{{ name }}</li>")!
+    page := pages.add("list", "{{ for person in people }}{{ include \"row\" with person }}{{ end }}{{ include \"row\" }}")!
+    people: Array JsonValue := [JsonObject.new().with("name", "<A>"), JsonObject.new().with("name", "B")]
+    expect(page.render(JsonObject.new().with("people", people).with("name", "C"))!).to(eq("<li>&lt;A&gt;</li><li>B</li><li>C</li>"))
+    expect(pages.get("row")!.render(JsonObject.new().with("name", "D"))!).to(eq("<li>D</li>"))
+    expect(shown(pages.get("nope"), DATA)).to(eq("there is no template \"nope\""))
+    expect(shown(pages.add("bad", "\n{{ oops }}"), DATA)).to(eq("template \"bad\" line 2, column 4: there is no field \"oops\""))
+  }
+
+  suite.it("include themselves") { _ctx =>
+    pages := Templates.text()
+    tree := pages.add("tree", "({{ name }}{{ for child in children }}{{ include \"tree\" with child }}{{ end }})")!
+    data := json.parse("{\"name\": 1, \"children\": [{\"name\": 2, \"children\": []}, {\"name\": 3, \"children\": [{\"name\": 4, \"children\": []}]}]}")!
+    expect(tree.render(data)!).to(eq("(1(2)(3(4)))"))
+    expect(shown(pages.add("loop", "{{ include \"loop\" }}"), DATA)).to(eq("template \"loop\" line 1, column 4: the templates include each other more than 200 deep"))
+  }
+
+  suite.it("have filters") { _ctx =>
+    pages := Templates.html()
+    pages.filter("money") { cents: i64 => `€${cents // 100}` }
+    pages.filter("first") { items: Array String => items.first() }
+    pages.filter("refuse") { text: String => refuse(text) }
+    pages.html_filter("bold") { text: String => Html.trusted(`<b>${text}</b>`) }
+    render := { source: String => shown(pages.add("page", source), DATA) }
+    expect(render("{{ n | money }} {{ items | first }} {{ user.name | bold }} {{ items | first | bold }}")).to(eq("€0 a <b>O'Hara</b> <b>a</b>"))
+    expect(render("{{ if n | money == \"€0\" }}yes{{ end }}")).to(eq("yes"))
+    expect(render("<p title=\"{{ name | bold }}\">")).to(eq("<p title=\"&lt;b&gt;Ada&lt;/b&gt;\">"))
+    expect(render("{{ name | money }}")).to(eq("template \"page\" line 1, column 11: \"money\" failed: $: expected an integer, got a string"))
+    expect(render("{{ name | refuse }}")).to(eq("template \"page\" line 1, column 11: \"refuse\" failed: no"))
+    expect(render("{{ if name | bold }}{{ end }}")).to(end_with("\"bold\" makes HTML, so it must be the last thing in {{ value | bold }}"))
+    expect(render("<a href=\"{{ name | bold }}\">")).to(end_with("HTML cannot stand in an address or a script"))
+    expect({ => pages.filter("json") { text: String => text } }).to(raise_error_with_message("there is a filter \"json\" already"))
+  }
+
+  suite.it("put HTML into HTML") { _ctx =>
+    layout := Template.html("<title>{{ title }}</title>{{ if body }}{{ body }}{{ end }}")!
+    page := Template.html("<h1>{{ title }}</h1>")!
+    data := JsonObject.new().with("title", "A&B").with("body", "<i>")
+    expect(layout.with_html("body", page.render_html(data)!).render(data)!).to(eq("<title>A&amp;B</title><h1>A&amp;B</h1>"))
+    expect(layout.render(data)!).to(eq("<title>A&amp;B</title>&lt;i&gt;"))
+    expect(shown(Template.html("<a href=\"{{ body }}\">")!.with_html("body", Html.trusted("x")), data)).to(end_with("HTML cannot stand in an address or a script"))
+    expect({ => Template.text("x")!!.render_html(data) }).to(raise_error())
+  }
+}

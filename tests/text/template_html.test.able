@@ -1,0 +1,186 @@
+package text_template_html_specs
+
+## What becomes of hostile values in each place of an HTML page. The places and
+## most values are those of the OWASP cheat sheet on cross-site scripting and
+## its list of filter evasions.
+
+import able.collections.array
+import able.json.{JsonObject}
+import able.spec.*
+import able.text.string
+import able.text.template.{Template}
+
+## The template with `value` as x, or why it cannot be.
+fn fill(source: String, value: String) -> String {
+  Template.html(source) match {
+    case error: Error => refusal(error),
+    case page: Template => page.render(JsonObject.new().with("x", value).with("yes", true).with("list", [value, value])) match {
+      case error: Error => refusal(error),
+      case result: String => result
+    }
+  }
+}
+
+fn refusal(error: Error) -> String {
+  parts := error.message().split(": ")
+  `refused: ${parts.drop(1).join(": ")}`
+}
+
+fn is_refused(source: String) -> bool { fill(source, "x").starts_with("refused: ") }
+
+HOSTILE := "\"'><script>alert(1)</script>&"
+ESCAPED := "&quot;&#39;&gt;&lt;script&gt;alert(1)&lt;/script&gt;&amp;"
+
+describe("A value in HTML") { suite =>
+  suite.it("is text between tags") { _ctx =>
+    for row in [
+      ["<p>", "</p>"], ["", ""], ["a < b ", ""], ["<!-- c --><b>", "</b>"], ["<!doctype html><p class=x>", ""], ["<br/>", ""],
+      ["<p title='>'>", ""], ["<script>f('</p>')</script>", ""], ["<style>p{}</style>", ""], ["<title>a</title>", ""]
+    ] {
+      before := row.read_slot(0)
+      after := row.read_slot(1)
+      expect(fill(`${before}{{ x }}${after}`, HOSTILE)).to(eq(`${before}${ESCAPED}${after}`))
+    }
+  }
+
+  suite.it("is text in <title> and <textarea>") { _ctx =>
+    expect(fill("<title>{{ x }}</title>", "</title><script>")).to(eq("<title>&lt;/title&gt;&lt;script&gt;</title>"))
+    expect(fill("<textarea>{{ x }}</TEXTAREA >{{ x }}", "</textarea>")).to(eq("<textarea>&lt;/textarea&gt;</TEXTAREA >&lt;/textarea&gt;"))
+  }
+
+  suite.it("stays within a quoted attribute") { _ctx =>
+    for quote in ["\"", "'"] {
+      expect(fill(`<p title=${quote}a {{ x }} b${quote} id=i>`, HOSTILE)).to(eq(`<p title=${quote}a ${ESCAPED} b${quote} id=i>`))
+    }
+    expect(fill("<div data-user=\"{{ x | json }}\">", "a\"b")).to(eq("<div data-user=\"&quot;a\\&quot;b&quot;\">"))
+    expect(fill("<p class = \"{{ if yes }}{{ x }}{{ end }}{{ for c in list }} {{ c }}{{ end }}\">", "\"")).to(eq("<p class = \"&quot; &quot; &quot;\">"))
+  }
+
+  suite.it("needs quotes in an attribute") { _ctx =>
+    for source in ["<p title={{ x }}>", "<p title=a{{ x }}>", "<p title= {{ x }}>", "<p title={{ if yes }}\"a\"{{ end }}>"] {
+      expect(fill(source, "x")).to(eq("refused: the value of the attribute title needs quotes"))
+    }
+  }
+
+  suite.it("cannot be a tag, an attribute or a comment") { _ctx =>
+    for source in [
+      "<{{ x }}>", "</{{ x }}>", "<p{{ x }}>", "<p {{ x }}>", "<p {{ x }}=\"a\">", "<p on{{ x }}=\"a\">", "<p a {{ x }}>",
+      "<p a=\"b\"{{ x }}>", "<!-- {{ x }} -->", "<!{{ x }}>", "<!doctype {{ x }}>", "<?php {{ x }} ?>", "</p {{ x }}>"
+    ] {
+      expect(`${source} ${is_refused(source)}`).to(eq(`${source} true`))
+    }
+  }
+
+  suite.it("cannot be a script in an attribute") { _ctx =>
+    for source in [
+      "<p onclick=\"f('{{ x }}')\">", "<p ONMOUSEOVER='{{ x }}'>", "<p style=\"color: {{ x }}\">", "<iframe srcdoc=\"{{ x }}\">",
+      "<svg><animate attributeName=\"href\" to=\"{{ x }}\"/></svg>", "<svg><set attributeName=\"{{ x }}\"/></svg>",
+      "<meta http-equiv=\"refresh\" content=\"0;url={{ x }}\">", "<meta content=\"{{ x }}\" http-equiv=refresh>", "<script type=\"{{ x }}\">"
+    ] {
+      expect(`${source} ${is_refused(source)}`).to(eq(`${source} true`))
+    }
+    expect(fill("<meta name=\"author\" content=\"{{ x }}\">", "A&B")).to(eq("<meta name=\"author\" content=\"A&amp;B\">"))
+  }
+}
+
+describe("A value in an address") { suite =>
+  suite.it("may be a web, mail or telephone address or a relative one") { _ctx =>
+    for address in [
+      "https://example.com/a?b=c#d", "HTTP://example.com", "//example.com", "/a/b", "a/b:c", "?q=a:b", "#top", "", "mailto:a@example.com",
+      "tel:+3581234", "data:image/png;base64,iVBORw0KGgo=", "é"
+    ] {
+      expect(fill("<a href=\"{{ x }}\">", address)).to(eq(`<a href="${address}">`))
+    }
+    expect(fill("<img src='{{ x }}'>", "/a?b=1&c='2'")).to(eq("<img src='/a?b=1&amp;c=&#39;2&#39;'>"))
+  }
+
+  suite.it("is not a script") { _ctx =>
+    for address in [
+      "javascript:alert(1)", "JaVaScRiPt:alert(1)", " javascript:alert(1)", "\u{1}javascript:alert(1)", "java\tscript:alert(1)", "java\nscript:alert(1)",
+      "javascript\r:alert(1)", "vbscript:msgbox(1)", "data:text/html,<script>alert(1)</script>", "data:text/html;base64,PHNjcmlwdD4=",
+      "data:image/svg+xml,<svg onload=alert(1)>", "livescript:x", "feed:javascript:alert(1)", "blob:x", "\u{a0}javascript:x"
+    ] {
+      for tag in ["<a href=\"{{ x }}\">", "<img src=\"{{ x }}\">", "<form action='{{ x }}'>", "<button formaction=\"{{ x }}\">", "<use xlink:href=\"{{ x }}\">", "<img data-src=\"{{ x }}\">"] {
+        expect(fill(tag, address)).to(eq(tag.replace("{{ x }}", "about:invalid")))
+      }
+    }
+  }
+
+  suite.it("is encoded after its start") { _ctx =>
+    expect(fill("<a href=\"/users/{{ x }}\">", "a/../b?c&d=\"e\" é")).to(eq("<a href=\"/users/a%2F..%2Fb%3Fc%26d%3D%22e%22%20%C3%A9\">"))
+    expect(fill("<a href=\"https://example.com/?q={{ x }}&amp;p={{ x }}\">", "a&b+c")).to(eq("<a href=\"https://example.com/?q=a%26b%2Bc&amp;p=a%26b%2Bc\">"))
+    expect(fill("<a href=\"{{ x }}?to={{ x }}\">", "/a:b")).to(eq("<a href=\"/a:b?to=%2Fa%3Ab\">"))
+    expect(fill("<a href=\"mailto:{{ x }}?subject={{ x }}\">", "a+b@example.com")).to(eq("<a href=\"mailto:a+b@example.com?subject=a%2Bb%40example.com\">"))
+    expect(fill("<img src=\"data:image/png;base64,{{ x }}\">", "a+/=")).to(eq("<img src=\"data:image/png;base64,a%2B%2F%3D\">"))
+    expect(fill("<a href=\"{{ for p in list }}/{{ p }}{{ end }}\">", "a:b/")).to(eq("<a href=\"/a%3Ab%2F/a%3Ab%2F\">"))
+    expect(fill("<img srcset=\"/a/{{ x }} 2x, /b/{{ x }}\">", "1 2,")).to(eq("<img srcset=\"/a/1%202%2C 2x, /b/1%202%2C\">"))
+  }
+
+  suite.it("cannot become a scheme with the text around it") { _ctx =>
+    for source in [
+      "<a href=\"{{ x }}:alert(1)\">", "<a href=\"java{{ x }}:alert(1)\">", "<a href=\"{{ x }}&#58;alert(1)\">", "<a href=\"{{ x }}&colon;alert(1)\">",
+      "<a href=\"javascript:{{ x }}\">", "<a href=\" JAVA&#x73;cript:{{ x }}\">", "<a href=\"java&Tab;script:{{ x }}\">", "<a href=\"vbscript:{{ x }}\">", "<a href=\"data:{{ x }}\">",
+      "<a href=\"data:text/html,{{ x }}\">", "<a href=\"javascript&#5{{ x }}\">", "<a href=\"{{ if yes }}javascript:{{ end }}{{ x }}\">",
+      "<a href=\"{{ if yes }}{{ x }}{{ else }}a{{ end }}:b\">", "<a href=\"{{ for p in list }}{{ p }}:{{ end }}\">",
+      "<script src=\"{{ x }}\"></script>", "<object data=\"{{ x }}\">", "<embed src=\"{{ x }}\">", "<base href=\"{{ x }}\">", "<img srcset=\"{{ x }}\">", "<img srcset=\"/a 2x, {{ x }}\">"
+    ] {
+      expect(`${source} ${is_refused(source)}`).to(eq(`${source} true`))
+    }
+    expect(fill("<a href=\"{{ x }}{{ x }}\">", "javascript:")).to(eq("<a href=\"about:invalidjavascript%3A\">"))
+    expect(fill("<a href=\"java{{ x }}\">", "script:alert(1)")).to(eq("<a href=\"javascript%3Aalert%281%29\">"))
+    expect(fill("<a href=\"javascript:void(0)\">{{ x }}", "a")).to(eq("<a href=\"javascript:void(0)\">a"))
+  }
+}
+
+describe("A value in a script") { suite =>
+  suite.it("is JSON that ends no script") { _ctx =>
+    expect(fill("<script>const x = {{ x | json }};</script>", "</script><script>alert(1)//<!--"))
+      .to(eq("<script>const x = \"\\u003c/script\\u003e\\u003cscript\\u003ealert(1)//\\u003c!--\";</script>"))
+    expect(fill("<script>const x = {{ x | json }}, y = {{ list | json }}; f(\"a\")</script>", "'\"\\\n\u{2028}"))
+      .to(eq("<script>const x = \"'\\\"\\\\\\n\\u2028\", y = [\"'\\\"\\\\\\n\\u2028\",\"'\\\"\\\\\\n\\u2028\"]; f(\"a\")</script>"))
+    expect(fill("<script type=\"application/ld+json\">{\"name\": {{ x | json }}, \"a\": \"\\\"\", \"b\": {{ x | json }}}</script>", "&</script>"))
+      .to(eq("<script type=\"application/ld+json\">{\"name\": \"\\u0026\\u003c/script\\u003e\", \"a\": \"\\\"\", \"b\": \"\\u0026\\u003c/script\\u003e\"}</script>"))
+  }
+
+  suite.it("cannot stand elsewhere in it") { _ctx =>
+    for source in [
+      "<script>{{ x }}</script>", "<script>const x = '{{ x }}'</script>", "<script>const x = '{{ x | json }}'</script>", "<script>const x = `{{ x | json }}`</script>",
+      "<script>// {{ x | json }}</script>", "<script>/{{ x | json }}/</script>", "<script>f(\"\"); g({{ x | json }})</script>", "<script><!-- {{ x | json }}</script>",
+      "<script>const x = {{ x | json || x }}</script>", "<script type=\"application/json\">\"{{ x | json }}\"</script>",
+      "<script{{ if yes }} type=\"application/json\"{{ end }}>\"\" {{ x | json }}</script>", "<SCRIPT>{{ x }}</SCRIPT>",
+      "<script>{{ for a in list }}{{ a | json }}{{ end }}</script>", "<style>{{ x }}</style>", "<style>{{ x | json }}</style>", "<xmp>{{ x }}</xmp>", "<noembed>{{ x }}"
+    ] {
+      expect(`${source} ${is_refused(source)}`).to(eq(`${source} true`))
+    }
+  }
+}
+
+describe("An HTML template") { suite =>
+  suite.it("has the same place after each branch") { _ctx =>
+    for source in [
+      "{{ if yes }}<p title=\"{{ end }}{{ x }}\">", "{{ if yes }}<p {{ else }}<b {{ end }}>", "<p title=\"{{ if yes }}\"{{ end }}\">", "{{ for a in list }}<p {{ end }}>",
+      "{{ if yes }}<script>{{ end }}{{ x }}", "{{ if yes }}<!-- {{ end }}{{ x }}"
+    ] {
+      expect(`${source} ${is_refused(source)}`).to(eq(`${source} true`))
+    }
+    expect(fill("<p title=\"{{ if yes }}\"{{ end }}\">", "")).to(eq("refused: one way through it ends in the attribute title, another in the tag <p>"))
+  }
+
+  suite.it("can have attributes and tags on a condition") { _ctx =>
+    expect(fill("<option{{ if yes }} selected{{ end }}>", "")).to(eq("<option selected>"))
+    expect(fill("<option {{ if yes }}selected{{ end }} {{ if !yes }}a=\"b\"{{ else }}c='{{ x }}'{{ end }}>{{ x }}", "&")).to(eq("<option selected c='&amp;'>&amp;"))
+    expect(fill("<p{{ for a in list }} data-x{{ end }}>{{ if yes }}<b>{{ else }}<i>{{ end }}", "")).to(eq("<p data-x data-x><b>"))
+    expect(fill("{{ if yes }}<script>f('a')</script>{{ else }}<p class=a>{{ end }}{{ x }}", "&")).to(eq("<script>f('a')</script>&amp;"))
+    expect(is_refused("<p {{ if yes }}on{{ end }}click=\"f()\">")).to(eq(true))
+    expect(is_refused("<p {{ for a in list }}a{{ end }}>")).to(eq(true))
+  }
+
+  suite.it("begins and ends between tags") { _ctx =>
+    expect(fill("<p title=\"", "")).to(eq("refused: the template ends in the attribute title, but must end between tags"))
+    expect(is_refused("<p")).to(eq(true))
+    expect(is_refused("<script>")).to(eq(true))
+    expect(is_refused("a <")).to(eq(true))
+    expect(is_refused("<title><b>x</b></title>")).to(eq(true))
+    expect(is_refused("<p title=\"{{ include \"\" }}\">")).to(eq(true))
+  }
+}
