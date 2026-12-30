@@ -23,6 +23,7 @@ import able.spec.assertions.{
   CustomMatcher,
   EqMatcher,
   Expectation,
+  FailWithMatcher,
   RaiseErrorMatcher,
   StringEqMatcher,
   be_false::assertions_be_false,
@@ -46,6 +47,7 @@ import able.spec.assertions.{
   expect::assertions_expect,
   to::assertions_to,
   not_to::assertions_not_to,
+  fail_with::assertions_fail_with,
   failure_from_assertion,
   raise_error::assertions_raise_error,
   raise_error_with_message::assertions_raise_error_with_message
@@ -210,6 +212,11 @@ fn matcher_with_details<T>(
   detail: T -> ?String
 ) -> CustomMatcher T {
   assertions_matcher_with_details(message, negated_message, predicate, detail)
+}
+## Accepts a `!T` that is an error with exactly this message:
+## `expect(i64.parse("")).to(fail_with("..."))`.
+fn fail_with(message: String) -> FailWithMatcher {
+  assertions_fail_with(message)
 }
 fn raise_error() -> RaiseErrorMatcher {
   assertions_raise_error()

@@ -43,7 +43,6 @@ fn main() -> !void {
   room.messages.close()
   serving.value()!
   for line in join_all(readers)! { print(line) }
-  void
 }
 
 ## Prints:

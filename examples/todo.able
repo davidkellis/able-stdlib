@@ -41,7 +41,7 @@ fn run(args: Array String) -> !void {
   title := add.arg("TITLE", "What to do")
   finish := app.command("done", "Marks an entry as done")
   number := finish.arg("N", "Its number", i64.parse)
-  list := app.command("list", "Prints the entries")
+  app.command("list", "Prints the entries")
 
   given := app.parse(args)!
   path := Path.new(given.get(file))
@@ -54,12 +54,11 @@ fn run(args: Array String) -> !void {
     todo := todos.get(n - 1) or { return finish.usage_error(`no entry ${n}`) }
     todo.done = true
     save(path, todos)!
-  } elsif given.is_command(list) {
+  } else {
     for { index, value::todo } in todos.enumerate() {
       print(`${index + 1}. [${if todo.done { "x" } else { " " }}] ${todo.title}`)
     }
   }
-  void
 }
 
 fn main() -> !void {

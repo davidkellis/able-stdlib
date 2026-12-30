@@ -31,7 +31,6 @@ fn sync(source: Path, target: Path) -> !void {
     print(`${if present.contains(file) { "update" } else { "create" }} ${file}`)
     fs.copy_file(source.join(file), target.join(file), fs.CopyOptions { overwrite: true })!
   }
-  void
 }
 
 fn main() -> !void {

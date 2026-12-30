@@ -129,6 +129,15 @@ describe("able.spec assertions") { suite =>
   suite.it("matches specific error message") { _ctx =>
     expect(fn() { raise_sample("boom") }).to(raise_error_with_message("boom"))
   }
+
+  suite.it("matches the error a call returns") { _ctx =>
+    failed: !i64 := RangeError { message: "odd" }
+    fine: !i64 := 1_i64
+    expect(failed).to(fail_with("odd"))
+    expect(failed).not_to(fail_with("even"))
+    expect(fine).not_to(fail_with("odd"))
+    expect({ => expect(fine).to(fail_with("odd")) }).to(raise_error())
+  }
 }
 
 describe("able.spec hooks") { suite =>

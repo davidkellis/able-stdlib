@@ -45,7 +45,6 @@ fn main() -> !void {
 
   classes := hits.count_by { hit => hit.status // 100 }.sorted_by { entry => entry.key }
   print(classes.map { entry => `${entry.key}xx: ${entry.value}` }.join(", "))
-  void
 }
 
 ## Prints:

@@ -26,7 +26,6 @@ fn main() -> !void {
     case error: Error => print("cannot start no-such-program"),
     case _ => print("it exists?")
   }
-  void
 }
 
 ## Prints:

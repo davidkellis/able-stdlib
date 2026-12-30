@@ -104,7 +104,7 @@ needs no import. [docs/collections.md](docs/collections.md) says which is which.
 | `crypto.*`, `hash.crc32`, `uuid` | digests, HMAC, secure random bytes; checksums; UUIDs v4 and v7 | [crypto](docs/crypto.md) |
 | `net`, `net.url`, `net.http` | addresses, TCP, UDP; URLs; an HTTP server, router and client | |
 | `concurrency` | `Channel`, `Mutex`, `parallel_map`, `join_all`, semaphores, timers, atomics | [concurrency](docs/concurrency.md) |
-| `spec` | `describe`, `it` and `expect` for `able test` | |
+| `spec` | `describe`, `it` and `expect` for `able test` | [testing](docs/testing.md) |
 
 ## License
 

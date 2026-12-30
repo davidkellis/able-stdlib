@@ -42,7 +42,6 @@ fn main() -> !void {
   { width, height, depth, color } := read_header(hex.decode(PIXEL)!)!
   print(`${width} x ${height}, ${depth} bits ${color}`)
   print(read_header(hex.decode("00")!) match { case error: Error => error.message(), case _ => "a PNG" })
-  void
 }
 
 ## Prints:
