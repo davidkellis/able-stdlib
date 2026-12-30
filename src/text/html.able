@@ -1,0 +1,246 @@
+package html
+
+## Text in HTML and back.
+##
+## `escape` makes a text safe to put between tags and in a quoted attribute:
+## `<p title="${html.escape(title)}">`. It does not make it safe elsewhere: not
+## in a script, a style, an attribute without quotes, or as the address of a
+## link, which may start with `javascript:`. `able.text.template` knows the
+## place of each value and does what is right there.
+
+import able.collections.array
+import able.collections.hash_map
+import able.concurrency.{Lazy}
+import able.core.interfaces.{Display}
+import able.kernel.{Array, HashMap, __able_String_from_builtin, __able_String_to_builtin}
+import able.text.string.{String}
+
+private AMPERSAND := 38_u8
+private HASH := 35_u8
+private SEMICOLON := 59_u8
+## The longest name that may lack its semicolon has this many bytes.
+private LONGEST_BARE_NAME := 6_i64
+
+private AMP := __able_String_from_builtin("&amp;")
+private LT := __able_String_from_builtin("&lt;")
+private GT := __able_String_from_builtin("&gt;")
+private QUOT := __able_String_from_builtin("&quot;")
+private APOS := __able_String_from_builtin("&#39;")
+
+## HTML that is meant to be markup, unlike a String, which is text: a template
+## inserts it as it is. Only a call to `Html.trusted` turns text into it, so
+## those calls are the places to check.
+struct Html { source: String }
+
+methods Html {
+  ## `source`, which must be HTML that is safe to show: from your own program or
+  ## from a sanitizer, never from a user.
+  fn trusted(source: String) -> Html { Html { source } }
+
+  ## HTML that shows `text`. O(n).
+  fn text(text: String) -> Html { Html { source: escape(text) } }
+}
+
+impl Display for Html {
+  fn to_string(self: Self) -> String { self.source }
+}
+
+## `text` with `&`, `<`, `>`, `"` and `'` as character references, for a place
+## between tags or in a quoted attribute. O(n); a text without those chars is
+## returned as it is.
+fn escape(text: String) -> String {
+  bytes := __able_String_from_builtin(text)
+  count := bytes.len()
+  at := 0_i64
+  while at < count && !is_special(bytes.read_slot(at)) { at = at + 1 }
+  if at == count { return text }
+  out: Array u8 := Array.with_capacity(count + 16)
+  push_escaped(out, bytes, at)
+  __able_String_to_builtin(out)
+}
+
+private fn is_special(byte: u8) -> bool {
+  byte == 38_u8 || byte == 60_u8 || byte == 62_u8 || byte == 34_u8 || byte == 39_u8
+}
+
+## Appends all of `bytes`, of which the first `clean` need no escape.
+private fn push_escaped(out: Array u8, bytes: Array u8, clean: i64) -> void {
+  for index in 0...clean { out.push(bytes.read_slot(index)) }
+  for index in clean...bytes.len() {
+    byte := bytes.read_slot(index)
+    if !is_special(byte) {
+      out.push(byte)
+    } else {
+      out.push_all(if byte == 38_u8 { AMP } elsif byte == 60_u8 { LT } elsif byte == 62_u8 { GT } elsif byte == 34_u8 { QUOT } else { APOS })
+    }
+  }
+}
+
+## `text` with its character references replaced, as a browser reads them
+## between tags: `&lt;`, `&#60;`, `&#x3C;` and all names of the HTML standard,
+## the old ones also without a semicolon (`&copy 2026`). What is no reference
+## stays; a number that is no char becomes U+FFFD. It does not remove tags. O(n).
+fn unescape(text: String) -> String {
+  bytes := __able_String_from_builtin(text)
+  count := bytes.len()
+  at := 0_i64
+  while at < count && bytes.read_slot(at) != AMPERSAND { at = at + 1 }
+  if at == count { return text }
+  out: Array u8 := Array.with_capacity(count)
+  for index in 0...at { out.push(bytes.read_slot(index)) }
+  while at < count {
+    byte := bytes.read_slot(at)
+    if byte == AMPERSAND && at + 1 < count {
+      at = if bytes.read_slot(at + 1) == HASH { read_number(bytes, at, out) } else { read_name(bytes, at, out) }
+    } else {
+      out.push(byte)
+      at = at + 1
+    }
+  }
+  __able_String_to_builtin(out)
+}
+
+## Reads the numeric reference at `start`, `&#`, appends its char and returns
+## where it ends.
+private fn read_number(bytes: Array u8, start: i64, out: Array u8) -> i64 {
+  count := bytes.len()
+  hex := start + 2 < count && (bytes.read_slot(start + 2) .| 32_u8) == 120_u8
+  radix := if hex { 16_i64 } else { 10_i64 }
+  first := if hex { start + 3 } else { start + 2 }
+  at := first
+  code := 0_i64
+  while at < count {
+    digit := digit_of(bytes.read_slot(at), radix)
+    if digit < 0 { break }
+    ## Stays above the last code point once it is.
+    if code <= 1_114_111 { code = code * radix + digit }
+    at = at + 1
+  }
+  if at == first {
+    out.push(AMPERSAND)
+    return start + 1
+  }
+  push_code(out, code)
+  if at < count && bytes.read_slot(at) == SEMICOLON { at + 1 } else { at }
+}
+
+private fn digit_of(byte: u8, radix: i64) -> i64 {
+  if byte >= 48_u8 && byte <= 57_u8 { return byte as i64 - 48 }
+  lower := byte .| 32_u8
+  if radix == 16 && lower >= 97_u8 && lower <= 102_u8 { lower as i64 - 87 } else { -1_i64 }
+}
+
+## The chars that the numbers 128 to 159 stand for: those of windows-1252, as
+## old pages meant them. 0 where the number stands for itself.
+private WINDOWS_1252: Array i64 := [
+  0x20ac, 0, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017d, 0,
+  0, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0, 0x017e, 0x0178
+]
+
+private fn push_code(out: Array u8, code: i64) -> void {
+  shown := if code == 0 || code > 1_114_111 || (code >= 0xd800 && code <= 0xdfff) {
+    0xfffd_i64
+  } elsif code >= 128 && code < 160 && WINDOWS_1252.read_slot(code - 128) != 0 {
+    WINDOWS_1252.read_slot(code - 128)
+  } else {
+    code
+  }
+  push_utf8(out, shown)
+}
+
+private fn push_utf8(out: Array u8, code: i64) -> void {
+  if code < 0x80 {
+    out.push(code as u8)
+  } elsif code < 0x800 {
+    out.push((0xc0 + code // 64) as u8)
+    out.push((0x80 + code % 64) as u8)
+  } elsif code < 0x10000 {
+    out.push((0xe0 + code // 4096) as u8)
+    out.push((0x80 + code // 64 % 64) as u8)
+    out.push((0x80 + code % 64) as u8)
+  } else {
+    out.push((0xf0 + code // 262_144) as u8)
+    out.push((0x80 + code // 4096 % 64) as u8)
+    out.push((0x80 + code // 64 % 64) as u8)
+    out.push((0x80 + code % 64) as u8)
+  }
+}
+
+## What each name stands for, in UTF-8. `bare` has the names that may lack
+## their semicolon.
+private struct Entities { named: HashMap String (Array u8), bare: HashMap String (Array u8) }
+
+## Read from its text when the first named reference is met.
+private ENTITIES: Lazy Entities := Lazy.new(read_entities)
+
+## Reads the named reference at `start`, appends what it stands for and returns
+## where it ends. Without one, only `&` is read.
+private fn read_name(bytes: Array u8, start: i64, out: Array u8) -> i64 {
+  count := bytes.len()
+  end := start + 1
+  while end < count && is_alphanumeric(bytes.read_slot(end)) { end = end + 1 }
+  if end > start + 1 {
+    entities := ENTITIES.get()
+    if end < count && bytes.read_slot(end) == SEMICOLON && end - start < 40 {
+      entities.named.get(name_at(bytes, start + 1, end)) match {
+        case nil => {},
+        case found: Array u8 => {
+          out.push_all(found)
+          return end + 1
+        }
+      }
+    }
+    ## The longest name that needs no semicolon and starts here.
+    bare_end := if end > start + 1 + LONGEST_BARE_NAME { start + 1 + LONGEST_BARE_NAME } else { end }
+    while bare_end > start + 2 {
+      entities.bare.get(name_at(bytes, start + 1, bare_end)) match {
+        case nil => {},
+        case found: Array u8 => {
+          out.push_all(found)
+          return bare_end
+        }
+      }
+      bare_end = bare_end - 1
+    }
+  }
+  out.push(AMPERSAND)
+  start + 1
+}
+
+private fn name_at(bytes: Array u8, start: i64, end: i64) -> String { __able_String_to_builtin(bytes.slice(start, end)!!) }
+
+private fn is_alphanumeric(byte: u8) -> bool {
+  lower := byte .| 32_u8
+  (byte >= 48_u8 && byte <= 57_u8) || (lower >= 97_u8 && lower <= 122_u8)
+}
+
+private fn read_entities() -> Entities {
+  bytes := __able_String_from_builtin(entity_table())
+  entities := Entities { named: HashMap.with_capacity(2_200), bare: HashMap.with_capacity(110) }
+  at := 1_i64
+  while at < bytes.len() {
+    start := at
+    while is_alphanumeric(bytes.read_slot(at)) { at = at + 1 }
+    name := name_at(bytes, start, at)
+    bare := bytes.read_slot(at) == 42_u8
+    if bare { at = at + 1 }
+    chars: Array u8 := []
+    code := 0_i64
+    ## A space, the codes with `_` between them, and a space or a newline.
+    at = at + 1
+    while bytes.read_slot(at) > 32_u8 {
+      if bytes.read_slot(at) == 95_u8 {
+        push_utf8(chars, code)
+        code = 0
+      } else {
+        code = code * 16 + digit_of(bytes.read_slot(at), 16)
+      }
+      at = at + 1
+    }
+    push_utf8(chars, code)
+    at = at + 1
+    entities.named.set(name, chars)
+    if bare { entities.bare.set(name, chars) }
+  }
+  entities
+}

@@ -1,0 +1,70 @@
+package text_html_specs
+
+## Expected values from the HTML standard (13.2.5.72 to 13.2.5.80 and 13.5),
+## checked against `html.unescape` of Python 3.
+
+import able.spec.*
+import able.text.html
+import able.text.html.{Html}
+
+describe("html.escape") { suite =>
+  suite.it("replaces the chars that end a text or a quoted attribute") { _ctx =>
+    expect(html.escape("<a href=\"x\" title='y'>&amp;</a>"))
+      .to(eq("&lt;a href=&quot;x&quot; title=&#39;y&#39;&gt;&amp;amp;&lt;/a&gt;"))
+    expect(html.escape("é < 日本")).to(eq("é &lt; 日本"))
+  }
+
+  suite.it("leaves other text alone") { _ctx =>
+    for text in ["", "plain", "a/b=c`d` \n é日本😀"] { expect(html.escape(text)).to(eq(text)) }
+  }
+
+  suite.it("is undone by unescape") { _ctx =>
+    for text in ["", "a && b", "<b>\"'</b>", "&lt;", "&#39", "é<😀>"] { expect(html.unescape(html.escape(text))).to(eq(text)) }
+  }
+}
+
+describe("html.unescape") { suite =>
+  suite.it("reads names") { _ctx =>
+    expect(html.unescape("&lt;b&gt; &amp; &quot;x&quot; &apos; &nbsp;|")).to(eq("<b> & \"x\" ' \u{a0}|"))
+    expect(html.unescape("&Eacute;t&eacute; &hellip; &CounterClockwiseContourIntegral; &fjlig; &Afr;"))
+      .to(eq("Été … ∳ fj \u{1d504}"))
+  }
+
+  suite.it("reads the old names without a semicolon") { _ctx =>
+    expect(html.unescape("&copy 2026 &ampx &AMP;&ampamp;")).to(eq("© 2026 &x &&amp;"))
+    ## The standard's own example: `notin` needs its semicolon.
+    expect(html.unescape("I'm &notit; I tell you")).to(eq("I'm ¬it; I tell you"))
+    expect(html.unescape("I'm &notin; I tell you")).to(eq("I'm ∉ I tell you"))
+    expect(html.unescape("&hellip")).to(eq("&hellip"))
+  }
+
+  suite.it("reads numbers") { _ctx =>
+    expect(html.unescape("&#65;&#x42;&#X43;&#x1F600;&#68 &#69")).to(eq("ABC😀D E"))
+  }
+
+  suite.it("mends numbers that are no chars") { _ctx =>
+    for text in ["&#0;", "&#xD800;", "&#xDFFF;", "&#x110000;", "&#99999999999999999999999999;"] {
+      expect(html.unescape(text)).to(eq("\u{fffd}"))
+    }
+    expect(html.unescape("&#128;&#146;&#x9F;&#129;")).to(eq("€’Ÿ\u{81}"))
+    expect(html.unescape("&#1;")).to(eq("\u{1}"))
+  }
+
+  suite.it("leaves what is no reference") { _ctx =>
+    for text in ["", "&", "a & b", "&;", "&#", "&#;", "&#x", "&#x;", "&#xg;", "&unknown;", "&é;", "a&b", "?a=1&b=2"] {
+      expect(html.unescape(text)).to(eq(text))
+    }
+  }
+
+  suite.it("reads each reference once") { _ctx =>
+    expect(html.unescape("&amp;lt;")).to(eq("&lt;"))
+    expect(html.unescape("&#38;lt;")).to(eq("&lt;"))
+  }
+}
+
+describe("Html") { suite =>
+  suite.it("is its source") { _ctx =>
+    expect(Html.trusted("<b>x</b>").to_string()).to(eq("<b>x</b>"))
+    expect(Html.text("<b>").to_string()).to(eq("&lt;b&gt;"))
+  }
+}
