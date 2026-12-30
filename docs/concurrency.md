@@ -4,6 +4,132 @@
 This page covers the utilities built on them. Everything is imported from
 `able.concurrency`; `Duration` and `Instant` come from `able.time`.
 
+## Tasks that end together
+
+`with_tasks` runs a block that can start tasks, and ends only when all of
+them have. None is left running behind your back, and no error is lost: the
+first one cancels the other tasks and is what `with_tasks` returns.
+
+```able
+package main
+
+import able.concurrency.{with_tasks}
+
+fn price(shop: String) -> !i64 {
+  shop match {
+    case "north" => 12,
+    case "south" => 9,
+    case _ => RangeError { message: `no shop called ${shop}` }
+  }
+}
+
+fn cheapest(one: String, other: String) -> !i64 {
+  with_tasks { tasks =>
+    first := tasks.run { => price(one) }
+    second := tasks.run { => price(other) }
+    a := first.value()!
+    b := second.value()!
+    if a < b { a } else { b }
+  }
+}
+
+fn main() -> void {
+  print(cheapest("north", "south") or { 0 })
+  print(cheapest("north", "east") match { case error: Error => error.message(), case _ => "found" })
+}
+```
+
+```
+9
+no shop called east
+```
+
+Cancelling is cooperative (spec §12.2): it ends any waiting for a channel, a
+lock, a timer or another task, and `with_tasks` lets the tasks finish their
+`ensure` blocks. A task that only computes should look at
+`future_cancelled()` now and then, or the group waits for it.
+
+`tasks.cancel()` cancels the tasks but not the block, for when the first
+answer is enough. A task that may fail without ending the group handles its
+error itself: `tasks.run { => load(url) or { fallback } }`.
+
+## The same work for many items
+
+`parallel_map(items, limit, f)` applies `f` in at most `limit` tasks at a
+time and keeps the order. `try_parallel_map` is for an `f` that can fail, and
+gives all results or the first error.
+
+```able
+package main
+
+import able.concurrency.{parallel_map, try_parallel_map}
+import able.numbers.parse
+
+fn main() -> !void {
+  print(parallel_map([1, 2, 3, 4], 2) { n => n * n })
+  print(try_parallel_map(["12", "34"], 8) { text => i64.parse(text) }!)
+  print(try_parallel_map(["12", "x"], 8) { text => i64.parse(text) } match { case error: Error => error.message(), case _ => "fine" })
+}
+```
+
+```
+[1, 4, 9, 16]
+[12, 34]
+invalid digit in i64 literal: "x"
+```
+
+## Services that are slow, busy or down
+
+```able
+package main
+
+import able.concurrency.{RateLimiter, RetryOptions, retry, with_timeout}
+import able.time.{Duration}
+
+struct Busy {}
+impl Error for Busy {
+  fn message(self: Self) -> String { "busy" }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+fn main() -> !void {
+  ## Three attempts, 100 ms and then 200 ms apart, up to half of it random.
+  calls := 0
+  print(retry { => calls += 1; if calls < 3 { Busy {} } else { `answer ${calls}` } }!)
+
+  ## The options say how often, how long, and which errors are worth it.
+  patient := RetryOptions {
+    ...RetryOptions.default(),
+    attempts: 10,
+    first: Duration.from_millis(1),
+    retry_on: { error => error.message() == "busy" }
+  }
+  print(retry(patient) { => calls += 1; if calls < 9 { Busy {} } else { `answer ${calls}` } }!)
+
+  ## Work that takes too long is cancelled.
+  print(with_timeout(Duration.from_secs(5)) { => "in time" }!)
+
+  ## At most 100 a second, evenly spaced, however many tasks ask.
+  limiter := RateLimiter.new(100, Duration.from_secs(1))
+  for page in 1..3 {
+    limiter.acquire()
+    print(`page ${page}`)
+  }
+}
+```
+
+```
+answer 3
+answer 9
+in time
+page 1
+page 2
+page 3
+```
+
+They combine by nesting: `retry { => with_timeout(limit) { => ask(server) } }`
+gives every attempt its own time, the other way round limits all together.
+
 ## How they block
 
 Atomics never block. The other primitives keep their state behind an atomic
@@ -46,7 +172,13 @@ that its description names.
 | `receive_timeout(ch, d)` | | one `await` | `ChannelTimeout`; needs a task |
 | `join_all(fs)` | | O(n) + waiting | first error by position, after all finish |
 | `first_finished(fs)` | | O(n), one watcher task per future | raises `EmptyTaskList` on `[]` |
-| `parallel_map(xs, w, f)` | | O(n) calls, O(w) tasks, O(n / chunk) atomic claims | input order kept; re-raises `f`'s error |
+| `parallel_map(xs, w, f)`, `try_parallel_map` | | O(n) calls, O(w) tasks, O(n / chunk) atomic claims | input order kept; the first error cancels the rest |
+| `with_tasks(f)` | | one task for the block, plus waiting | first error in time, after all have ended |
+| `TaskGroup` | `run(f)` | O(1) amortized + one task, one short lock | raises `TaskGroupEnded` after the end |
+| `TaskGroup` | `cancel` | O(tasks) | the block goes on |
+| `with_timeout(d, f)` | | three tasks | cancels `f`, does not wait for it |
+| `retry(f)`, `retry(options, f)` | | calls plus the waits between them | returned errors only; a raised one passes through |
+| `RateLimiter` | `acquire`, `try_acquire`, `reserve` | O(1), one short lock | turns in order of arrival |
 
 Timers (`Await.sleep`, and everything built on it) have millisecond
 resolution; a positive sub-millisecond remainder rounds up.
@@ -56,6 +188,7 @@ resolution; a positive sub-millisecond remainder rounds up.
 - `WaitGroupNegative`: `add` would take the counter below zero (the counter
   is left unchanged).
 - `RwLockUnlocked`: `read_unlock` or `write_unlock` without the lock held.
-- `TimeoutError { timeout }`: returned by `value_timeout`.
+- `TimeoutError { timeout }`: returned by `value_timeout` and `with_timeout`.
+- `TaskGroupEnded`: raised by `run` on a group kept after its `with_tasks`.
 - `ChannelTimeout` (spec §12.7): returned by `receive_timeout`.
 - `EmptyTaskList`: raised by `first_finished([])`.

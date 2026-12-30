@@ -1,0 +1,334 @@
+package task_group_specs
+
+## Tasks meet at channels rather than after a sleep. A `forever` channel
+## never delivers: only cancellation gets a task off it.
+
+import able.collections.array
+import able.concurrency.{
+  AtomicBool, AtomicI64, Channel, RateLimiter, RetryOptions, TaskGroup, TimeoutError,
+  parallel_map, retry, try_parallel_map, with_tasks, with_timeout
+}
+import able.core.interfaces.{Error}
+import able.spec.*
+import able.time.{Duration, Instant}
+
+struct Broken { part: String }
+impl Error for Broken {
+  fn message(self: Self) -> String { `${self.part} broke` }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+fn channel() -> Channel i64 { Channel.new(0) }
+
+## Waits until it is cancelled, and says so in `ended`.
+fn wait_for_the_end(begun: Channel i64, ended: AtomicI64) -> i64 {
+  do {
+    begun.send(1)
+    channel().receive()
+    0
+  } ensure { ended.increment() }
+}
+
+fn message_of<T>(result: !T) -> String { result match { case error: Error => error.message(), case _ => "no error" } }
+
+describe("with_tasks") { suite =>
+  suite.it("gives the block's value") { _ =>
+    sum := with_tasks { tasks =>
+      left := tasks.run { => 20 }
+      right := tasks.run { => 22 }
+      left.value()! + right.value()!
+    }
+    expect(sum!).to(eq(42))
+    expect(with_tasks { _ => "alone" }!).to(eq("alone"))
+  }
+
+  suite.it("waits for tasks that nobody asked about") { _ =>
+    done := AtomicI64.new(0)
+    gate := channel()
+    with_tasks { tasks =>
+      for _ in 1..20 { tasks.run { => gate.receive(); done.increment(); void } }
+      tasks.run { => for _ in 1..20 { gate.send(1) } }
+      void
+    }!
+    expect(done.load()).to(eq(20_i64))
+  }
+
+  suite.it("ends all when one returns an error") { _ =>
+    begun := channel()
+    ended := AtomicI64.new(0)
+    result: !i64 := with_tasks { tasks =>
+      for _ in 1..5 { tasks.run { => wait_for_the_end(begun, ended) } }
+      tasks.run<i64> { =>
+        for _ in 1..5 { begun.receive() }
+        Broken { part: "pump" }
+      }
+      ## The block waits as well, and is cancelled too.
+      channel().receive()
+      1
+    }
+    expect(result).to(fail_with("pump broke"))
+    expect(result match { case broken: Broken => broken.part, case _ => "" }).to(eq("pump"))
+    expect(ended.load()).to(eq(5_i64))
+  }
+
+  suite.it("treats a raised error like a returned one") { _ =>
+    result: !i64 := with_tasks { tasks =>
+      tasks.run<i64> { => raise Broken { part: "valve" } }
+      channel().receive()
+      1
+    }
+    expect(result).to(fail_with("valve broke"))
+  }
+
+  suite.it("ends the tasks when the block fails") { _ =>
+    begun := channel()
+    ended := AtomicI64.new(0)
+    result: !i64 := with_tasks { tasks =>
+      tasks.run { => wait_for_the_end(begun, ended) }
+      begun.receive()
+      Broken { part: "block" }
+    }
+    expect(result).to(fail_with("block broke"))
+    expect(ended.load()).to(eq(1_i64))
+  }
+
+  suite.it("goes on when a task handles its own error") { _ =>
+    total := with_tasks { tasks =>
+      good := tasks.run { => 1 }
+      bad := tasks.run { => retry(once()) { => fail_as("sensor") } or { 10 } }
+      good.value()! + bad.value()!
+    }
+    expect(total!).to(eq(11))
+  }
+
+  suite.it("cancels what is left once the block has enough") { _ =>
+    begun := channel()
+    ended := AtomicI64.new(0)
+    answers: Channel i64 := Channel.new(1)
+    first := with_tasks { tasks =>
+      tasks.run { => wait_for_the_end(begun, ended) }
+      tasks.run { => begun.receive(); answers.send(7) }
+      answer := answers.receive()
+      tasks.cancel()
+      late := tasks.run { => channel().receive(); 1 }
+      expect(message_of(late.value())).to(eq("Future cancelled"))
+      answer or { 0_i64 }
+    }
+    expect(first!).to(eq(7_i64))
+    expect(ended.load()).to(eq(1_i64))
+  }
+
+  suite.it("does not fail when a single task is cancelled") { _ =>
+    begun := channel()
+    ended := AtomicI64.new(0)
+    result := with_tasks { tasks =>
+      task := tasks.run { => wait_for_the_end(begun, ended) }
+      begun.receive()
+      task.cancel()
+      "fine"
+    }
+    expect(result!).to(eq("fine"))
+    expect(ended.load()).to(eq(1_i64))
+  }
+
+  suite.it("does not wait for tasks cancelled before they began") { _ =>
+    begun := AtomicI64.new(0)
+    ended := AtomicI64.new(0)
+    for _ in 1..200 {
+      with_tasks { tasks =>
+        for _ in 1..20 {
+          task := tasks.run { =>
+            begun.increment()
+            do { channel().receive() } ensure { ended.increment() }
+            void
+          }
+          task.cancel()
+        }
+      }!
+    }
+    expect(ended.load()).to(eq(begun.load()))
+  }
+
+  suite.it("passes a cancellation of the caller on, and still waits") { _ =>
+    begun := channel()
+    ended := AtomicI64.new(0)
+    left := channel()
+    caller := spawn do {
+      do {
+        with_tasks { tasks =>
+          tasks.run { =>
+            ## A group inside the group.
+            with_tasks { inner =>
+              for _ in 1..3 { inner.run { => wait_for_the_end(begun, ended) } }
+              void
+            }!
+          }
+          wait_for_the_end(begun, ended)
+        }!
+      } ensure {
+        ## Counted before `with_tasks` came back, not some time after it.
+        seen := ended.load()
+        spawn do { left.send(seen) }
+      }
+    }
+    for _ in 1..4 { begun.receive() }
+    caller.cancel()
+    expect(left.receive()).to(eq(4_i64))
+  }
+
+  suite.it("takes tasks from its tasks, but none after the end") { _ =>
+    escaped: ?TaskGroup := nil
+    count := AtomicI64.new(0)
+    fn branch(tasks: TaskGroup, depth: i64) -> void {
+      count.increment()
+      if depth > 0 { for _ in 1..2 { tasks.run { => branch(tasks, depth - 1) } } }
+    }
+    with_tasks { tasks =>
+      escaped = tasks
+      branch(tasks, 9)
+    }!
+    expect(count.load()).to(eq(1023_i64))
+    expect({ => escaped!!.run { => 1 } }).to(raise_error_with_message("the task group has ended"))
+  }
+
+  suite.it("survives failures at every moment") { _ =>
+    for round in 1..300 {
+      running := AtomicI64.new(0)
+      result: !i64 := with_tasks { tasks =>
+        for n in 1..8 {
+          tasks.run { =>
+            running.increment()
+            do {
+              if n == round % 9 { return_failure()! }
+              channel().receive()
+              void
+            } ensure { running.decrement() }
+          }
+        }
+        if round % 9 == 0 { Broken { part: "part" } } else { channel().receive(); 1_i64 }
+      }
+      expect(result).to(fail_with("part broke"))
+      expect(running.load()).to(eq(0_i64))
+    }
+  }
+}
+
+fn return_failure() -> !void { Broken { part: "part" } }
+fn fail_as(part: String) -> !i32 { Broken { part } }
+fn once() -> RetryOptions { RetryOptions { ...RetryOptions.default(), attempts: 1 } }
+
+describe("parallel_map") { suite =>
+  suite.it("runs no more than `limit` at a time") { _ =>
+    running := AtomicI64.new(0)
+    most := AtomicI64.new(0)
+    parallel_map((1..200).to_array(), 3) { n =>
+      now := running.fetch_add(1) + 1
+      most.update { seen => if now > seen { now } else { seen } }
+      running.decrement()
+      n
+    }
+    expect(most.load() <= 3).to(be_truthy())
+  }
+
+  suite.it("cancels the other tasks when one raises") { _ =>
+    begun := channel()
+    ended := AtomicI64.new(0)
+    expect({ =>
+      parallel_map([1, 2, 3], 3) { n =>
+        if n < 3 { wait_for_the_end(begun, ended) } else { begun.receive(); begun.receive(); raise Broken { part: "three" } }
+      }
+    }).to(raise_error_with_message("three broke"))
+    expect(ended.load()).to(eq(2_i64))
+  }
+
+  suite.it("has a form for functions that can fail") { _ =>
+    halve := { n: i64 => if n % 2 == 0 { n // 2 } else { RangeError { message: `${n} is odd` } } }
+    expect(try_parallel_map([2_i64, 4, 6], 2) { n => halve(n) }!).to(eq([1_i64, 2, 3]))
+    expect(try_parallel_map([2_i64, 5, 6], 2) { n => halve(n) }).to(fail_with("5 is odd"))
+  }
+}
+
+describe("with_timeout") { suite =>
+  suite.it("gives the result, or the error, of work that is in time") { _ =>
+    minute := Duration.from_mins(1)
+    expect(with_timeout(minute) { => 5 }!).to(eq(5))
+    expect(with_timeout(minute) { => fail_as("fuse") }).to(fail_with("fuse broke"))
+  }
+
+  suite.it("cancels work that is late") { _ =>
+    stopped := channel()
+    result := with_timeout(Duration.from_millis(5)) { =>
+      do { channel().receive() } ensure { spawn do { stopped.send(1) } }
+      1
+    }
+    expect(result match { case late: TimeoutError => late.message(), case _ => "" }).to(eq("timed out after 5ms"))
+    expect(stopped.receive()).to(eq(1_i64))
+  }
+}
+
+describe("retry") { suite =>
+  quick := RetryOptions { ...RetryOptions.default(), first: Duration.from_nanos(1), attempts: 4 }
+
+  suite.it("tries until it works") { _ =>
+    calls := 0
+    result := retry(quick) { =>
+      calls += 1
+      if calls < 3 { Broken { part: `call ${calls}` } } else { calls * 10 }
+    }
+    expect(result!).to(eq(30))
+  }
+
+  suite.it("gives the last error when nothing helps") { _ =>
+    calls := 0
+    result := retry(quick) { => calls += 1; fail_as(`call ${calls}`) }
+    expect(result).to(fail_with("call 4 broke"))
+  }
+
+  suite.it("leaves errors alone that will not go away") { _ =>
+    calls := 0
+    picky := RetryOptions { ...quick, retry_on: { error => error.message() != "key broke" } }
+    result := retry(picky) { => calls += 1; fail_as("key") }
+    expect(result).to(fail_with("key broke"))
+    expect(calls).to(eq(1))
+  }
+
+  suite.it("waits longer each time, up to a limit") { _ =>
+    options := RetryOptions { ...RetryOptions.default(), longest: Duration.from_millis(700) }
+    waits := [1_i64, 2, 3, 4, 50].map { failures => options.delay_after(failures).as_millis() }
+    expect(waits).to(eq([100_i64, 200, 400, 700, 700]))
+  }
+}
+
+## Rounded to whole minutes.
+fn minutes(wait: Duration) -> i64 { (wait.as_secs() + 30) // 60 }
+
+describe("RateLimiter") { suite =>
+  hour := Duration.from_hours(1)
+
+  suite.it("spaces turns evenly") { _ =>
+    limiter := RateLimiter.new(4, hour)
+    limiter.acquire()
+    expect(limiter.try_acquire()).to(eq(false))
+    ## Turns are 15 minutes apart; the test takes less than one.
+    expect(minutes(limiter.reserve())).to(eq(15_i64))
+    expect(minutes(limiter.reserve())).to(eq(30_i64))
+  }
+
+  suite.it("lets a burst through after a pause") { _ =>
+    limiter := RateLimiter.with_burst(60, hour, 3)
+    expect([1, 2, 3, 4].map { _ => limiter.try_acquire() }).to(eq([true, true, true, false]))
+    expect(minutes(limiter.reserve())).to(eq(1_i64))
+  }
+
+  suite.it("waits for its turn") { _ =>
+    limiter := RateLimiter.new(200, Duration.from_secs(1))
+    start := Instant.now()
+    for _ in 1..5 { limiter.acquire() }
+    expect(start.elapsed() >= Duration.from_millis(20)).to(be_truthy())
+  }
+
+  suite.it("needs a positive rate") { _ =>
+    expect({ => RateLimiter.new(0, hour) }).to(raise_error())
+    expect({ => RateLimiter.new(1, Duration.zero()) }).to(raise_error())
+  }
+}

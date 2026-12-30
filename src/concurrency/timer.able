@@ -61,6 +61,18 @@ fn value_timeout<T>(future: Future T, timeout: Duration) -> !T {
   if in_time { future.value() } else { TimeoutError { timeout } }
 }
 
+## Runs `work` in a task of its own and returns its result, or TimeoutError
+## when it takes longer than `timeout`:
+##
+##     page := with_timeout(Duration.from_secs(5)) { => client.get(url) }!
+##
+## The task is then cancelled, which ends any waiting it does, but not
+## waited for: one that computes on should look at `future_cancelled()`.
+fn with_timeout<T>(timeout: Duration, work: () -> !T) -> !T {
+  task := spawn do { work()! }
+  do { value_timeout(task, timeout) } ensure { task.cancel() }
+}
+
 ## Receives from `channel`, waiting at most `timeout`. Returns the value,
 ## `nil` once the channel is closed and drained, or `ChannelTimeout`. Must
 ## run inside a spawned task (an `await` context).

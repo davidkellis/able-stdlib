@@ -1,0 +1,72 @@
+import able.core.errors.{RangeError}
+import able.kernel.{Mutex::KernelMutex}
+import able.time.{Duration, Instant}
+
+## Lets things happen at most `count` times per `period`, evenly spaced, for
+## any number of tasks:
+##
+##     limiter := RateLimiter.new(10, Duration.from_secs(1))
+##     for url in urls {
+##       limiter.acquire()
+##       client.get(url)!
+##     }
+##
+## The first may happen at once, and the next 100 ms after it. A limiter with
+## a `burst` lets that many through together when it has been idle. Tasks
+## are served in the order in which they came. Every operation costs O(1) and
+## one short lock.
+struct RateLimiter {
+  lock: KernelMutex,
+  interval: Duration,
+  ## How far ahead of the even pace a burst may be.
+  slack: Duration,
+  ## When the next one is due at the even pace.
+  due: Instant
+}
+
+methods RateLimiter {
+  ## Raises RangeError when `count` or `period` is not positive.
+  fn new(count: i64, period: Duration) -> RateLimiter { RateLimiter.with_burst(count, period, 1) }
+
+  ## A limiter that lets up to `burst` through together after a pause.
+  fn with_burst(count: i64, period: Duration, burst: i64) -> RateLimiter {
+    if count < 1 || burst < 1 || period <= Duration.zero() {
+      raise RangeError { message: `a rate limiter needs a positive rate and burst, not ${count} per ${period} and ${burst}` }
+    }
+    interval := period / count
+    RateLimiter { lock: KernelMutex.new(), interval, slack: interval * (burst - 1), due: Instant.now() }
+  }
+
+  ## Waits until it is this task's turn.
+  fn acquire(self: Self) -> void {
+    wait := self.reserve()
+    if wait > Duration.zero() { pause(wait) }
+  }
+
+  ## Takes a turn if there is one now; never waits.
+  fn try_acquire(self: Self) -> bool {
+    with_lock(self.lock) { =>
+      free := self.wait_from(Instant.now()) <= Duration.zero()
+      if free { self.advance(Instant.now()) }
+      free
+    }
+  }
+
+  ## Takes the next turn and says how long it is until then, for a caller
+  ## that has other things to do meanwhile.
+  fn reserve(self: Self) -> Duration {
+    with_lock(self.lock) { =>
+      now := Instant.now()
+      wait := self.wait_from(now)
+      self.advance(now)
+      if wait > Duration.zero() { wait } else { Duration.zero() }
+    }
+  }
+
+  private fn wait_from(self: Self, now: Instant) -> Duration { self.due.duration_since(now) - self.slack }
+
+  ## Time that nobody used is not saved up, but for the slack.
+  private fn advance(self: Self, now: Instant) -> void {
+    self.due = (if self.due > now { self.due } else { now }) + self.interval
+  }
+}

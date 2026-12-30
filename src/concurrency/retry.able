@@ -1,0 +1,70 @@
+import able.core.interfaces.{Default, Error}
+import able.random.{Random}
+import able.time.{Duration}
+
+## How often `retry` tries, and how long it waits in between: `first`, then
+## `factor` times as long each time, but never more than `longest`.
+##
+##     patient := RetryOptions { ...RetryOptions.default(), attempts: 10 }
+struct RetryOptions {
+  ## How many times in all, the first included: 3 by default.
+  attempts: i64,
+  ## The first wait: 100 ms by default.
+  first: Duration,
+  ## By default each wait is twice as long as the one before.
+  factor: f64,
+  ## 30 s by default.
+  longest: Duration,
+  ## How much of a wait is random, from 0 to 1: half of it by default. It
+  ## keeps clients that failed together from coming back together.
+  jitter: f64,
+  ## Whether an error is worth another try: every one by default.
+  retry_on: Error -> bool
+}
+
+impl Default for RetryOptions {
+  fn default() -> RetryOptions {
+    RetryOptions {
+      attempts: 3,
+      first: Duration.from_millis(100),
+      factor: 2.0,
+      longest: Duration.from_secs(30),
+      jitter: 0.5,
+      retry_on: { _ => true }
+    }
+  }
+}
+
+methods RetryOptions {
+  ## The longest wait after so many failed attempts; the random part is
+  ## taken off it.
+  fn delay_after(self: Self, failures: i64) -> Duration {
+    delay := self.first
+    for _ in 1...failures {
+      if delay >= self.longest { break }
+      delay = Duration.from_secs_f64(delay.as_secs_f64() * self.factor)
+    }
+    if delay > self.longest { self.longest } else { delay }
+  }
+}
+
+## Runs `work` until it returns no error, at most three times, and gives its
+## last result: `retry { => client.get(url) }!`. What `work` raises is a bug,
+## and passes through.
+fn retry<T>(work: () -> !T) -> !T { retry(RetryOptions.default(), work) }
+
+## The same with other `options`.
+fn retry<T>(options: RetryOptions, work: () -> !T) -> !T {
+  random := Random.from_entropy()
+  failures := 0_i64
+  loop {
+    result := work()
+    failures += 1
+    result match {
+      case error: Error => { if failures >= options.attempts || !(options.retry_on)(error) { return error } },
+      case _ => { return result }
+    }
+    wait := options.delay_after(failures).as_secs_f64() * (1.0 - options.jitter * random.next_f64())
+    pause(Duration.from_secs_f64(wait))
+  }
+}

@@ -1,5 +1,6 @@
 ## Helpers for groups of tasks.
 
+import able.collections.array
 import able.core.interfaces.{Error}
 import able.kernel.{Array, Channel::KernelChannel}
 
@@ -59,96 +60,51 @@ impl Error for EmptyTaskList {
   fn cause(self: Self) -> ?Error { nil }
 }
 
-## Applies `transform` to every item using at most `workers` tasks and
-## returns the results in input order. Workers claim fixed-size chunks of
-## indices from a shared atomic counter, so uneven items balance across
-## workers, and each result is written once to its own slot (no locks, no
-## channels). Work is O(n) calls to `transform`, plus O(workers) task
-## spawns and O(n / chunk) atomic claims. If `transform` raises, workers
-## stop claiming new chunks and, once all have stopped, the error of the
-## lowest-numbered failed worker is raised unchanged. `workers` below 1 counts as 1.
-fn parallel_map<T, U>(items: Array T, workers: i64, transform: fn(T) -> U) -> Array U {
+## Applies `transform` to every item in at most `limit` tasks at a time and
+## returns the results in the order of the items:
+##
+##     sizes := parallel_map(paths, 4) { path => fs.metadata(path)!!.size }
+##
+## Tasks claim fixed-size chunks of the items, and write each result once
+## (no locks, no channels), so it costs O(n) calls plus O(limit) tasks and
+## O(n / chunk) atomic claims. The first error that `transform` raises
+## cancels the other tasks and is raised once they have ended. A limit below
+## 1 counts as 1.
+fn parallel_map<T, U>(items: Array T, limit: i64, transform: T -> U) -> Array U {
   count := items.len()
-  if count == 0 { return Array.new() }
-  task_count := if workers < 1 { 1 } elsif workers > count { count } else { workers }
+  if count == 0 { return [] }
+  task_count := if limit < 1 { 1 } elsif limit > count { count } else { limit }
   chunk := parallel_chunk_size(count, task_count)
-  chunk_count := (count + chunk - 1) // chunk
-  slots: Array (Array U) := Array.with_capacity(chunk_count)
-  idx := 0
-  while idx < chunk_count {
-    slots.push(Array.new())
-    idx = idx + 1
-  }
-  next_chunk := AtomicI64.new(0)
-  failures: Array WorkerFailure := Array.with_capacity(task_count)
-  failed := AtomicBool.new(false)
-  tasks: Array (Future void) := Array.with_capacity(task_count)
-  idx = 0
-  while idx < task_count {
-    failure := WorkerFailure { error: nil }
-    failures.push(failure)
-    tasks.push(spawn do {
-      do {
+  parts: Array (Array U) := Array.filled((count + chunk - 1) // chunk, [])
+  next := AtomicI64.new(0)
+  with_tasks { tasks =>
+    for _ in 0...task_count {
+      tasks.run { =>
         loop {
-          if failed.load() { break }
-          claimed := next_chunk.fetch_add(1)
-          if claimed >= chunk_count { break }
-          start := claimed * chunk
-          stop := if start + chunk > count { count } else { start + chunk }
-          part: Array U := Array.with_capacity(stop - start)
-          position := start
-          while position < stop {
-            part.push(transform(items.read_slot(position)))
-            position = position + 1
-          }
-          slots.write_slot(claimed, part)
+          start := next.fetch_add(chunk)
+          if start >= count { break }
+          stop := if start + chunk < count { start + chunk } else { count }
+          parts.write_slot(start // chunk, items.slice(start, stop)!!.map(transform))
         }
-      } rescue {
-        case error: Error => {
-          failure.error = error
-          failed.store(true)
-        }
+        void
       }
-      void
-    })
-    idx = idx + 1
-  }
-  joined := join_all(tasks)
-  idx = 0
-  while idx < task_count {
-    failures.read_slot(idx).error match {
-      case error: Error => { raise error },
-      case nil => {}
     }
-    idx = idx + 1
-  }
-  joined match {
-    case error: Error => { raise error },
-    case _ => {}
-  }
+  }!!
   results: Array U := Array.with_capacity(count)
-  idx = 0
-  while idx < chunk_count {
-    part := slots.read_slot(idx)
-    position := 0
-    while position < part.len() {
-      results.push(part.read_slot(position))
-      position = position + 1
-    }
-    idx = idx + 1
-  }
+  for part in parts { results.push_all(part) }
   results
 }
 
-## One parallel_map worker's first error; written only by that worker and
-## read after it has been joined.
-private struct WorkerFailure {
-  error: ?Error
+## `parallel_map` for a `transform` that can fail: the results, or the first
+## error, after which no more items are begun:
+## `pages := try_parallel_map(urls, 4) { url => client.get(url) }!`.
+fn try_parallel_map<T, U>(items: Array T, limit: i64, transform: T -> !U) -> !Array U {
+  do { parallel_map(items, limit) { item => transform(item)!! } } rescue { case error: Error => error }
 }
 
-## Aims for about eight chunks per worker so a slow chunk does not leave
-## other workers idle, without claiming per item.
-private fn parallel_chunk_size(count: i64, workers: i64) -> i64 {
-  size := count // (workers * 8)
+## Aims for about eight chunks per task so a slow chunk does not leave
+## other tasks idle, without claiming per item.
+private fn parallel_chunk_size(count: i64, tasks: i64) -> i64 {
+  size := count // (tasks * 8)
   if size < 1 { 1 } else { size }
 }

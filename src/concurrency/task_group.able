@@ -1,0 +1,206 @@
+## Tasks that belong to a block and do not outlive it.
+
+import able.collections.array
+import able.numbers.primitives
+import able.kernel.{Channel::KernelChannel, Mutex::KernelMutex}
+
+## Runs `body`, which starts tasks with `tasks.run`, and returns its value
+## once every one of them has ended:
+##
+##     page := with_tasks { tasks =>
+##       user := tasks.run { => load_user(id) }
+##       posts := tasks.run { => load_posts(id) }
+##       Page { user: user.value()!, posts: posts.value()! }
+##     }!
+##
+## The first error that a task or the block itself returns or raises cancels
+## all others, the block included, and is the result. So is a cancellation
+## of the caller, which is passed on to every task. Even then `with_tasks`
+## returns only when all have ended: a task that computes without ever
+## waiting should look at `future_cancelled()`.
+fn with_tasks<T>(body: TaskGroup -> !T) -> !T {
+  group := TaskGroup {
+    lock: KernelMutex.new(),
+    members: [],
+    prune_at: 16,
+    cancelled: false,
+    ended: false,
+    first_failure: KernelChannel.new(1)
+  }
+  ## The block is a task as well, so that a failure can stop it.
+  result := group.start(true) { => body(group) }
+  do { group.wait_for_all() } rescue {
+    case interruption: Error => {
+      group.cancel_members { _ => true }
+      despite_cancellation { => group.wait_for_all() }
+      raise interruption
+    }
+  }
+  group.first_failure.try_receive() match {
+    case failure: Error => failure,
+    case nil => result.value()
+  }
+}
+
+## The tasks of one `with_tasks`.
+struct TaskGroup {
+  ## Guards the four fields below it.
+  lock: KernelMutex,
+  ## The tasks that may still be running.
+  members: Array TaskMember,
+  ## How many members there may be before the ended ones are dropped.
+  prune_at: i64,
+  cancelled: bool,
+  ended: bool,
+  ## Has room for one: later failures are consequences, or too late.
+  first_failure: KernelChannel Error
+}
+
+private struct TaskMember {
+  is_body: bool,
+  begun: AtomicBool,
+  ## Closed when the task has ended. Its Future cannot tell: a cancelled one
+  ## is complete at once, while the task may still be cleaning up.
+  ended: KernelChannel bool,
+  is_pending: () -> bool,
+  wait: () -> void,
+  cancel: () -> void
+}
+
+## Raised by `run` when the group has already ended.
+struct TaskGroupEnded {}
+
+impl Error for TaskGroupEnded {
+  fn message(self: Self) -> String { "the task group has ended" }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+methods TaskGroup {
+  ## Runs `work` in a new task. A task may start others in its own group.
+  ## Its error ends the whole group; to do without its value instead, handle
+  ## the error inside it. O(1) amortized.
+  fn run<T>(self: Self, work: () -> !T) -> Future T { self.start(false, work) }
+
+  ## Cancels every task started with `run`, and those still to come. The
+  ## block goes on, and their ending is no failure of the group: for when the
+  ## first answer is enough. O(tasks).
+  fn cancel(self: Self) -> void { self.cancel_members { member => !member.is_body } }
+
+  private fn start<T>(self: Self, is_body: bool, work: () -> !T) -> Future T {
+    begun := AtomicBool.new(false)
+    ended: KernelChannel bool := KernelChannel.new(0)
+    self.lock.lock()
+    if self.ended {
+      self.lock.unlock()
+      raise TaskGroupEnded {}
+    }
+    task := spawn do { self.perform(begun, ended, work)! }
+    if self.members.len() >= self.prune_at {
+      self.members.retain { member => !member.has_ended() }
+      self.prune_at = (self.members.len() * 2).max(16)
+    }
+    self.members.push(TaskMember {
+      is_body,
+      begun,
+      ended,
+      is_pending: { => task.status() match { case Pending => true, case _ => false } },
+      wait: { => task.value(); void },
+      cancel: { => task.cancel(); void }
+    })
+    if self.cancelled { task.cancel() }
+    self.lock.unlock()
+    task
+  }
+
+  ## The body of every task.
+  private fn perform<T>(self: Self, begun: AtomicBool, ended: KernelChannel bool, work: () -> !T) -> !T {
+    if begun.swap(true) { return FutureError { details: "Future cancelled" } }
+    do {
+      outcome := do { work() } rescue { case error: Error => error }
+      outcome match {
+        ## What a cancelled task returns is no failure.
+        case error: Error => if !future_cancelled() && self.first_failure.try_send(error) {
+          self.cancel_members { member => !same(member.begun, begun) }
+        },
+        case _ => {}
+      }
+      outcome
+    } ensure { ended.close() }
+  }
+
+  ## Waits for the newest member until none is left. A member that can still
+  ## start others is left itself, so none is missed.
+  private fn wait_for_all(self: Self) -> void {
+    loop {
+      self.newest() match {
+        case member: TaskMember => member.join(),
+        case nil => { return }
+      }
+    }
+  }
+
+  ## The newest member that may still be running; without one, the group ends.
+  private fn newest(self: Self) -> ?TaskMember {
+    self.lock.lock()
+    do {
+      loop {
+        self.members.last() match {
+          case member: TaskMember => {
+            if !member.has_ended() { return member }
+            self.members.pop()
+          },
+          case nil => {
+            self.ended = true
+            return nil
+          }
+        }
+      }
+    } ensure { self.lock.unlock() }
+  }
+
+  private fn cancel_members(self: Self, which: TaskMember -> bool) -> void {
+    despite_cancellation { => self.lock.lock() }
+    self.cancelled = true
+    chosen := self.members.filter(which)
+    self.lock.unlock()
+    for member in chosen { (member.cancel)() }
+  }
+}
+
+methods TaskMember {
+  ## A task cancelled before it began never will; taking `begun` makes sure.
+  private fn has_ended(self: Self) -> bool {
+    if self.ended.is_closed() { return true }
+    if (self.is_pending)() || self.begun.swap(true) { return false }
+    self.ended.close()
+    true
+  }
+
+  private fn join(self: Self) -> void {
+    (self.wait)()
+    ## `wait` also comes back when the waiting task is cancelled; `receive`
+    ## raises that.
+    if !self.has_ended() { self.ended.receive() }
+  }
+}
+
+## Runs `wait` to its end although the task is cancelled, and leaves the task
+## cancelled. A task is cancelled once, so a second attempt is enough.
+private fn despite_cancellation(wait: () -> void) -> void {
+  cancelled := take_cancellation()
+  do { wait() } rescue {
+    case _: Error => {
+      if take_cancellation() { cancelled = true }
+      wait()
+    }
+  }
+  if cancelled { restore_cancellation() }
+}
+
+## Whether waiting in this task ends with a cancellation error; from
+## here on it does not. On the Go host a cancelled task can still wait.
+extern go fn take_cancellation() -> bool { return false }
+extern java fn take_cancellation() -> bool { return Thread.interrupted(); }
+
+extern go fn restore_cancellation() -> void {}
+extern java fn restore_cancellation() -> void { Thread.currentThread().interrupt(); }
