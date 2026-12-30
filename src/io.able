@@ -539,13 +539,19 @@ fn write(handle: IoHandle, bytes: Array u8) -> !i64 {
   io_write(handle, bytes)
 }
 
-## Writes every byte, retrying after short writes; one host call per write.
-## Returns IOError.
+## A host call may need an array without spare capacity. Handing over a large
+## array that has some would copy it whole, so write_all sends it in pieces.
+private WRITE_PIECE: i64 := 65536
+
+## Writes every byte, in order, retrying after short writes. A large array may
+## take several host calls. Returns IOError.
 fn write_all(handle: IoHandle, bytes: Array u8) -> !void {
-  offset := 0
+  offset: i64 := 0
   total := bytes.len()
+  piece := if bytes.capacity() == total { total } else { WRITE_PIECE }
   while offset < total {
-    remaining := if offset == 0 { bytes } else { bytes_from(bytes, offset) }
+    end := if total - offset > piece { offset + piece } else { total }
+    remaining := if offset == 0 && end == total { bytes } else { bytes_between(bytes, offset, end) }
     written := io_write(handle, remaining)!
     if written <= 0 { return IOError { kind: BrokenPipe {}, message: "write returned 0 bytes", path: nil } }
     offset = offset + written
@@ -553,11 +559,11 @@ fn write_all(handle: IoHandle, bytes: Array u8) -> !void {
   void
 }
 
-## A copy of `bytes` from `offset` to the end. O(len - offset).
-private fn bytes_from(bytes: Array u8, offset: i64) -> Array u8 {
-  out: Array u8 := Array.with_capacity(bytes.len() - offset)
-  idx := offset
-  while idx < bytes.len() {
+## A copy of `bytes` from `start` to `end`. O(end - start).
+private fn bytes_between(bytes: Array u8, start: i64, end: i64) -> Array u8 {
+  out: Array u8 := Array.with_capacity(end - start)
+  idx := start
+  while idx < end {
     out.push(bytes.read_slot(idx))
     idx = idx + 1
   }
