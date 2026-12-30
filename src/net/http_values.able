@@ -1,0 +1,65 @@
+package http
+
+## Values out of the path and the query, checked and converted.
+
+import able.core.interfaces.{Error}
+import able.numbers.parse
+import able.numbers.parse.{parse_i32, parse_i64, parse_u64}
+
+## A type that a part of a path, a query or a form can be read as. Implement it
+## for types of your own, such as an identifier.
+interface FromParam for T {
+  fn from_param(text: String) -> !Self
+}
+
+impl FromParam for String { fn from_param(text: String) -> !String { text } }
+impl FromParam for i32 { fn from_param(text: String) -> !i32 { parse_i32(text) } }
+impl FromParam for i64 { fn from_param(text: String) -> !i64 { parse_i64(text) } }
+impl FromParam for u64 { fn from_param(text: String) -> !u64 { parse_u64(text) } }
+impl FromParam for f64 { fn from_param(text: String) -> !f64 { f64.parse(text) } }
+
+## "true", "1" and "on", which a ticked box of an HTML form sends, or "false",
+## "0" and "off".
+impl FromParam for bool {
+  fn from_param(text: String) -> !bool {
+    text match {
+      case "true" => true,
+      case "1" => true,
+      case "on" => true,
+      case "false" => false,
+      case "0" => false,
+      case "off" => false,
+      case _ => bad_request("expected true or false")
+    }
+  }
+}
+
+methods Request {
+  ## The part of the path that the route calls `name`: `param<i64>("id")!` for
+  ## the route `/notes/:id`. For a route that ends in `/*`, "*" is the rest.
+  fn param<T: FromParam>(self: Self, name: String) -> !T {
+    text := self.params.get(name) or { raise RangeError { message: `the route has no parameter "${name}"` } }
+    read_value(name, text)
+  }
+
+  ## The value of `name` in the query: `query_value<i64>("page")!`. One that is
+  ## missing or no T is an HttpError of kind BadRequest.
+  fn query_value<T: FromParam>(self: Self, name: String) -> !T {
+    text := self.query_param(name) or { return bad_request(`"${name}" is missing in the query`) }
+    read_value(name, text)
+  }
+
+  ## The value of `name` in the query, `usual` when it is missing:
+  ## `query_or("page", 1_i64)!`.
+  fn query_or<T: FromParam>(self: Self, name: String, usual: T) -> !T {
+    text := self.query_param(name) or { return usual }
+    read_value(name, text)
+  }
+}
+
+private fn read_value<T: FromParam>(name: String, text: String) -> !T {
+  T.from_param(text) match {
+    case error: Error => bad_request(`"${name}": ${error.message()}`),
+    case value: T => value
+  }
+}

@@ -2,6 +2,7 @@ package http
 
 import able.kernel.{Array, __able_String_from_builtin}
 import able.collections.array
+import able.compress.gzip
 import able.core.interfaces.{Error}
 import able.json
 import able.json.{ToJson}
@@ -10,13 +11,16 @@ import able.time.{Duration}
 import able.net.tls.{Certificate, Identity, Verification, VerifyFully, client_context}
 import able.net.url.{Url}
 
-## Settings for `Client`. `ClientOptions.default()`: 30 s per request,
-## 10 s to connect, redirects followed; https servers must have a certificate
+## Settings for `Client`. `ClientOptions.default()`: 30 s per request with
+## its redirects and response, 10 s to connect, redirects followed (except from
+## https to http), cookies ignored; https servers must have a certificate
 ## for their host that the roots of the Java runtime vouch for.
 struct ClientOptions {
   timeout: ?Duration,
   connect_timeout: ?Duration,
   follow_redirects: bool,
+  ## Send the cookies that servers set back to them, as a browser does.
+  keep_cookies: bool,
   ## Trusted besides the usual roots; see `able.net.tls`.
   extra_roots: Array Certificate,
   ## Shown to servers that ask who the client is.
@@ -30,6 +34,7 @@ impl Default for ClientOptions {
       timeout: Duration.from_secs(30),
       connect_timeout: Duration.from_secs(10),
       follow_redirects: true,
+      keep_cookies: false,
       extra_roots: [],
       identity: nil,
       verification: VerifyFully {}
@@ -53,7 +58,7 @@ methods Client {
   ## A client with `options`.
   fn with_options(options: ClientOptions) -> Client {
     context := client_context(options.extra_roots, true, options.identity, options.verification)
-    Client { handle: http_host_client(duration_nanos(options.connect_timeout), options.follow_redirects, context), options }
+    Client { handle: http_host_client(duration_nanos(options.connect_timeout), options.follow_redirects, options.keep_cookies, context), options }
   }
 
   ## GET `url`.
@@ -73,7 +78,8 @@ methods Client {
   ## and reads the whole response. Any status is a Response; failures to
   ## connect, time out or parse are HttpErrors. The host sets Host,
   ## Content-Length and Connection itself (request values for those are
-  ## ignored).
+  ## ignored). Unless the request has an Accept-Encoding field, the server may
+  ## compress the body, which is undone here.
   fn send(self: Self, request: Request) -> !Response {
     url := Url.parse(request.target) match {
       case error: Error => { return HttpError { kind: InvalidUrl {}, message: error.message() } },
@@ -87,6 +93,8 @@ methods Client {
       fields.push(field.name)
       fields.push(field.value)
     }
+    unpacks := !request.headers.contains("Accept-Encoding")
+    if unpacks { fields.push_all(["Accept-Encoding", "gzip"]) }
     handle := http_host_send(self.handle, request.method, request.target, fields, request.body, duration_nanos(self.options.timeout))!
     headers := Headers.new()
     pairs := http_host_headers(handle)
@@ -95,7 +103,15 @@ methods Client {
       headers.add(pairs.read_slot(index), pairs.read_slot(index + 1))
       index = index + 2
     }
-    Response { status: http_host_status(handle), headers, body: http_host_body(handle), on_upgrade: nil }
+    response := Response.new(http_host_status(handle))
+    response.headers = headers
+    response.body = http_host_body(handle)
+    if unpacks && header_lower(headers, "Content-Encoding") == "gzip" && !response.body.is_empty() {
+      response.body = gzip.decompress(response.body) or { error => return malformed(`the compressed body: ${error.message()}`) }
+      headers.remove("Content-Encoding")
+      headers.remove("Content-Length")
+    }
+    response
   }
 }
 
@@ -125,13 +141,14 @@ final class AbleHttp {
     return kind + "\t" + message;
   }
 
-  static Object client(long connectNanos, boolean follow, Object context) {
+  static Object client(long connectNanos, boolean follow, boolean cookies, Object context) {
     java.net.http.HttpClient.Builder builder = java.net.http.HttpClient.newBuilder()
       .version(java.net.http.HttpClient.Version.HTTP_1_1)
       .followRedirects(follow ? java.net.http.HttpClient.Redirect.NORMAL : java.net.http.HttpClient.Redirect.NEVER)
       .sslContext((javax.net.ssl.SSLContext) context)
       .executor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
     if (connectNanos > 0) builder.connectTimeout(java.time.Duration.ofNanos(connectNanos));
+    if (cookies) builder.cookieHandler(new java.net.CookieManager());
     return builder.build();
   }
 
@@ -142,8 +159,18 @@ final class AbleHttp {
       if (RESTRICTED.contains(headers[i].toLowerCase(java.util.Locale.ROOT))) continue;
       builder.header(headers[i], headers[i + 1]);
     }
-    if (timeoutNanos > 0) builder.timeout(java.time.Duration.ofNanos(timeoutNanos));
-    return ((java.net.http.HttpClient) client).send(builder.build(), java.net.http.HttpResponse.BodyHandlers.ofByteArray());
+    // The timeout of a request ends with the head of the response; this one is for all of it.
+    java.util.concurrent.CompletableFuture<java.net.http.HttpResponse<byte[]>> exchange =
+      ((java.net.http.HttpClient) client).sendAsync(builder.build(), java.net.http.HttpResponse.BodyHandlers.ofByteArray());
+    try {
+      return timeoutNanos > 0 ? exchange.get(timeoutNanos, java.util.concurrent.TimeUnit.NANOSECONDS) : exchange.get();
+    } catch (java.util.concurrent.TimeoutException late) {
+      throw new java.net.http.HttpTimeoutException("no complete response within " + java.time.Duration.ofNanos(timeoutNanos).toString().substring(2).toLowerCase(java.util.Locale.ROOT));
+    } catch (java.util.concurrent.ExecutionException failed) {
+      throw failed.getCause() instanceof Exception cause ? cause : failed;
+    } finally {
+      exchange.cancel(true);
+    }
   }
 
   @SuppressWarnings("unchecked")
@@ -165,8 +192,8 @@ final class AbleHttp {
 }
 }
 
-extern java fn http_host_client(connect_timeout_nanos: i64, follow_redirects: bool, context: IoHandle) -> IoHandle {
-  return AbleHttp.client(connect_timeout_nanos, follow_redirects, context);
+extern java fn http_host_client(connect_timeout_nanos: i64, follow_redirects: bool, keep_cookies: bool, context: IoHandle) -> IoHandle {
+  return AbleHttp.client(connect_timeout_nanos, follow_redirects, keep_cookies, context);
 }
 extern java fn http_java_send(client: IoHandle, method: String, url: String, headers: Array String, body: Array u8, timeout_nanos: i64) -> !IoHandle {
   try { return AbleHttp.send(client, method, url, headers, body, timeout_nanos); }

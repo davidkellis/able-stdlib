@@ -1,0 +1,74 @@
+package http
+
+## Responses that are sent while they are made.
+
+import able.collections.array
+import able.io.{Writer}
+import able.kernel.{Array}
+import able.text.string
+
+## A body that `send` writes. `length` is its number of bytes, if known.
+struct StreamedBody {
+  length: ?i64,
+  send: Writer -> !void
+}
+
+## A message of `Response.events`, as the browser's EventSource sees it.
+struct Event {
+  data: String,
+  ## The type of the event; "message" when nil.
+  name: ?String,
+  ## Sent back in the Last-Event-ID field when the client connects again.
+  id: ?String
+}
+
+## Sends events to one client. Every call reaches the client at once, and is an
+## error when it has gone.
+struct EventSender { out: Writer }
+
+methods Response {
+  ## A response whose body `send` writes, in memory for no more than a few KiB:
+  ## `Response.stream("text/csv") { out => for row in rows { out.write_line(row)! } }`.
+  ## `flush` passes on what was written so far. When `send` fails, the connection
+  ## is cut, so that the client does not take the part for the whole.
+  fn stream(content_type: String, send: Writer -> !void) -> Response {
+    response := Response.new(200).header("Content-Type", content_type)
+    response.streamed = StreamedBody { length: nil, send }
+    response
+  }
+
+  ## Server-sent events: `body` sends as long as it runs. The client's
+  ## EventSource connects again when it ends, so let it run until sending fails.
+  ## Somebody who has left is noticed only by sending; `keep_alive` now and then
+  ## does when there is no news.
+  fn events(body: EventSender -> !void) -> Response {
+    Response.stream("text/event-stream") { out => body(EventSender { out }) }.header("Cache-Control", "no-cache")
+  }
+}
+
+methods EventSender {
+  ## Sends a text or an Event.
+  fn send(self: Self, event: Event | String) -> !void {
+    { data, name, id } := event match {
+      case text: String => Event { data: text, name: nil, id: nil },
+      case event: Event => event
+    }
+    if type_name: String = name { self.field("event", type_name)! }
+    if known_id: String = id { self.field("id", known_id)! }
+    for line in data.lines() { self.out.write_string(`data: ${line}\n`)! }
+    if data == "" { self.out.write_string("data:\n")! }
+    self.out.write_string("\n")!
+    self.out.flush()
+  }
+
+  ## Sends nothing that the client would see, but fails when it has gone.
+  fn keep_alive(self: Self) -> !void {
+    self.out.write_string(":\n\n")!
+    self.out.flush()
+  }
+
+  private fn field(self: Self, name: String, value: String) -> !void {
+    if value.lines().len() > 1 { raise RangeError { message: `the ${name} of an event must be one line` } }
+    self.out.write_string(`${name}: ${value}\n`)
+  }
+}

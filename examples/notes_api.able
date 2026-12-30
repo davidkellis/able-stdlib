@@ -5,16 +5,22 @@ package notes_api
 import able.collections.hash_map
 import able.concurrency.{Mutex, with_lock}
 import able.json
-import able.json.{JsonObject, JsonValue, ToJson}
+import able.json.{FromJson, JsonObject, JsonValue, ToJson}
 import able.net.{SocketAddr}
-import able.net.http.{Client, Request, Response, Router, Server}
-import able.numbers.parse
+import able.net.http.{Client, Response, Router, Server}
 import able.text.string
 
 struct Note { id: i64, text: String }
 
 impl ToJson for Note {
   fn to_json(self: Self) -> JsonValue { JsonObject.new().with("id", #id).with("text", #text) }
+}
+
+## What a client sends to make a note.
+struct NewNote { text: String }
+
+impl FromJson for NewNote {
+  fn from_json(value: JsonValue) -> !NewNote { NewNote { text: value.string("text")! } }
 }
 
 struct Notes { lock: Mutex, notes: HashMap i64 Note }
@@ -34,27 +40,18 @@ methods Notes {
   fn #all() -> Array Note { with_lock(#lock) { => self.notes.values().to_array() } }
 }
 
-fn create(notes: Notes, request: Request) -> !Response {
-  text := json.parse(request.body_text()!)!.string("text")!
-  Response.json(201, notes.add(text))
+fn routes(notes: Notes) -> Router {
+  Router.new()
+    .get("/notes") { _ => Response.json(200, notes.all()) }
+    .post("/notes") { request => Response.json(201, notes.add(request.body_json<NewNote>()!.text)) }
+    .get("/notes/:id") { request =>
+      note := notes.find(request.param<i64>("id")!) or { return Response.not_found() }
+      Response.json(200, note)
+    }
 }
-
-fn show(notes: Notes, id: String) -> !Response {
-  notes.find(i64.parse(id)!) match {
-    case note: Note => Response.json(200, note),
-    case nil => Response.not_found()
-  }
-}
-
-fn bad_request(error: Error) -> Response { Response.text(400, error.message()) }
 
 fn main() -> !void {
-  notes := Notes.new()
-  router := Router.new()
-    .get("/notes") { _ => Response.json(200, notes.all()) or { error => bad_request(error) } }
-    .post("/notes") { request => create(notes, request) or { error => bad_request(error) } }
-    .get("/notes/*") { request => show(notes, request.path().replace("/notes/", "")) or { error => bad_request(error) } }
-  server := Server.bind(SocketAddr.localhost(0)) { request => router.handle(request) }!
+  server := Server.bind(SocketAddr.localhost(0), routes(Notes.new()).handler())!
   task := spawn { server.serve() }
   url := `http://${server.local_addr()}/notes`
   client := Client.new()

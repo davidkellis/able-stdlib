@@ -194,7 +194,7 @@ describe("able.net.http server and client") { suite =>
   }
 
   suite.it("enforces size limits") { _ctx =>
-    options := ServerOptions { max_head_bytes: 256, max_body_bytes: 8, idle_timeout: Duration.from_secs(5) }
+    options := ServerOptions { ...ServerOptions.default(), max_head_bytes: 256, max_body_bytes: 8, idle_timeout: Duration.from_secs(5) }
     server := Server.bind_with(SocketAddr.localhost(0), { req => Response.text(200, "ok") }, options)!!
     serving := spawn { server.serve() }
     addr := server.local_addr()

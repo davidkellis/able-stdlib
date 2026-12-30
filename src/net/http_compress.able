@@ -1,0 +1,62 @@
+package http
+
+## Compression of responses with gzip.
+
+import able.collections.array
+import able.compress.gzip
+import able.kernel.{Array}
+import able.numbers.parse
+import able.text.string
+
+private WORTH_IT := 1024_i64
+
+## `handler` with its responses compressed for the clients that can read that:
+## texts, JSON and the like of at least 1 KiB, and streams of them. Use it for a
+## whole router: `router.use(compressed)`.
+fn compressed(handler: Handler) -> Handler {
+  { request =>
+    response := handler(request)!
+    if can_compress(response) {
+      response.header("Vary", "Accept-Encoding")
+      if accepts_gzip(request) { compress(response) }
+    }
+    response
+  }
+}
+
+private fn can_compress(response: Response) -> bool {
+  response.status == 200 && !response.headers.contains("Content-Encoding") &&
+    (response.streamed != nil || response.body.len() >= WORTH_IT) &&
+    is_compressible(header_lower(response.headers, "Content-Type"))
+}
+
+private fn is_compressible(content_type: String) -> bool {
+  media := content_type.split(";").read_slot(0).trim()
+  if media == "text/event-stream" { return false }
+  media.starts_with("text/") || media.ends_with("+json") || media.ends_with("+xml") ||
+    ["application/json", "application/xml", "application/javascript", "application/yaml", "application/toml", "application/wasm"].contains(media)
+}
+
+private fn accepts_gzip(request: Request) -> bool {
+  request.headers.get_all("Accept-Encoding").lazy()
+    .flat_map { field => field.to_lower().split(",") }
+    .any { coding =>
+      [name, weight] := `${coding.replace(" ", "")};`.split_limit(";", 2) else { return false }
+      (name == "gzip" || name == "*") && (f64.parse(weight.replace("q=", "").replace(";", "")) or { 1.0 }) > 0.0
+    }
+}
+
+private fn compress(response: Response) -> void {
+  response.streamed match {
+    case nil => { response.body = gzip.compress(response.body) },
+    case { send }: StreamedBody => {
+      response.streamed = StreamedBody { length: nil, send: { out => gzip.with_writer(out, nil) { packed => send(packed) } } }
+    }
+  }
+  response.header("Content-Encoding", "gzip")
+  ## The compressed bytes are others than those that a strong tag stands for.
+  if tag: String = response.headers.get("ETag") {
+    if !tag.starts_with("W/") { response.headers.set("ETag", `W/${tag}`) }
+  }
+  response.headers.remove("Accept-Ranges")
+}

@@ -1,0 +1,232 @@
+# Web applications (`able.net.http`)
+
+[net](net.md) introduces the server and the client. This page is about what an
+application needs besides. Each example is a whole program.
+
+## Routes
+
+```able
+import able.net.http.{Request, Response, Router}
+
+fn main() -> !void {
+  router := Router.new()
+    .get("/teas/:id") { request =>
+      id := request.param<i64>("id")!
+      if id > 100 { return Response.not_found() }
+      Response.json(200, ["tea", `${id}`])
+    }
+    .get("/search") { request =>
+      text := request.query_value<String>("q")!
+      page := request.query_or("page", 1_i64)!
+      Response.text(200, `${text}, page ${page}`)
+    }
+
+  for target in ["/teas/7", "/teas/green", "/teas/700", "/search?q=mint", "/search"] {
+    response := router.handle(Request.get(target))
+    print(`${response.status} ${response.body_text()!}`)
+  }
+}
+```
+
+```
+200 ["tea","7"]
+400 "id": invalid digit in i64 literal: "green"
+404 not found
+200 mint, page 1
+400 "q" is missing in the query
+```
+
+`router.handle` answers one request without a server, which is all that tests
+need. For a server write `Server.bind(address, router.handler())!`.
+
+A handler may use `!`. What the client did wrong, such as a parameter that is no
+number or JSON that does not fit in `request.body_json<Order>()!`, becomes a 400
+with the reason. Every other error becomes a 500 that tells the client nothing,
+and goes to `ServerOptions.on_error`, which writes it to the standard error.
+
+`:name` stands for one part of the path. `/files/*` matches everything below
+`/files/`, and `param<String>("*")` is the rest. Implement `FromParam` to read
+types of your own.
+
+## Around every handler
+
+A layer takes a handler and returns another one:
+
+```able
+import able.net.http.{Handler, Request, Response, Router, compressed}
+
+fn logged(handler: Handler) -> Handler {
+  { request =>
+    response := handler(request)!
+    print(`${request.method} ${request.target} ${response.status}`)
+    response
+  }
+}
+
+fn only_admins(handler: Handler) -> Handler {
+  { request => if request.cookie("role") == "admin" { handler(request) } else { Response.text(403, "admins only") } }
+}
+
+fn main() -> void {
+  admin := Router.new().get("/users") { _ => Response.text(200, "Ann") }.use(only_admins)
+  app := Router.new()
+    .get("/") { _ => Response.html(200, "<h1>Tea</h1>") }
+    .mount("/admin", admin)
+    .use(logged)
+    .use(compressed)
+
+  app.handle(Request.get("/"))
+  app.handle(Request.get("/admin/users"))
+  app.handle(Request.get("/admin/users").header("Cookie", "role=admin"))
+}
+```
+
+```
+GET / 200
+GET /admin/users 403
+GET /admin/users 200
+```
+
+(A real check looks a random session up; anybody can write `role=admin`.)
+`compressed` is part of the library: gzip for the clients that read it.
+
+## Forms and uploads
+
+```able
+import able.io.temp
+import able.net.http.{Request, Response, Router, Upload}
+
+fn main() -> !void {
+  temp.with_dir { photos =>
+    router := Router.new().post("/teas") { request =>
+      form := request.form()!
+      name := form["name"]!
+      grams := form.value_or("grams", 100_i64)!
+      if photo: Upload = form.upload("photo") { photo.save_as(photos / `${name}.jpg`)! }
+      Response.redirect(`/teas/${name}`)
+    }
+
+    body := "name=mint&grams=50".bytes().to_array()
+    response := router.handle(Request.post("/teas", body, "application/x-www-form-urlencoded"))
+    print(`${response.status} ${response.headers.get("Location") or { "" }}`)
+    void
+  }
+}
+```
+
+prints `303 /teas/mint`. `form` reads both kinds of forms that browsers send.
+Files go straight to the disk and are removed when the request is answered,
+unless `save_as` kept them, so their size does not matter;
+`ServerOptions.max_upload_bytes` (100 MiB) limits a form, `max_body_bytes`
+(16 MiB) everything else. `photo.filename` and `photo.content_type` are claims
+of the client: choose the name yourself. `request.each_part { part => ... }`
+hands you each part as a `Reader` while it arrives.
+
+## Cookies
+
+```able
+import able.net.http.{Cookie, Response}
+import able.time.{Duration}
+
+fn main() -> void {
+  response := Response.redirect("/")
+    .set_cookie(Cookie { ...Cookie.new("session", "8f3a"), secure: true, max_age: Duration.from_days(30) })
+  print(response.headers.get("Set-Cookie") or { "" })
+}
+```
+
+```
+session=8f3a; Path=/; Max-Age=2592000; Secure; HttpOnly; SameSite=Lax
+```
+
+`request.cookie("session")` reads it, `response.delete_cookie("session")` removes
+it. By default scripts in the page do not see a cookie, and forms of other sites
+do not send it. Add `secure: true` wherever the site has https.
+
+## Files
+
+`router.get("/assets/*", files_in("public"))` serves a directory: nothing beside
+it, no file whose name begins with a dot, `index.html` for a directory. A client
+gets the part it asks for, and 304 when it has the file already.
+`send_file(request, path)` does the same for one file, for example after you
+have checked who asks.
+
+## Streams and events
+
+```able
+import able.net.{SocketAddr}
+import able.net.http.{Client, Response, Router, Server}
+import able.time.{Duration}
+
+fn main() -> !void {
+  router := Router.new()
+    .get("/squares.csv") { _ =>
+      Response.stream("text/csv") { out =>
+        for n in 1..3 { out.write_line(`${n},${n * n}`)! }
+        void
+      }
+    }
+    .get("/news") { _ =>
+      Response.events { events =>
+        events.send("tea is ready")!
+        events.send("tea is cold")
+      }
+    }
+  server := Server.bind(SocketAddr.localhost(0), router.handler())!
+  spawn { server.serve() }
+
+  client := Client.new()
+  for path in ["squares.csv", "news"] {
+    print(client.get(`http://${server.local_addr()}/${path}`)!.body_text()!.trim_end())
+  }
+  print(server.shutdown(Duration.from_secs(10))!)
+}
+```
+
+```
+1,1
+2,4
+3,9
+data: tea is ready
+
+data: tea is cold
+true
+```
+
+A streamed body is never in memory as a whole. If its block fails, the
+connection is cut, so that the client does not take the part for the whole. In
+the browser, `new EventSource("/news")` receives the events. The block normally
+runs a loop that waits for news and ends when `send` fails, because the client
+has left.
+
+## Ending
+
+```able
+import able.net.{SocketAddr}
+import able.net.http.{Response, Server}
+import able.os.signals
+import able.process.{Command}
+import able.time.{Duration}
+
+fn main() -> !void {
+  heard := signals.listen()
+  server := Server.bind(SocketAddr.localhost(0)) { _ => Response.text(200, "tea") }!
+  spawn { server.serve() }
+
+  Command.new("sh", ["-c", "kill -TERM $PPID"]).run()!
+  print(heard.receive()!!)
+  heard.close()
+  print(server.shutdown(Duration.from_secs(10))!)
+}
+```
+
+`shutdown` takes no new requests, lets those that have begun finish, and cuts
+what is left after the limit; it is then false. In a program of yours the line
+with `kill` is missing, and Ctrl-C does it.
+
+## The client
+
+`ClientOptions` has the time limits (30 s for a request with its redirects and
+the whole response), whether redirects are followed, and `keep_cookies` for
+servers that log you in with a cookie. Compressed responses arrive unpacked. The
+client reads a response into memory as a whole.

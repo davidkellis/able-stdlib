@@ -1,0 +1,134 @@
+package http
+
+## Files as responses: ranges for players and broken downloads, and tags that
+## save sending what the client has already.
+
+import able.collections.array
+import able.encoding.url
+import able.fs
+import able.fs.{File, FsMetadata, SeekStart}
+import able.io.{IOError, NotFound, NotADirectory, PermissionDenied, Writer}
+import able.io.path.{Path}
+import able.kernel.{Array}
+import able.net.mime
+import able.numbers.parse.{parse_i64}
+import able.text.string
+import able.time.{SystemTime}
+
+## A handler that sends the files below the directory `dir`, for a route that
+## ends in `/*`: `router.get("/assets/*", files_in("public"))`. A directory is
+## answered with its `index.html`. Nothing outside `dir` can be asked for, nor
+## files whose name begins with a dot, except in `.well-known`; symbolic links in
+## `dir` are followed.
+fn files_in(dir: Path | String) -> Handler {
+  root := Path.new(dir)
+  { request =>
+    names := request.param<String>("*")!.split("/").filter { name => name != "" }
+    if !names.all { name => is_public(name) } { return Response.not_found() }
+    file := names.fold(root) { place, name => place / name }
+    if !fs.is_dir(file) { return send_file(request, file) }
+    if request.path().ends_with("/") { return send_file(request, file / "index.html") }
+    ## Without the last "/", links in the page would lead beside the directory.
+    Response.redirect(`/${request.path().split("/").filter { name => name != "" }.join("/")}/`, 301)
+  }
+}
+
+private fn is_public(name: String) -> bool {
+  (!name.starts_with(".") || name == ".well-known") && !name.contains("\\") && !name.contains("\u{0}") && !name.contains(":")
+}
+
+## The file at `path`, or the part of it that `request` asks for; 304 when the
+## client has it already, 404 when there is none. It is read while it is sent.
+fn send_file(request: Request, path: Path | String) -> !Response {
+  file := Path.new(path)
+  info := fs.stat(file) match {
+    case { kind }: IOError if kind == NotFound || kind == NotADirectory || kind == PermissionDenied => { return Response.not_found() },
+    case error: Error => { return error },
+    case info: FsMetadata => info
+  }
+  if !info.is_file { return Response.not_found() }
+
+  modified := SystemTime.from_unix_secs(info.modified_nanos // 1_000_000_000)
+  tag := `"${info.modified_nanos}-${info.size}"`
+  response := Response.new(200).header("ETag", tag).header("Last-Modified", http_date(modified))
+  if has_it_already(request, tag, modified) {
+    response.status = 304
+    return response
+  }
+  response.header("Accept-Ranges", "bytes").header("Content-Type", mime.content_type(file)).header("X-Content-Type-Options", "nosniff")
+  whole := Span { start: 0, end: info.size }
+  span := if wants_range(request, tag, modified) { range_of(request.headers.get("Range") or { "" }, info.size) } else { whole }
+  span match {
+    case nil => {
+      response.status = 416
+      response.header("Content-Range", `bytes */${info.size}`)
+    },
+    case { start, end }: Span => {
+      if start > 0 || end < info.size {
+        response.status = 206
+        response.header("Content-Range", `bytes ${start}-${end - 1}/${info.size}`)
+      }
+      response.streamed = StreamedBody { length: end - start, send: { out => copy_span(file, start, end, out) } }
+    }
+  }
+  response
+}
+
+## The bytes from `start` up to `end`.
+private struct Span { start: i64, end: i64 }
+
+private fn has_it_already(request: Request, tag: String, modified: SystemTime) -> bool {
+  request.headers.get("If-None-Match") match {
+    case tags: String => tags.trim() == "*" || tags.split(",").any { known => (known.trim().strip_prefix("W/") or { known.trim() }) == tag },
+    case nil => (parse_http_date(request.headers.get("If-Modified-Since") or { "" }) or { return false }) >= modified
+  }
+}
+
+## A range counts only for the file that the client has a part of already.
+private fn wants_range(request: Request, tag: String, modified: SystemTime) -> bool {
+  if request.method != "GET" || !request.headers.contains("Range") { return false }
+  request.headers.get("If-Range") match {
+    case nil => true,
+    case known: String => known == tag || (parse_http_date(known) or { return false }) == modified
+  }
+}
+
+## The part that a Range field names, `bytes=0-499`, `bytes=500-` or
+## `bytes=-500`, or nil when the file has no such part. Everything for a field
+## that is malformed or names several parts, as a server may.
+private fn range_of(field: String, size: i64) -> ?Span {
+  whole := Span { start: 0, end: size }
+  [first, last] := (field.strip_prefix("bytes=") or { return whole }).split("-") else { return whole }
+  if first == "" {
+    count := digits(last) or { return whole }
+    if count == 0 || size == 0 { return nil }
+    return Span { start: if count > size { 0_i64 } else { size - count }, end: size }
+  }
+  start := digits(first) or { return whole }
+  end := if last == "" { size } else { (digits(last) or { return whole }) + 1 }
+  if last != "" && end <= start { return whole }
+  if start >= size { return nil }
+  Span { start, end: if end > size { size } else { end } }
+}
+
+private fn digits(text: String) -> ?i64 {
+  if text == "" || text.len_bytes() > 18 || !text.chars().all { c => c.is_ascii_digit() } { return nil }
+  parse_i64(text) or { nil }
+}
+
+private fn copy_span(path: Path, start: i64, end: i64, out: Writer) -> !void {
+  file := File.open(path)!
+  do {
+    if start > 0 { file.seek(start, SeekStart)! }
+    left := end - start
+    chunk: Array u8 := []
+    while left > 0 {
+      chunk.clear()
+      count := file.read(chunk, if left < 65536 { left } else { 65536_i64 })!
+      if count == 0 { return HttpError { kind: Other {}, message: `${path} became shorter while it was sent` } }
+      out.write(chunk)!
+      left -= count
+    }
+    void
+  } ensure { file.close() or {} }
+}

@@ -23,7 +23,7 @@ fn identity(name: String) -> !Identity { Identity.from_pem(key_text(`${name}.pem
 fn root() -> !Array Certificate { Certificate.parse_pem(key_text("root.pem")!) }
 fn trusting() -> !ClientOptions { ClientOptions { ...ClientOptions.default(), extra_roots: root()! } }
 
-fn answer(request: Request) -> Response {
+fn answer(request: Request) -> !Response {
   Router.new()
     .get("/hello") { request => Response.text(200, `hello ${request.query_param("name") or { "world" }}`) }
     .post("/echo") { request => Response.bytes(200, request.body, "application/octet-stream") }
