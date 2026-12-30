@@ -163,6 +163,19 @@ describe("able.time DateTime") { suite =>
     expect(a == DateTime.from_unix_secs(100)).to(be_truthy())
   }
 
+  suite.it("adds and subtracts durations") { _ctx =>
+    start := parse_iso8601("2028-02-28T23:59:59.75Z")!
+    expect((start + Duration.from_days(1)).to_string()).to(eq("2028-02-29T23:59:59.75Z"))
+    expect((start + Duration.from_millis(250)).to_string()).to(eq("2028-02-29T00:00:00Z"))
+    expect((start - Duration.from_days(59)).to_string()).to(eq("2027-12-31T23:59:59.75Z"))
+    expect((start - Duration.from_millis(800)).to_string()).to(eq("2028-02-28T23:59:58.95Z"))
+    expect((DateTime.date(3000, 12, 31)! + Duration.from_days(1)).to_string()).to(eq("3001-01-01T00:00:00Z"))
+    expect((DateTime.date(1970, 1, 1)! - Duration.from_nanos(1)).to_string()).to(eq("1969-12-31T23:59:59.999999999Z"))
+    later := start + Duration.from_millis(1500)
+    expect(later.duration_since(start)).to(eq(Duration.from_millis(1500)))
+    expect(start.duration_since(later)).to(eq(Duration.from_millis(-1500)))
+  }
+
   suite.it("formats ISO 8601 with trimmed fractions") { _ctx =>
     expect(`${SystemTime.from_unix_nanos(951_782_400_250_000_000_i64)}`).to(eq("2000-02-29T00:00:00.25Z"))
     expect(`${SystemTime.from_unix_nanos(1_000_000_001_i64)}`).to(eq("1970-01-01T00:00:01.000000001Z"))

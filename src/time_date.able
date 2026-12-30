@@ -115,6 +115,13 @@ methods DateTime {
     SystemTime { nanos: self.unix_secs() * NANOS_PER_SECOND + (self.nanosecond as i64) }
   }
 
+  ## Time from `earlier` to this moment (negative when `earlier` is later).
+  ## Raises `OverflowError` beyond ±292 years.
+  fn duration_since(self: Self, earlier: DateTime) -> Duration {
+    nanos := (self.nanosecond - earlier.nanosecond) as i64
+    Duration { nanos: (self.unix_secs() - earlier.unix_secs()) * NANOS_PER_SECOND + nanos }
+  }
+
   ## ISO 8601 day of the week: 1 is Monday, 7 is Sunday.
   fn weekday(self: Self) -> i32 {
     (((days_from_civil(self.year, self.month, self.day) + 3) % 7) + 1) as i32
@@ -154,6 +161,20 @@ fn fraction_digits(nanos: i64) -> String {
     width = width - 1
   }
   zero_pad(value, width)
+}
+
+## The moment `rhs` later: `date + Duration.from_days(7)`.
+impl Add Duration DateTime for DateTime {
+  fn add(self: Self, rhs: Duration) -> DateTime {
+    nanos := (self.nanosecond as i64) + rhs.nanos % NANOS_PER_SECOND
+    secs := self.unix_secs() + rhs.nanos // NANOS_PER_SECOND
+    civil_from_unix(secs + nanos // NANOS_PER_SECOND, nanos % NANOS_PER_SECOND)
+  }
+}
+
+## The moment `rhs` earlier.
+impl Sub Duration DateTime for DateTime {
+  fn sub(self: Self, rhs: Duration) -> DateTime { self + -rhs }
 }
 
 impl Display for DateTime {

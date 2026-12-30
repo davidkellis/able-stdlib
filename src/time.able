@@ -110,6 +110,8 @@ methods Duration {
   fn from_mins(mins: i64) -> Duration { Duration { nanos: mins * NANOS_PER_MINUTE } }
   ## `hours` hours. Raises `OverflowError` beyond ±292 years.
   fn from_hours(hours: i64) -> Duration { Duration { nanos: hours * NANOS_PER_HOUR } }
+  ## `days` times 24 hours. Raises `OverflowError` beyond ±292 years.
+  fn from_days(days: i64) -> Duration { Duration.from_hours(days * 24) }
 
   ## `secs` seconds, rounded to the nearest nanosecond. Raises `TimeError`
   ## for NaN, infinities and values beyond ±292 years.

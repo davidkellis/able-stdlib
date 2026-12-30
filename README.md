@@ -60,7 +60,7 @@ fn main() -> !void {
 - A path parameter takes a `Path` or a `String`; `dir / "name"` joins.
 - `with_...` functions close or remove what they open when their block ends.
 
-[examples](examples) has twenty small programs, from a word count to a web
+[examples](examples) has twenty-one small programs, from a word count to a web
 crawler; each ends with what it prints. `able run examples/todo.able` runs one.
 
 ## Imports
