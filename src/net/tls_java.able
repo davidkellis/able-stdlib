@@ -1,0 +1,254 @@
+package tls
+
+## TLS over a connected socket, by the JDK's SSLSocket. The wrapped socket
+## looks to `able.net` like any other, so TcpStream's bridge reads and writes
+## it.
+
+import able.kernel.{Array}
+
+prelude java {
+// A socket that hands everything on to another one.
+class AbleSocketOver extends java.net.Socket {
+  final java.net.Socket under;
+
+  AbleSocketOver(java.net.Socket under) { this.under = under; }
+
+  @Override public java.io.InputStream getInputStream() throws java.io.IOException { return under.getInputStream(); }
+  @Override public java.io.OutputStream getOutputStream() throws java.io.IOException { return under.getOutputStream(); }
+  @Override public java.net.InetAddress getInetAddress() { return under.getInetAddress(); }
+  @Override public java.net.InetAddress getLocalAddress() { return under.getLocalAddress(); }
+  @Override public int getPort() { return under.getPort(); }
+  @Override public int getLocalPort() { return under.getLocalPort(); }
+  @Override public java.net.SocketAddress getRemoteSocketAddress() { return under.getRemoteSocketAddress(); }
+  @Override public java.net.SocketAddress getLocalSocketAddress() { return under.getLocalSocketAddress(); }
+  @Override public void setTcpNoDelay(boolean on) throws java.net.SocketException { under.setTcpNoDelay(on); }
+  @Override public boolean getTcpNoDelay() throws java.net.SocketException { return under.getTcpNoDelay(); }
+  @Override public void setSoTimeout(int millis) throws java.net.SocketException { under.setSoTimeout(millis); }
+  @Override public int getSoTimeout() throws java.net.SocketException { return under.getSoTimeout(); }
+  @Override public int getSoLinger() throws java.net.SocketException { return under.getSoLinger(); }
+  @Override public void shutdownInput() throws java.io.IOException { under.shutdownInput(); }
+  @Override public void shutdownOutput() throws java.io.IOException { under.shutdownOutput(); }
+  @Override public boolean isInputShutdown() { return under.isInputShutdown(); }
+  @Override public boolean isOutputShutdown() { return under.isOutputShutdown(); }
+  @Override public boolean isConnected() { return under.isConnected(); }
+  @Override public boolean isBound() { return under.isBound(); }
+  @Override public boolean isClosed() { return under.isClosed(); }
+  @Override public void close() throws java.io.IOException { under.close(); }
+}
+
+// Notices when the bytes of the network end. SSLSocket reports that as a
+// proper end of the stream, though anybody on the way can bring it about.
+final class AbleTlsWire extends AbleSocketOver {
+  volatile boolean ended;
+
+  AbleTlsWire(java.net.Socket under) { super(under); }
+
+  @Override public java.io.InputStream getInputStream() throws java.io.IOException {
+    java.io.InputStream in = under.getInputStream();
+    return new java.io.InputStream() {
+      @Override public int read() throws java.io.IOException { return note(in.read()); }
+      @Override public int read(byte[] bytes, int start, int count) throws java.io.IOException { return note(in.read(bytes, start, count)); }
+      @Override public int available() throws java.io.IOException { return in.available(); }
+      private int note(int got) {
+        if (got < 0) ended = true;
+        return got;
+      }
+    };
+  }
+}
+
+final class AbleTlsSocket extends AbleSocketOver {
+  private final AbleTlsWire wire;
+  private final javax.net.ssl.SSLSocket tls;
+  // The name the certificate must be for, or null at a server.
+  private final String host;
+  private final java.util.concurrent.locks.ReentrantLock greeting = new java.util.concurrent.locks.ReentrantLock();
+  private final java.util.concurrent.locks.ReentrantLock writing = new java.util.concurrent.locks.ReentrantLock();
+  private final java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
+  private volatile boolean ready, noInput, noOutput;
+  private java.io.IOException failure;
+
+  private AbleTlsSocket(AbleTlsWire wire, javax.net.ssl.SSLSocket tls, String host) {
+    super(tls);
+    this.wire = wire;
+    this.tls = tls;
+    this.host = host;
+  }
+
+  static AbleTlsSocket of(java.net.Socket socket, javax.net.ssl.SSLContext context, String host, String[] protocols, boolean only13, boolean asks) throws java.io.IOException {
+    AbleTlsWire wire = new AbleTlsWire(socket);
+    String name = host == null ? socket.getInetAddress().getHostAddress() : host;
+    javax.net.ssl.SSLSocket tls = (javax.net.ssl.SSLSocket) context.getSocketFactory().createSocket(wire, name, socket.getPort(), true);
+    tls.setUseClientMode(host != null);
+    javax.net.ssl.SSLParameters settings = tls.getSSLParameters();
+    settings.setProtocols(only13 ? new String[] {"TLSv1.3"} : new String[] {"TLSv1.3", "TLSv1.2"});
+    settings.setApplicationProtocols(protocols);
+    // The trust managers of the lenient settings ignore it.
+    if (host != null) settings.setEndpointIdentificationAlgorithm("HTTPS");
+    if (asks) settings.setNeedClientAuth(true);
+    tls.setSSLParameters(settings);
+    return new AbleTlsSocket(wire, tls, host);
+  }
+
+  void handshake() throws java.io.IOException {
+    if (ready) return;
+    greeting.lock();
+    try {
+      if (ready) return;
+      if (failure != null) throw failure;
+      try {
+        tls.startHandshake();
+        ready = true;
+      } catch (java.io.IOException error) {
+        failure = explained(error, true);
+        wire.close();
+        throw failure;
+      }
+    } finally {
+      greeting.unlock();
+    }
+  }
+
+  private java.io.IOException explained(java.io.IOException error, boolean greets) {
+    if (closed.get()) return new java.net.SocketException("Socket closed");
+    for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+      if (cause instanceof java.net.SocketTimeoutException timeout) return timeout;
+      if (cause instanceof java.net.SocketException broken && !(error instanceof javax.net.ssl.SSLHandshakeException)) return broken;
+      // The latter when no root at all is trusted.
+      if (cause instanceof java.security.cert.CertificateException || cause instanceof java.security.InvalidAlgorithmParameterException) return distrust(cause);
+    }
+    if (!(error instanceof javax.net.ssl.SSLException)) return error;
+    if (greets || error instanceof javax.net.ssl.SSLHandshakeException) {
+      String message = wire.ended ? "the peer ended the connection during the TLS handshake" : "TLS handshake failed: " + error.getMessage();
+      return new AbleNet.Failure("HandshakeFailed", message, error);
+    }
+    // A cancelled task finds the wire closed.
+    if (wire.isClosed() && error.getCause() == null) return new java.net.SocketException("Socket closed: " + error.getMessage());
+    return error;
+  }
+
+  private java.io.IOException distrust(Throwable reason) {
+    String whose = host == null ? "the client's certificate" : "the certificate of " + host;
+    if (host != null && reason.getClass() == java.security.cert.CertificateException.class && String.valueOf(reason.getMessage()).contains("name"))
+      return new AbleNet.Failure("HostNameMismatch", whose + " is for another host: " + reason.getMessage(), reason);
+    String why = " is not trusted: " + reason.getMessage();
+    for (Throwable cause = reason; cause != null; cause = cause.getCause()) {
+      if (cause instanceof java.security.cert.CertificateExpiredException) why = " has expired: " + cause.getMessage();
+      else if (cause instanceof java.security.cert.CertificateNotYetValidException) why = " is not valid yet: " + cause.getMessage();
+      else if (cause instanceof java.security.cert.CertPathBuilderException || cause instanceof java.security.InvalidAlgorithmParameterException) why = " is not trusted: no trusted root vouches for it";
+    }
+    return new AbleNet.Failure("CertificateNotTrusted", whose + why, reason);
+  }
+
+  @Override public java.io.InputStream getInputStream() throws java.io.IOException {
+    java.io.InputStream in = tls.getInputStream();
+    return new java.io.InputStream() {
+      @Override public int read() throws java.io.IOException {
+        byte[] one = new byte[1];
+        return read(one, 0, 1) < 0 ? -1 : one[0] & 0xff;
+      }
+      @Override public int read(byte[] bytes, int start, int count) throws java.io.IOException {
+        if (noInput) return -1;
+        handshake();
+        int got;
+        try {
+          got = in.read(bytes, start, count);
+        } catch (java.io.IOException error) {
+          throw explained(error, false);
+        }
+        if (got >= 0) return got;
+        if (closed.get()) throw new java.net.SocketException("Socket closed");
+        if (wire.ended) throw new AbleNet.Failure("ConnectionAborted", "the connection broke off before the peer ended it: what arrived may be incomplete", null);
+        return -1;
+      }
+    };
+  }
+
+  @Override public java.io.OutputStream getOutputStream() throws java.io.IOException {
+    java.io.OutputStream out = tls.getOutputStream();
+    return new java.io.OutputStream() {
+      @Override public void write(int one) throws java.io.IOException { write(new byte[] {(byte) one}, 0, 1); }
+      @Override public void write(byte[] bytes, int start, int count) throws java.io.IOException {
+        handshake();
+        writing.lock();
+        try {
+          out.write(bytes, start, count);
+        } catch (java.io.IOException error) {
+          throw explained(error, false);
+        } finally {
+          writing.unlock();
+        }
+      }
+    };
+  }
+
+  // TLS has no message for it. The peer may go on sending.
+  @Override public void shutdownInput() { noInput = true; }
+  @Override public boolean isInputShutdown() { return noInput; }
+
+  @Override public void shutdownOutput() throws java.io.IOException {
+    handshake();
+    writing.lock();
+    try {
+      noOutput = true;
+      tls.shutdownOutput();
+    } finally {
+      writing.unlock();
+    }
+  }
+  @Override public boolean isOutputShutdown() { return noOutput; }
+  @Override public boolean isClosed() { return closed.get(); }
+
+  // Says goodbye if that is possible at once: when a write is stuck, or the
+  // peer does not read, the connection is cut.
+  @Override public void close() throws java.io.IOException {
+    if (closed.getAndSet(true)) return;
+    if (ready && writing.tryLock()) {
+      try {
+        Thread goodbye = Thread.startVirtualThread(() -> {
+          try { tls.close(); } catch (java.io.IOException gone) { /* The wire is closed below. */ }
+        });
+        goodbye.join(1000);
+      } catch (InterruptedException cancelled) {
+        Thread.currentThread().interrupt();
+      } finally {
+        writing.unlock();
+      }
+    }
+    wire.close();
+  }
+
+  // Version, cipher suite, and the application protocol or "".
+  String[] session() throws java.io.IOException {
+    handshake();
+    javax.net.ssl.SSLSession session = tls.getSession();
+    String protocol = tls.getApplicationProtocol();
+    return new String[] {session.getProtocol(), session.getCipherSuite(), protocol == null ? "" : protocol};
+  }
+
+  byte[][] peerCertificates() throws Exception {
+    try {
+      java.security.cert.Certificate[] chain = tls.getSession().getPeerCertificates();
+      byte[][] out = new byte[chain.length][];
+      for (int i = 0; i < out.length; i++) out[i] = chain[i].getEncoded();
+      return out;
+    } catch (javax.net.ssl.SSLPeerUnverifiedException none) {
+      return new byte[0][];
+    }
+  }
+
+  static AbleTlsSocket in(Object stream) { return (AbleTlsSocket) ((AbleNet.Conn) stream).socket; }
+}
+}
+
+## Puts TLS over the connected socket of a TcpStream, without sending anything
+## yet. `host` is nil on the side of the server.
+extern java fn tls_java_over(stream: IoHandle, context: IoHandle, host: ?String, protocols: Array String, only_tls13: bool, asks: bool) -> !IoHandle {
+  try {
+    return new AbleNet.Conn(AbleTlsSocket.of(((AbleNet.Conn) stream).socket, (javax.net.ssl.SSLContext) context, host, protocols, only_tls13, asks));
+  } catch (Exception error) { throw host_error(AbleNet.encode(error)); }
+}
+extern java fn tls_java_handshake(stream: IoHandle) -> !Array String {
+  try { return AbleTlsSocket.in(stream).session(); } catch (Exception error) { throw host_error(AbleNet.encode(error)); }
+}
+extern java fn tls_java_peer(stream: IoHandle) -> Array (Array u8) { return AbleTlsSocket.in(stream).peerCertificates(); }

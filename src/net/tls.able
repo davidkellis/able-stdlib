@@ -1,0 +1,227 @@
+package tls
+
+## Encrypted connections: TLS 1.2 and 1.3 over TCP.
+##
+##     stream := TlsStream.connect("example.com", 443)!
+##     stream.write_string("GET / HTTP/1.0\r\nHost: example.com\r\n\r\n")!
+##     page := stream.read_to_string()!
+##     stream.close()!
+##
+## A client checks that the server's certificate comes from a root that the
+## Java runtime trusts and that it is for the host asked for. TlsStream is a
+## NetStream, as TcpStream is, and fails with the same NetError. For https
+## URLs use `able.net.http`.
+
+import able.collections.array
+import able.core.interfaces.{Error}
+import able.kernel.{Array}
+import able.net.{NetError, NetStream, Shutdown, SocketAddr, TcpListener, TcpStream, net_java_error}
+import able.text.string.{String}
+import able.time.{Duration}
+
+struct Tls12 {}
+struct Tls13 {}
+## A version of the protocol. Older ones are not secure and not supported.
+union TlsVersion = Tls12 | Tls13
+
+## Settings for a client. By default the usual roots are trusted, everything
+## is checked, and connecting may take 30 s for TCP and for each answer in the
+## handshake.
+struct TlsOptions {
+  ## Trusted besides the usual roots, such as the root of a company. The
+  ## certificate of a server that vouches for itself works as well.
+  extra_roots: Array Certificate,
+  ## Whether the usual roots are trusted. Without them only a server that
+  ## `extra_roots` vouch for is accepted.
+  usual_roots: bool,
+  ## Shown to a server that asks who the client is.
+  identity: ?Identity,
+  ## Application protocols (ALPN) such as "h2" that the client speaks, the
+  ## best first. The server's choice is in `session()!.protocol`.
+  protocols: Array String,
+  min_version: TlsVersion,
+  ## The name to ask for and to check, when it is not the host connected to.
+  server_name: ?String,
+  connect_timeout: ?Duration,
+  verification: Verification
+}
+
+impl Default for TlsOptions {
+  fn default() -> TlsOptions {
+    TlsOptions {
+      extra_roots: [],
+      usual_roots: true,
+      identity: nil,
+      protocols: [],
+      min_version: Tls12 {},
+      server_name: nil,
+      connect_timeout: Duration.from_secs(30),
+      verification: VerifyFully {}
+    }
+  }
+}
+
+## What the two sides of a connection have agreed on.
+struct TlsSession {
+  version: TlsVersion,
+  ## Such as "TLS_AES_256_GCM_SHA384".
+  cipher: String,
+  ## The application protocol (ALPN), if both sides named the same.
+  protocol: ?String,
+  ## The peer's certificate and those that lead from it to a root. Empty at a
+  ## server that did not ask for one.
+  peer_certificates: Array Certificate
+}
+
+## An encrypted connection. Mutable resource: close it with `close()`. One
+## task may read while another writes.
+##
+## Reading ends only when the peer has said that it is done. A connection that
+## breaks off, by accident or because somebody cut it, is an error of kind
+## `ConnectionAborted`.
+struct TlsStream {
+  ## The bridge to the host encrypts what goes through this one.
+  plain: TcpStream
+}
+
+methods TlsStream {
+  ## Connects to `host` and checks that it is the one that answers. Fails with
+  ## `CertificateNotTrusted`, `HostNameMismatch` or `HandshakeFailed`, or as
+  ## `TcpStream.connect_host` does.
+  fn connect(host: String, port: i32) -> !TlsStream { TlsStream.connect_with(host, port, TlsOptions.default()) }
+
+  ## As `connect`, with `options`.
+  fn connect_with(host: String, port: i32, options: TlsOptions) -> !TlsStream {
+    TlsStream.upgrade(TcpStream.connect_host(host, port, options.connect_timeout)!, host, options)
+  }
+
+  ## Goes on encrypted on a connection that began without it, as a client:
+  ## for protocols such as SMTP that agree on TLS first. Do not use `tcp`
+  ## afterwards. It is closed when this fails; a read timeout set on it is
+  ## gone.
+  fn upgrade(tcp: TcpStream, host: String, options: TlsOptions) -> !TlsStream {
+    ready := false
+    do {
+      context := client_context(options.extra_roots, options.usual_roots, options.identity, options.verification)
+      name := options.server_name or { host }
+      tcp.set_read_timeout(options.connect_timeout)!
+      stream := tls_over(tcp, context, name, options.protocols, options.min_version, false)!
+      stream.session()!
+      stream.set_read_timeout(nil)!
+      ready = true
+      stream
+    } ensure { if !ready { tcp.close() or {} } }
+  }
+
+  ## As `upgrade`, at the server. The handshake comes later, as with
+  ## `TlsListener.accept`.
+  fn upgrade_server(tcp: TcpStream, identity: Identity, options: TlsListenerOptions) -> !TlsStream {
+    serve_tls(tcp, server_context(identity, options.client_roots), options)
+  }
+
+  ## What was agreed on. At a server this first finishes the handshake, if
+  ## nothing was read or written before.
+  fn session(self: Self) -> !TlsSession {
+    facts := tls_java_handshake(self.plain.handle) match {
+      case error: Error => { return net_java_error(error) },
+      case found: Array String => found
+    }
+    certificates: Array Certificate := []
+    for der in tls_java_peer(self.plain.handle) { certificates.push(Certificate.from_der(der)!) }
+    protocol := facts.read_slot(2)
+    TlsSession {
+      version: if facts.read_slot(0) == "TLSv1.3" { Tls13 {} } else { Tls12 {} },
+      cipher: facts.read_slot(1),
+      protocol: if protocol == "" { nil } else { protocol },
+      peer_certificates: certificates
+    }
+  }
+}
+
+private fn serve_tls(tcp: TcpStream, context: IoHandle, options: TlsListenerOptions) -> !TlsStream {
+  tls_over(tcp, context, nil, options.protocols, options.min_version, !options.client_roots.is_empty())
+}
+
+private fn tls_over(tcp: TcpStream, context: IoHandle, host: ?String, protocols: Array String, min_version: TlsVersion, asks: bool) -> !TlsStream {
+  only_tls13 := min_version match { case _: Tls13 => true, case _: Tls12 => false }
+  tls_java_over(tcp.handle, context, host, protocols, only_tls13, asks) match {
+    case error: Error => net_java_error(error),
+    case handle: IoHandle => TlsStream { plain: TcpStream { handle } }
+  }
+}
+
+impl NetStream for TlsStream {
+  fn read(self: Self, max_bytes: i64) -> !Array u8 { self.plain.read(max_bytes) }
+  fn read_into(self: Self, buffer: Array u8) -> !i64 { self.plain.read_into(buffer) }
+  fn write(self: Self, bytes: Array u8) -> !void { self.plain.write(bytes) }
+  fn write_range(self: Self, bytes: Array u8, start: i64, end: i64) -> !void { self.plain.write_range(bytes, start, end) }
+
+  ## Closing the write half tells the peer that nothing more comes. With TLS
+  ## 1.2 many peers then stop sending too. After closing the read half reads
+  ## give the end of the stream; one that is waiting already goes on waiting.
+  fn shutdown(self: Self, how: Shutdown) -> !void { self.plain.shutdown(how) }
+
+  fn set_nodelay(self: Self, enabled: bool) -> !void { self.plain.set_nodelay(enabled) }
+  fn set_read_timeout(self: Self, timeout: ?Duration) -> !void { self.plain.set_read_timeout(timeout) }
+  fn local_addr(self: Self) -> SocketAddr { self.plain.local_addr() }
+  fn peer_addr(self: Self) -> SocketAddr { self.plain.peer_addr() }
+
+  ## Tells the peer that this is the end, then closes the connection.
+  fn close(self: Self) -> !void { self.plain.close() }
+}
+
+## Settings for a server. By default anybody may connect.
+struct TlsListenerOptions {
+  ## When not empty, a client must show a certificate that one of these
+  ## vouches for; it is in `session()!.peer_certificates`.
+  client_roots: Array Certificate,
+  ## Application protocols (ALPN) that the server speaks, the best first. A
+  ## client that names only others is refused; one that names none is not.
+  protocols: Array String,
+  min_version: TlsVersion
+}
+
+impl Default for TlsListenerOptions {
+  fn default() -> TlsListenerOptions { TlsListenerOptions { client_roots: [], protocols: [], min_version: Tls12 {} } }
+}
+
+## A socket listening for encrypted connections. Mutable resource: close it
+## with `close()`, as a TcpListener.
+##
+##     identity := Identity.from_pem(fs.read_text("server.pem")!, fs.read_text("server.key")!)!
+##     listener := TlsListener.bind(SocketAddr.localhost(8443), identity)!
+##     loop {
+##       stream := listener.accept()!
+##       spawn { serve(stream) }
+##     }
+struct TlsListener {
+  tcp: TcpListener,
+  context: IoHandle,
+  options: TlsListenerOptions
+}
+
+methods TlsListener {
+  ## Listens on `addr` as `identity`; port 0 picks a free port.
+  fn bind(addr: SocketAddr, identity: Identity) -> !TlsListener {
+    TlsListener.bind_with(addr, identity, TlsListenerOptions.default())
+  }
+
+  ## As `bind`, with `options`.
+  fn bind_with(addr: SocketAddr, identity: Identity, options: TlsListenerOptions) -> !TlsListener {
+    TlsListener { tcp: TcpListener.bind(addr)!, context: server_context(identity, options.client_roots), options }
+  }
+
+  ## Waits for the next connection. The handshake comes with the first read,
+  ## write or `session()`, which also give its errors: a client that is slow or
+  ## speaks no TLS does not keep others waiting. Set a read timeout before, so
+  ## that it does not keep its own task for ever.
+  fn accept(self: Self) -> !TlsStream {
+    serve_tls(self.tcp.accept()!, self.context, self.options)
+  }
+
+  ## The address the listener is bound to, with the actual port.
+  fn local_addr(self: Self) -> SocketAddr { self.tcp.local_addr() }
+
+  ## Stops listening. Connections already accepted stay open.
+  fn close(self: Self) -> !void { self.tcp.close() }
+}

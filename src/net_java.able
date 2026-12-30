@@ -25,8 +25,19 @@ final class AbleNet {
     }
   }
 
+  // An error whose kind is known where it is thrown.
+  static final class Failure extends java.io.IOException {
+    final String kind;
+
+    Failure(String kind, String message, Throwable cause) {
+      super(message, cause);
+      this.kind = kind;
+    }
+  }
+
   static String encode(Throwable error) {
     String message = error.getMessage() == null ? error.toString() : error.getMessage();
+    if (error instanceof Failure failure) return failure.kind + "\t" + message;
     String lower = message.toLowerCase(java.util.Locale.ROOT);
     String kind = "Other";
     if (error instanceof java.net.SocketTimeoutException || error instanceof java.net.http.HttpTimeoutException) kind = "TimedOut";
@@ -262,8 +273,9 @@ extern java fn net_java_udp_recv_from(socket: IoHandle, max_bytes: i64) -> !Arra
   try { return AbleNet.udpRecvFrom(socket, Math.clamp(max_bytes, 0, 0x7ffffff7)); } catch (Exception error) { throw host_error(AbleNet.encode(error)); }
 }
 
-## The NetError a Java bridge failure encodes as "Kind<TAB>message".
-private fn net_java_error(error: Error) -> NetError {
+## The NetError a Java bridge failure encodes as "Kind<TAB>message". For the
+## host bridges of `able.net` and its subpackages.
+fn net_java_error(error: Error) -> NetError {
   text := error.message()
   bytes := __able_String_from_builtin(text)
   index := 0

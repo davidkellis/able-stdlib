@@ -1,0 +1,366 @@
+package tls
+
+## Certificates, keys, and the trust between them.
+
+import able.collections.array
+import able.core.interfaces.{Error}
+import able.kernel.{Array}
+import able.net.{InvalidInput, NetError}
+import able.numbers.parse
+import able.text.string.{String}
+import able.time.{SystemTime}
+
+## An X.509 certificate. `names` are the host names and IP addresses it is
+## valid for; `subject` and `issuer` are distinguished names such as
+## "CN=example.com,O=Example". `der` is the whole certificate as bytes; its
+## fingerprint is `sha256.hex(certificate.der)`.
+struct Certificate {
+  subject: String,
+  issuer: String,
+  names: Array String,
+  not_before: SystemTime,
+  not_after: SystemTime,
+  der: Array u8
+}
+
+methods Certificate {
+  ## Every certificate in `text`, in order: the parts between
+  ## "-----BEGIN CERTIFICATE-----" and "-----END CERTIFICATE-----". Fails with
+  ## a NetError of kind InvalidInput when there is none or one is malformed.
+  fn parse_pem(text: String) -> !Array Certificate {
+    ders := tls_pem_certificates(text) match {
+      case error: Error => { return invalid(error) },
+      case found: Array (Array u8) => found
+    }
+    out: Array Certificate := Array.with_capacity(ders.len())
+    for der in ders { out.push(Certificate.from_der(der)!) }
+    out
+  }
+
+  ## The certificate whose DER encoding is `der`.
+  fn from_der(der: Array u8) -> !Certificate {
+    facts := tls_certificate_facts(der) match {
+      case error: Error => { return invalid(error) },
+      case found: Array String => found
+    }
+    Certificate {
+      subject: facts.read_slot(0),
+      issuer: facts.read_slot(1),
+      names: facts.slice(4, facts.len())!,
+      not_before: SystemTime.from_unix_secs(i64.parse(facts.read_slot(2))!),
+      not_after: SystemTime.from_unix_secs(i64.parse(facts.read_slot(3))!),
+      der
+    }
+  }
+}
+
+## What one side of a connection shows to prove who it is: a certificate, the
+## certificates that lead from it to a root, and the private key that belongs
+## to it. A server needs one; a client only when the server asks.
+struct Identity {
+  certificates: Array Certificate,
+  handle: IoHandle
+}
+
+methods Identity {
+  ## The identity of a PEM certificate chain, the own certificate first, and
+  ## an unencrypted PKCS#8 key ("-----BEGIN PRIVATE KEY-----") for RSA, EC or
+  ## Ed25519. Both may be in one text; pass it twice.
+  ##
+  ##     Identity.from_pem(fs.read_text("server.pem")!, fs.read_text("server.key")!)!
+  fn from_pem(certificates: String, key: String) -> !Identity {
+    chain := Certificate.parse_pem(certificates)!
+    identity(tls_identity_pem(ders_of(chain), key))
+  }
+
+  ## The identity in a PKCS#12 file (".p12", ".pfx"), given its bytes.
+  fn from_pkcs12(bytes: Array u8, password: String) -> !Identity { identity(tls_identity_pkcs12(bytes, password)) }
+}
+
+private fn identity(outcome: !IoHandle) -> !Identity {
+  handle := outcome match {
+    case error: Error => { return invalid(error) },
+    case made: IoHandle => made
+  }
+  certificates: Array Certificate := []
+  for der in tls_identity_certificates(handle) { certificates.push(Certificate.from_der(der)!) }
+  Identity { certificates, handle }
+}
+
+## How a client checks the server it has reached. Only VerifyFully keeps
+## others from reading and changing what is sent.
+struct VerifyFully {}
+## Checks who issued the certificate but not for whom: every host with a
+## certificate from a trusted root can pose as the one that was meant.
+struct DangerouslyIgnoreHostName {}
+## Checks nothing: whoever is on the way can pose as the server.
+struct DangerouslyTrustAnyone {}
+union Verification = VerifyFully | DangerouslyIgnoreHostName | DangerouslyTrustAnyone
+
+private fn invalid(error: Error) -> NetError { NetError { kind: InvalidInput {}, message: error.message() } }
+
+private fn ders_of(certificates: Array Certificate) -> Array (Array u8) {
+  ders: Array (Array u8) := Array.with_capacity(certificates.len())
+  for certificate in certificates { ders.push(certificate.der) }
+  ders
+}
+
+## The host's settings (a Java SSLContext) for clients that trust
+## `extra_roots` and, if asked, the usual ones; `able.net.http` uses it too. Contexts that are alike are shared, and with them
+## the sessions that make a second connection to a server faster.
+fn client_context(extra_roots: Array Certificate, usual_roots: bool, identity: ?Identity, verification: Verification) -> IoHandle {
+  checks := verification match {
+    case _: VerifyFully => 0,
+    case _: DangerouslyIgnoreHostName => 1,
+    case _: DangerouslyTrustAnyone => 2
+  }
+  tls_client_context(ders_of(extra_roots), usual_roots, identity_handle(identity), checks)
+}
+
+private fn server_context(own: Identity, client_roots: Array Certificate) -> IoHandle {
+  tls_server_context(own.handle, ders_of(client_roots))
+}
+
+private fn identity_handle(identity: ?Identity) -> ?IoHandle {
+  identity match {
+    case nil => nil,
+    case own: Identity => own.handle
+  }
+}
+
+prelude java {
+final class AbleTrust {
+  private AbleTrust() {}
+
+  record Identity(java.security.PrivateKey key, java.security.cert.X509Certificate[] chain) {
+    javax.net.ssl.KeyManager[] managers() throws Exception {
+      java.security.KeyStore store = java.security.KeyStore.getInstance("PKCS12");
+      store.load(null, null);
+      store.setKeyEntry("identity", key, new char[0], chain);
+      javax.net.ssl.KeyManagerFactory factory = javax.net.ssl.KeyManagerFactory.getInstance("PKIX");
+      factory.init(store, new char[0]);
+      return factory.getKeyManagers();
+    }
+  }
+
+  static java.security.cert.X509Certificate certificate(byte[] der) {
+    try {
+      return (java.security.cert.X509Certificate) java.security.cert.CertificateFactory.getInstance("X.509")
+        .generateCertificate(new java.io.ByteArrayInputStream(der));
+    } catch (java.security.cert.CertificateException error) {
+      throw new IllegalArgumentException("malformed certificate: " + error.getMessage());
+    }
+  }
+
+  static java.security.cert.X509Certificate[] certificates(byte[][] ders) {
+    java.security.cert.X509Certificate[] out = new java.security.cert.X509Certificate[ders.length];
+    for (int i = 0; i < ders.length; i++) out[i] = certificate(ders[i]);
+    return out;
+  }
+
+  static byte[][] encoded(java.security.cert.Certificate[] certificates) throws Exception {
+    byte[][] out = new byte[certificates.length][];
+    for (int i = 0; i < out.length; i++) out[i] = certificates[i].getEncoded();
+    return out;
+  }
+
+  // The contents of the PEM blocks labelled `label`.
+  static java.util.List<byte[]> blocks(String text, String label) {
+    java.util.List<byte[]> out = new java.util.ArrayList<>();
+    String begin = "-----BEGIN " + label + "-----", end = "-----END " + label + "-----";
+    for (int at = text.indexOf(begin); at >= 0; at = text.indexOf(begin, at)) {
+      int start = at + begin.length(), stop = text.indexOf(end, start);
+      if (stop < 0) throw new IllegalArgumentException("a PEM block of " + label + " does not end");
+      try {
+        out.add(java.util.Base64.getDecoder().decode(text.substring(start, stop).replaceAll("\\s", "")));
+      } catch (IllegalArgumentException error) {
+        throw new IllegalArgumentException("a PEM block of " + label + " is not base64");
+      }
+      at = stop;
+    }
+    return out;
+  }
+
+  static byte[][] pemCertificates(String text) {
+    java.util.List<byte[]> found = blocks(text, "CERTIFICATE");
+    if (found.isEmpty()) throw new IllegalArgumentException("no \"-----BEGIN CERTIFICATE-----\" in the text");
+    return found.toArray(new byte[0][]);
+  }
+
+  static String[] facts(byte[] der) throws Exception {
+    java.security.cert.X509Certificate certificate = certificate(der);
+    java.util.List<String> out = new java.util.ArrayList<>();
+    out.add(certificate.getSubjectX500Principal().getName());
+    out.add(certificate.getIssuerX500Principal().getName());
+    out.add(Long.toString(Math.floorDiv(certificate.getNotBefore().getTime(), 1000L)));
+    out.add(Long.toString(Math.floorDiv(certificate.getNotAfter().getTime(), 1000L)));
+    java.util.Collection<java.util.List<?>> names = certificate.getSubjectAlternativeNames();
+    if (names != null) for (java.util.List<?> name : names) {
+      int kind = (Integer) name.get(0);
+      if (kind == 2 || kind == 7) out.add((String) name.get(1));
+    }
+    return out.toArray(new String[0]);
+  }
+
+  static Object identityOfPem(byte[][] chain, String text) throws Exception {
+    java.util.List<byte[]> keys = blocks(text, "PRIVATE KEY");
+    if (keys.isEmpty()) {
+      if (text.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----"))
+        throw new IllegalArgumentException("the private key is encrypted; decrypt it with: openssl pkcs8 -in key.pem -out plain.pem");
+      if (text.contains("PRIVATE KEY-----"))
+        throw new IllegalArgumentException("the private key is not PKCS#8; convert it with: openssl pkcs8 -topk8 -nocrypt -in key.pem -out pkcs8.pem");
+      throw new IllegalArgumentException("no \"-----BEGIN PRIVATE KEY-----\" in the text");
+    }
+    java.security.spec.PKCS8EncodedKeySpec spec = new java.security.spec.PKCS8EncodedKeySpec(keys.get(0));
+    java.security.PrivateKey key = null;
+    for (String algorithm : new String[] {"RSA", "EC", "Ed25519", "RSASSA-PSS"}) {
+      try {
+        key = java.security.KeyFactory.getInstance(algorithm).generatePrivate(spec);
+        break;
+      } catch (java.security.spec.InvalidKeySpecException next) {
+        // The key of another algorithm.
+      }
+    }
+    if (key == null) throw new IllegalArgumentException("the private key is malformed or not for RSA, EC or Ed25519");
+    return checked(new Identity(key, certificates(chain)));
+  }
+
+  static Object identityOfPkcs12(byte[] bytes, String password) throws Exception {
+    java.security.KeyStore store = java.security.KeyStore.getInstance("PKCS12");
+    try {
+      store.load(new java.io.ByteArrayInputStream(bytes), password.toCharArray());
+    } catch (java.io.IOException error) {
+      boolean wrong = error.getCause() instanceof java.security.UnrecoverableKeyException;
+      throw new IllegalArgumentException(wrong ? "wrong password for the PKCS#12 data" : "malformed PKCS#12 data");
+    }
+    for (String alias : java.util.Collections.list(store.aliases())) {
+      if (!(store.getKey(alias, password.toCharArray()) instanceof java.security.PrivateKey key)) continue;
+      java.security.cert.Certificate[] chain = store.getCertificateChain(alias);
+      return checked(new Identity(key, java.util.Arrays.copyOf(chain, chain.length, java.security.cert.X509Certificate[].class)));
+    }
+    throw new IllegalArgumentException("the PKCS#12 data has no private key");
+  }
+
+  // A key of another certificate would fail only when somebody connects.
+  private static Identity checked(Identity identity) throws Exception {
+    java.security.PublicKey open = identity.chain()[0].getPublicKey();
+    String algorithm = switch (identity.key().getAlgorithm()) {
+      case "RSA" -> "SHA256withRSA";
+      case "EC" -> "SHA256withECDSA";
+      case "EdDSA", "Ed25519" -> "Ed25519";
+      default -> null;
+    };
+    if (algorithm != null) {
+      boolean fits;
+      try {
+        java.security.Signature signature = java.security.Signature.getInstance(algorithm);
+        signature.initSign(identity.key());
+        signature.update(new byte[32]);
+        byte[] signed = signature.sign();
+        signature.initVerify(open);
+        signature.update(new byte[32]);
+        fits = signature.verify(signed);
+      } catch (java.security.InvalidKeyException | java.security.SignatureException error) {
+        fits = false;
+      }
+      if (!fits) throw new IllegalArgumentException("the private key does not belong to the first certificate");
+    }
+    try {
+      identity.managers();
+    } catch (java.security.KeyStoreException error) {
+      throw new IllegalArgumentException("each certificate must be followed by the one of its issuer: " + error.getMessage());
+    }
+    return identity;
+  }
+
+  private static javax.net.ssl.X509ExtendedTrustManager trusting(java.util.List<java.security.cert.X509Certificate> roots) throws Exception {
+    java.security.KeyStore store = null;
+    if (roots != null) {
+      store = java.security.KeyStore.getInstance("PKCS12");
+      store.load(null, null);
+      for (int i = 0; i < roots.size(); i++) store.setCertificateEntry("root" + i, roots.get(i));
+    }
+    javax.net.ssl.TrustManagerFactory factory = javax.net.ssl.TrustManagerFactory.getInstance("PKIX");
+    factory.init(store);
+    return (javax.net.ssl.X509ExtendedTrustManager) factory.getTrustManagers()[0];
+  }
+
+  // Without the socket or engine the wrapped manager looks at the chain only,
+  // not at the name of the host; without a wrapped one nothing is checked.
+  private static final class Lenient extends javax.net.ssl.X509ExtendedTrustManager {
+    private final javax.net.ssl.X509ExtendedTrustManager chains;
+
+    Lenient(javax.net.ssl.X509ExtendedTrustManager chains) { this.chains = chains; }
+
+    @Override public void checkServerTrusted(java.security.cert.X509Certificate[] chain, String type) throws java.security.cert.CertificateException {
+      if (chains != null) chains.checkServerTrusted(chain, type);
+    }
+    @Override public void checkServerTrusted(java.security.cert.X509Certificate[] chain, String type, java.net.Socket socket) throws java.security.cert.CertificateException {
+      checkServerTrusted(chain, type);
+    }
+    @Override public void checkServerTrusted(java.security.cert.X509Certificate[] chain, String type, javax.net.ssl.SSLEngine engine) throws java.security.cert.CertificateException {
+      checkServerTrusted(chain, type);
+    }
+    @Override public void checkClientTrusted(java.security.cert.X509Certificate[] chain, String type) throws java.security.cert.CertificateException {
+      throw new java.security.cert.CertificateException("not a server");
+    }
+    @Override public void checkClientTrusted(java.security.cert.X509Certificate[] chain, String type, java.net.Socket socket) throws java.security.cert.CertificateException {
+      checkClientTrusted(chain, type);
+    }
+    @Override public void checkClientTrusted(java.security.cert.X509Certificate[] chain, String type, javax.net.ssl.SSLEngine engine) throws java.security.cert.CertificateException {
+      checkClientTrusted(chain, type);
+    }
+    @Override public java.security.cert.X509Certificate[] getAcceptedIssuers() { return new java.security.cert.X509Certificate[0]; }
+  }
+
+  private record ClientKey(java.util.List<java.security.cert.X509Certificate> roots, boolean usual, Object identity, int checks) {}
+
+  // The clients of a program differ little; the least recently used go first.
+  private static final java.util.LinkedHashMap<ClientKey, javax.net.ssl.SSLContext> clients = new java.util.LinkedHashMap<>(16, 0.75f, true) {
+    @Override protected boolean removeEldestEntry(java.util.Map.Entry<ClientKey, javax.net.ssl.SSLContext> eldest) { return size() > 16; }
+  };
+
+  static Object client(byte[][] roots, boolean usual, Object identity, int checks) throws Exception {
+    ClientKey wanted = new ClientKey(java.util.List.of(certificates(roots)), usual, identity, checks);
+    synchronized (clients) {
+      javax.net.ssl.SSLContext known = clients.get(wanted);
+      if (known != null) return known;
+      javax.net.ssl.X509ExtendedTrustManager trust = null;
+      if (checks < 2) {
+        trust = trusting(usual ? null : wanted.roots());
+        if (usual && roots.length > 0) {
+          java.util.List<java.security.cert.X509Certificate> all = new java.util.ArrayList<>(wanted.roots());
+          all.addAll(java.util.List.of(trust.getAcceptedIssuers()));
+          trust = trusting(all);
+        }
+      }
+      if (checks > 0) trust = new Lenient(trust);
+      javax.net.ssl.SSLContext made = javax.net.ssl.SSLContext.getInstance("TLS");
+      made.init(identity == null ? null : ((Identity) identity).managers(), new javax.net.ssl.TrustManager[] {trust}, null);
+      clients.put(wanted, made);
+      return made;
+    }
+  }
+
+  static Object server(Object identity, byte[][] clientRoots) throws Exception {
+    javax.net.ssl.SSLContext made = javax.net.ssl.SSLContext.getInstance("TLS");
+    made.init(((Identity) identity).managers(),
+      new javax.net.ssl.TrustManager[] {trusting(java.util.List.of(certificates(clientRoots)))}, null);
+    return made;
+  }
+}
+}
+
+extern java fn tls_pem_certificates(text: String) -> !Array (Array u8) { return AbleTrust.pemCertificates(text); }
+extern java fn tls_certificate_facts(der: Array u8) -> !Array String { return AbleTrust.facts(der); }
+extern java fn tls_identity_pem(chain: Array (Array u8), key: String) -> !IoHandle { return AbleTrust.identityOfPem(chain, key); }
+extern java fn tls_identity_pkcs12(bytes: Array u8, password: String) -> !IoHandle { return AbleTrust.identityOfPkcs12(bytes, password); }
+extern java fn tls_identity_certificates(identity: IoHandle) -> Array (Array u8) {
+  return AbleTrust.encoded(((AbleTrust.Identity) identity).chain());
+}
+extern java fn tls_client_context(roots: Array (Array u8), usual: bool, identity: ?IoHandle, checks: i32) -> IoHandle {
+  return AbleTrust.client(roots, usual, identity, checks);
+}
+extern java fn tls_server_context(identity: IoHandle, client_roots: Array (Array u8)) -> IoHandle {
+  return AbleTrust.server(identity, client_roots);
+}

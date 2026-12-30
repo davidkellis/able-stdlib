@@ -105,7 +105,7 @@ needs no import. [docs/collections.md](docs/collections.md) says which is which.
 | `encoding.*` | `csv`, `toml`, `binary`, `base32`, `base64`, `hex`, `url` | [encoding](docs/encoding.md) |
 | `compress.*` | `gzip`, `zlib`, `deflate`, `zip` | [compress](docs/compress.md) |
 | `crypto.*`, `hash.crc32`, `uuid` | digests, HMAC, secure random bytes; checksums; UUIDs v4 and v7 | [crypto](docs/crypto.md) |
-| `net`, `net.url`, `net.http` | addresses, TCP, UDP; URLs; an HTTP server, router and client | |
+| `net`, `net.tls`, `net.url`, `net.http`, `net.websocket` | addresses, TCP, UDP; encrypted connections; URLs; an HTTP server, router and client; messages both ways | [net](docs/net.md) |
 | `sql` | SQLite files and PostgreSQL servers: rows, transactions, a pool of connections | [sql](docs/sql.md) |
 | `concurrency` | `Channel`, `Mutex`, `with_tasks`, `parallel_map`, `retry`, `with_timeout`, `RateLimiter`, semaphores, atomics | [concurrency](docs/concurrency.md) |
 | `spec` | `describe`, `it` and `expect` for `able test` | [testing](docs/testing.md) |

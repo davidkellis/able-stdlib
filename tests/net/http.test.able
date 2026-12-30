@@ -211,7 +211,7 @@ describe("able.net.http server and client") { suite =>
   }
 
   suite.it("reports client failures") { _ctx =>
-    client := Client.with_options(ClientOptions { timeout: Duration.from_millis(300), connect_timeout: Duration.from_secs(2), follow_redirects: false })
+    client := Client.with_options(ClientOptions { ...ClientOptions.default(), timeout: Duration.from_millis(300), connect_timeout: Duration.from_secs(2), follow_redirects: false })
     listener := TcpListener.bind(SocketAddr.localhost(0))!!
     port := listener.local_addr().port
     expect(error_kind(client.get("ftp://h/x"))).to(eq("invalid url"))

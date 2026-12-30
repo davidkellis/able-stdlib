@@ -1,0 +1,127 @@
+package sql
+
+## Reaching a PostgreSQL server over TCP, and encrypting the connection as the
+## `sslmode` of the URL says: chapters 32.19 and 53.2.10 of PostgreSQL's manual.
+
+import able.collections.array
+import able.core.interfaces.{Error}
+import able.encoding.binary.{BigEndian, append}
+import able.fs
+import able.kernel.{Array}
+import able.net.{HandshakeFailed, NetError, NetStream, TcpStream, TimedOut::NetTimedOut}
+import able.net.tls.{Certificate, DangerouslyIgnoreHostName, DangerouslyTrustAnyone, Identity, TlsOptions, TlsStream, Verification, VerifyFully}
+import able.text.string.{String}
+import able.time.{Duration}
+
+private struct PgTls {
+  mode: String,
+  options: TlsOptions
+}
+
+methods PgTls {
+  ## Whether an encrypted connection is known to end at the right server.
+  private fn is_checked(self: Self) -> bool { self.options.verification match { case DangerouslyTrustAnyone => false, case _ => true } }
+}
+
+private struct PgPlain;
+## Encrypted if the server can.
+private struct PgOffered;
+private struct PgEncrypted;
+private union PgWay = PgPlain | PgOffered | PgEncrypted
+
+## The settings of the URL; the last three name files and may be "".
+private fn pg_tls(mode: String, root: String, certificate: String, key: String) -> !PgTls {
+  ## With a root `require` checks as `verify-ca` does; see the table in
+  ## PostgreSQL's manual.
+  verification: Verification := mode match {
+    case "disable" => DangerouslyTrustAnyone,
+    case "allow" => DangerouslyTrustAnyone,
+    case "prefer" => DangerouslyTrustAnyone,
+    case "require" => if root == "" { DangerouslyTrustAnyone } else { DangerouslyIgnoreHostName },
+    case "verify-ca" => DangerouslyIgnoreHostName,
+    case "verify-full" => VerifyFully,
+    case _ => { return sql_error(Misuse, `sslmode cannot be "${mode}"`) }
+  }
+  ## Any host has a certificate from one of the usual roots.
+  if root == "system" && mode != "verify-full" { return sql_error(Misuse, `sslrootcert=system goes with sslmode=verify-full only, not with ${mode}`) }
+  if mode == "verify-ca" && root == "" { return sql_error(Misuse, "sslmode=verify-ca needs sslrootcert, the file with the root to trust; verify-full works without") }
+  options := TlsOptions { ...TlsOptions.default(), verification }
+  if root != "" && root != "system" {
+    options.usual_roots = false
+    options.extra_roots = Certificate.parse_pem(pg_file("sslrootcert", root)!) or { error => return pg_file_error("sslrootcert", root, error) }
+  }
+  if certificate != "" || key != "" {
+    if certificate == "" || key == "" { return sql_error(Misuse, "sslcert and sslkey go together") }
+    options.identity = Identity.from_pem(pg_file("sslcert", certificate)!, pg_file("sslkey", key)!) or { error => return pg_file_error("sslcert", certificate, error) }
+  }
+  PgTls { mode, options }
+}
+
+private fn pg_file(name: String, path: String) -> !String { fs.read_text(path) or { error => return pg_file_error(name, path, error) } }
+
+private fn pg_file_error(name: String, path: String, error: Error) -> SqlError {
+  SqlError { kind: Misuse, message: `cannot use ${name}=${path}: ${error.message()}`, code: "", cause: error }
+}
+
+private fn pg_ways(mode: String) -> Array PgWay {
+  mode match {
+    case "disable" => [PgPlain],
+    case "allow" => [PgPlain, PgEncrypted],
+    case "prefer" => [PgOffered, PgPlain],
+    case _ => [PgEncrypted]
+  }
+}
+
+## The server may accept only encrypted connections, or only others, or the two
+## sides cannot agree on how to encrypt.
+private fn pg_other_way_may_help(error: Error) -> bool {
+  error match {
+    case { code, cause }: SqlError => code == "28000" || (cause match { case NetError { kind: HandshakeFailed {} } => true, case _ => false }),
+    case _ => false
+  }
+}
+
+private struct PgLink { network: NetStream, is_encrypted: bool }
+
+private fn pg_open(address: PgAddress, way: PgWay, timeout: Duration) -> !PgLink {
+  place := `${address.host}:${address.port}`
+  tcp := TcpStream.connect_host(address.host, address.port, timeout) or { error => return pg_unreachable(place, error) }
+  way match { case PgPlain => { return PgLink { network: tcp, is_encrypted: false } }, case _ => {} }
+  ready := false
+  do {
+    offered := pg_offers_tls(tcp, timeout) or { error => return pg_unreachable(place, error) }
+    if !offered {
+      way match { case PgEncrypted => { return sql_error(Misuse, `${place} does not encrypt connections, and sslmode=${address.tls.mode} demands it`) }, case _ => {} }
+      ready = true
+      return PgLink { network: tcp, is_encrypted: false }
+    }
+    options := TlsOptions { ...address.tls.options, connect_timeout: timeout }
+    stream := TlsStream.upgrade(tcp, address.host, options) or { error => return pg_unreachable(place, error) }
+    ready = true
+    PgLink { network: stream, is_encrypted: true }
+  } ensure { if !ready { tcp.close() or { void } } }
+}
+
+## SSLRequest, which the server answers with one byte.
+private fn pg_offers_tls(tcp: TcpStream, timeout: Duration) -> !bool {
+  request: Array u8 := []
+  append<i32>(request, 8, BigEndian)
+  append<i32>(request, 80877103, BigEndian)
+  tcp.set_read_timeout(timeout)!
+  tcp.write(request)!
+  ## No more than this byte: what came with it unencrypted could be from
+  ## somebody else.
+  answer := tcp.read(1)!
+  if answer.is_empty() { return sql_error(ConnectionLost, "the server closed the connection") }
+  pg_letter(answer.read_slot(0)) match {
+    case 'S' => true,
+    case 'N' => false,
+    case _ => pg_garbled("it does not answer whether it can encrypt")
+  }
+}
+
+private fn pg_unreachable(place: String, error: Error) -> SqlError {
+  if known: SqlError = error { return known }
+  kind: SqlErrorKind := error match { case NetError { kind: NetTimedOut {} } => TimedOut, case _ => ConnectionLost }
+  SqlError { kind, message: `cannot reach ${place}: ${error.message()}`, code: "", cause: error }
+}
