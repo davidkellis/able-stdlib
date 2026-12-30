@@ -2,7 +2,9 @@ package net
 
 ## Networking: IP and socket addresses, name resolution, TCP (`TcpListener`,
 ## `TcpStream`, in net_tcp.able) and UDP (`UdpSocket`, in net_udp.able).
-## HTTP lives in `able.net.http` and URLs in `able.net.url`.
+## `NetStream` is what TcpStream has in common with the encrypted TlsStream
+## of `able.net.tls`. HTTP lives in `able.net.http`, WebSocket in
+## `able.net.websocket` and URLs in `able.net.url`.
 ##
 ## Fallible operations return `!T` with a `NetError`; use `!` to propagate, `!!`
 ## to raise, or `or { err => ... }` to handle it. Blocking calls
@@ -26,11 +28,17 @@ struct TimedOut {}
 struct Closed {}
 struct InvalidInput {}
 struct BrokenPipe {}
+struct CertificateNotTrusted {}
+struct HostNameMismatch {}
+struct HandshakeFailed {}
 struct Other {}
 
 ## Why a network operation failed. `Closed` means the socket was closed
 ## (possibly by another task, which is how a blocked `accept` is stopped);
-## `TimedOut` comes from a connect timeout or a read timeout.
+## `TimedOut` comes from a connect timeout or a read timeout. The last three
+## before `Other` come from TLS: the peer's certificate has expired or no
+## trusted root vouches for it, it belongs to another host, or the two sides
+## could not agree on how to talk.
 union NetErrorKind =
   ConnectionRefused |
   ConnectionReset |
@@ -42,6 +50,9 @@ union NetErrorKind =
   Closed |
   InvalidInput |
   BrokenPipe |
+  CertificateNotTrusted |
+  HostNameMismatch |
+  HandshakeFailed |
   Other
 
 ## The error of every `able.net` operation: a kind to branch on and the
@@ -69,6 +80,9 @@ private fn net_error_kind(name: String) -> NetErrorKind {
     case "Closed" => Closed {},
     case "InvalidInput" => InvalidInput {},
     case "BrokenPipe" => BrokenPipe {},
+    case "CertificateNotTrusted" => CertificateNotTrusted {},
+    case "HostNameMismatch" => HostNameMismatch {},
+    case "HandshakeFailed" => HandshakeFailed {},
     case _ => Other {}
   }
 }
