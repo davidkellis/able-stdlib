@@ -60,8 +60,8 @@ struct JsonObject { entries: HashMap String JsonValue }
 ##
 ## An integer is an `i64`, or a `BigInt` when it does not fit; a number
 ## written with a fraction or an exponent is an `f64`. Values compare with
-## `==`, objects regardless of the order of their keys. Arrays, objects and null print as JSON; a string
-## prints as its text.
+## `==`, objects regardless of the order of their keys. Arrays, objects and
+## null print as JSON; a string prints as its text.
 union JsonValue = JsonNull | bool | i64 | BigInt | f64 | String | JsonArray | JsonObject
 
 derive PartialEq for JsonArray

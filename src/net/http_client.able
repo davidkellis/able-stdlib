@@ -3,6 +3,8 @@ package http
 import able.kernel.{Array, __able_String_from_builtin}
 import able.collections.array
 import able.core.interfaces.{Error}
+import able.json
+import able.json.{ToJson}
 import able.text.string.{String}
 import able.time.{Duration}
 import able.net.url.{Url}
@@ -45,6 +47,11 @@ methods Client {
   ## POST `body` to `url`, labelled `content_type`.
   fn post(self: Self, url: String, body: Array u8, content_type: String) -> !Response {
     self.send(Request.post(url, body, content_type))
+  }
+
+  ## POST `value` as JSON to `url`.
+  fn post_json<T: ToJson>(self: Self, url: String, value: T) -> !Response {
+    self.post(url, __able_String_from_builtin(json.encode(value)!), "application/json")
   }
 
   ## Sends `request` (its target must be an absolute http or https URL)

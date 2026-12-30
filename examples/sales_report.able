@@ -1,0 +1,80 @@
+package sales_report
+
+## Reads a CSV of sales and writes a JSON report per region.
+
+import able.collections.array
+import able.encoding.csv
+import able.json
+import able.json.{JsonObject, JsonValue, ToJson}
+import able.numbers.parse
+
+SALES := `region,product,units,price
+north,apple,10,0.5
+south,pear,3,1.25
+north,pear,4,1.25
+south,apple,20,0.5
+east,fig,1,7.0
+`
+
+struct Sale { region: String, product: String, units: i64, price: f64 }
+
+methods Sale {
+  fn from_row(row: csv.CsvRow) -> !Sale {
+    Sale {
+      region: row.field("region")!,
+      product: row.field("product")!,
+      units: i64.parse(row.field("units")!)!,
+      price: f64.parse(row.field("price")!)!
+    }
+  }
+
+  fn #revenue() -> f64 { #units * #price }
+}
+
+struct Region { name: String, units: i64, revenue: f64, best: ?String }
+
+impl ToJson for Region {
+  fn to_json(self: Self) -> JsonValue {
+    JsonObject.new().with("name", #name).with("units", #units).with("revenue", #revenue).with("best", #best)
+  }
+}
+
+fn summary(name: String, sales: Array Sale) -> Region {
+  Region {
+    name,
+    units: sales.map { sale => sale.units }.sum(),
+    revenue: sales.map { sale => sale.revenue() }.sum(),
+    best: sales.max_by { sale => sale.units }?.product
+  }
+}
+
+fn main() -> !void {
+  table := csv.parse(SALES, csv.CsvOptions { ...csv.CsvOptions.default(), header: true })!
+  sales := table.rows.try_map { row => Sale.from_row(row) }!
+  regions := sales.group_by { sale => sale.region }.sorted_by { group => group.key }.map { group => summary(group.key, group.value) }
+  print(json.encode_pretty(JsonObject.new().with("regions", regions))!)
+}
+
+## Prints:
+##   {
+##     "regions": [
+##       {
+##         "name": "east",
+##         "units": 1,
+##         "revenue": 7.0,
+##         "best": "fig"
+##       },
+##       {
+##         "name": "north",
+##         "units": 14,
+##         "revenue": 10.0,
+##         "best": "apple"
+##       },
+##       {
+##         "name": "south",
+##         "units": 23,
+##         "revenue": 13.75,
+##         "best": "apple"
+##       }
+##     ]
+##   }

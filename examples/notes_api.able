@@ -1,0 +1,82 @@
+package notes_api
+
+## A JSON HTTP API for notes, and a client that uses it.
+
+import able.collections.hash_map
+import able.concurrency.{Mutex, with_lock}
+import able.json
+import able.json.{JsonObject, JsonValue, ToJson}
+import able.net.{SocketAddr}
+import able.net.http.{Client, Request, Response, Router, Server}
+import able.numbers.parse
+import able.text.string
+
+struct Note { id: i64, text: String }
+
+impl ToJson for Note {
+  fn to_json(self: Self) -> JsonValue { JsonObject.new().with("id", #id).with("text", #text) }
+}
+
+struct Notes { lock: Mutex, notes: HashMap i64 Note }
+
+methods Notes {
+  fn new() -> Notes { Notes { lock: Mutex.new(), notes: HashMap.new() } }
+
+  fn #add(text: String) -> Note {
+    with_lock(#lock) { =>
+      note := Note { id: self.notes.len() + 1, text }
+      self.notes.set(note.id, note)
+      note
+    }
+  }
+
+  fn #find(id: i64) -> ?Note { with_lock(#lock) { => self.notes.get(id) } }
+  fn #all() -> Array Note { with_lock(#lock) { => self.notes.values().to_array() } }
+}
+
+fn create(notes: Notes, request: Request) -> !Response {
+  text := json.parse(request.body_text()!)!.string("text")!
+  Response.json(201, notes.add(text))
+}
+
+fn show(notes: Notes, id: String) -> !Response {
+  notes.find(i64.parse(id)!) match {
+    case note: Note => Response.json(200, note),
+    case nil => Response.not_found()
+  }
+}
+
+fn bad_request(error: Error) -> Response { Response.text(400, error.message()) }
+
+fn main() -> !void {
+  notes := Notes.new()
+  router := Router.new()
+    .get("/notes") { _ => Response.json(200, notes.all()) or { error => bad_request(error) } }
+    .post("/notes") { request => create(notes, request) or { error => bad_request(error) } }
+    .get("/notes/*") { request => show(notes, request.path().replace("/notes/", "")) or { error => bad_request(error) } }
+  server := Server.bind(SocketAddr.localhost(0)) { request => router.handle(request) }!
+  task := spawn { server.serve() }
+  url := `http://${server.local_addr()}/notes`
+  client := Client.new()
+
+  for text in ["buy milk", "call Ann"] {
+    response := client.post_json(url, JsonObject.new().with("text", text))!
+    print(`${response.status} ${response.body_text()!}`)
+  }
+  for path in ["", "/2", "/9"] {
+    response := client.get(`${url}${path}`)!
+    print(`${response.status} ${response.body_text()!}`)
+  }
+  bad := client.post_json(url, JsonObject.new().with("txet", "oops"))!
+  print(`${bad.status} ${bad.body_text()!}`)
+  server.close()!
+  task.value()!
+}
+
+## Prints:
+##   201 {"id":1,"text":"buy milk"}
+##   201 {"id":2,"text":"call Ann"}
+##   200 [{"id":1,"text":"buy milk"},{"id":2,"text":"call Ann"}]
+##   200 {"id":2,"text":"call Ann"}
+##   404 not found
+##   400 $.text: missing

@@ -9,6 +9,8 @@ import able.kernel.{Array, __able_String_from_builtin}
 import able.collections.array
 import able.core.interfaces.{Error}
 import able.core.iteration.{Iterable, Iterator}
+import able.json
+import able.json.{FromJson, ToJson}
 import able.text.string.{String}
 import able.net.{SocketAddr}
 import able.net.url.{Url}
@@ -211,6 +213,10 @@ methods Request {
 
   ## The body as UTF-8 text.
   fn body_text(self: Self) -> !String { utf8_text(self.body) }
+
+  ## The JSON in the body as a T: `body_json<User>()!`. For a document of any
+  ## shape use `json.parse(body_text()!)`.
+  fn body_json<T: FromJson>(self: Self) -> !T { json.decode<T>(self.body_text()!) }
 }
 
 ## An HTTP response. Mutable: `header` adds a field and returns the
@@ -239,6 +245,12 @@ methods Response {
     response
   }
 
+  ## An `application/json` response with `value` as JSON. Returns JsonError
+  ## for a value that JSON cannot hold.
+  fn json<T: ToJson>(status: i32, value: T) -> !Response {
+    Response.bytes(status, __able_String_from_builtin(json.encode(value)!), "application/json")
+  }
+
   ## 404 Not Found with a short text body.
   fn not_found() -> Response { Response.text(404, "not found") }
 
@@ -253,6 +265,10 @@ methods Response {
 
   ## The body as UTF-8 text.
   fn body_text(self: Self) -> !String { utf8_text(self.body) }
+
+  ## The JSON in the body as a T: `body_json<User>()!`. For a document of any
+  ## shape use `json.parse(body_text()!)`.
+  fn body_json<T: FromJson>(self: Self) -> !T { json.decode<T>(self.body_text()!) }
 }
 
 ## The standard reason phrase for `status` ("Not Found"), or "" when

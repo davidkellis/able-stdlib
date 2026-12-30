@@ -4,6 +4,7 @@ import able.collections.array
 import able.core.interfaces.{Error}
 import able.core.iteration.{Iterable, Iterator, IteratorEnd}
 import able.io.{BufferedReader, Reader, Writer}
+import able.encoding.data_path.{DataPath}
 import able.kernel.{Array}
 import able.text.string.{String}
 
@@ -19,7 +20,7 @@ struct JsonReader {
   finished: bool
 }
 
-private struct JsonElements { parser: JsonParser, path: ?JsonPath }
+private struct JsonElements { parser: JsonParser, path: ?DataPath }
 private struct JsonLines { lines: BufferedReader, line: i64 }
 
 methods JsonReader {
@@ -27,7 +28,7 @@ methods JsonReader {
   ## inside its document: `JsonReader.of_array(file, "features")`. What comes
   ## before the array is checked and dropped, and what comes after it is not
   ## read. Nothing is read before the first value is asked for.
-  fn of_array(source: Reader, path: ?JsonPath) -> JsonReader {
+  fn of_array(source: Reader, path: ?DataPath) -> JsonReader {
     JsonReader { feed: JsonElements { parser: JsonParser.new([], source), path }, count: -1, finished: false }
   }
 
@@ -42,7 +43,7 @@ methods JsonReader {
   ## failed read. A failed read and malformed text in an array end the
   ## reading; after any other error it goes on with the next value.
   fn read<T: FromJson>(self: Self) -> !(?T) {
-    self.next_value() match {
+    self.read_value() match {
       case nil => nil,
       case error: Error => error,
       case value: JsonValue => self.convert<T>(value)
@@ -50,10 +51,11 @@ methods JsonReader {
   }
 
   ## The remaining values as an iterator, which raises instead of returning
-  ## errors. `values<JsonValue>()` leaves them as they are.
+  ## errors.
   fn values<T: FromJson>(self: Self) -> JsonReaderValues T { JsonReaderValues { reader: self } }
 
-  private fn next_value(self: Self) -> !(?JsonValue) {
+  ## The next value as it is, or nil at the end. Errors are those of `read`.
+  fn read_value(self: Self) -> !(?JsonValue) {
     if self.finished { return nil }
     self.count = self.count + 1
     self.feed match {
@@ -76,7 +78,7 @@ methods JsonReader {
       case error: Error => self.feed match {
         case JsonElements { path } => {
           element := inside([self.count], error)
-          path match { case nil => element, case outer: JsonPath => inside(outer.steps(), element) }
+          path match { case nil => element, case outer: DataPath => inside(outer.steps(), element) }
         },
         case JsonLines { line } => JsonError { reason: inside([], error).message(), path: "", line, column: 1, cause: error }
       },
@@ -103,7 +105,7 @@ methods JsonElements {
     parser := self.parser
     if is_first {
       parser.skip_byte_order_mark()
-      if path: JsonPath = self.path { self.enter(path)! }
+      if path: DataPath = self.path { self.enter(path)! }
       parser.skip_space()
       if !parser.take(JSON_OPEN) { return parser.unexpected("an array") }
       parser.skip_space()
@@ -118,7 +120,7 @@ methods JsonElements {
   }
 
   ## Moves to the value at `path`.
-  private fn enter(self: Self, path: JsonPath) -> !void {
+  private fn enter(self: Self, path: DataPath) -> !void {
     for step in path.steps() {
       step match {
         case key: String => self.enter_key(key, path)!,
@@ -128,7 +130,7 @@ methods JsonElements {
     void
   }
 
-  private fn enter_key(self: Self, wanted: String, path: JsonPath) -> !void {
+  private fn enter_key(self: Self, wanted: String, path: DataPath) -> !void {
     parser := self.parser
     parser.skip_space()
     if !parser.take(JSON_OPEN_BRACE) { return parser.unexpected("an object") }
@@ -144,7 +146,7 @@ methods JsonElements {
     }
   }
 
-  private fn enter_index(self: Self, wanted: i64, path: JsonPath) -> !void {
+  private fn enter_index(self: Self, wanted: i64, path: DataPath) -> !void {
     parser := self.parser
     parser.skip_space()
     if !parser.take(JSON_OPEN) { return parser.unexpected("an array") }
@@ -160,7 +162,7 @@ methods JsonElements {
     void
   }
 
-  private fn missing(self: Self, path: JsonPath) -> JsonError { inside(path.steps(), value_error("missing")) }
+  private fn missing(self: Self, path: DataPath) -> JsonError { inside(path.steps(), value_error("missing")) }
 }
 
 ## The values of a JsonReader. An error raises from `next()` and ends the
@@ -169,7 +171,7 @@ struct JsonReaderValues T { reader: JsonReader }
 
 impl Iterator T for JsonReaderValues T where T: FromJson {
   fn next(self: Self) -> T | IteratorEnd {
-    self.reader.next_value() match {
+    self.reader.read_value() match {
       case nil => IteratorEnd,
       case error: Error => { raise error },
       case value: JsonValue => self.reader.convert<T>(value) match {

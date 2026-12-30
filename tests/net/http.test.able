@@ -93,6 +93,11 @@ describe("able.net.http messages") { suite =>
     expect(Response.new(204).is_success()).to(eq(true))
     expect(reason_phrase(404)).to(eq("Not Found"))
     expect(reason_phrase(299)).to(eq(""))
+    answer := Response.json(201, [1_i64, 2])!
+    expect(answer.headers.get("content-type")).to(eq("application/json"))
+    expect(answer.body_text()!).to(eq("[1,2]"))
+    expect(answer.body_json<Array i64>()!).to(eq([1_i64, 2]))
+    expect(Request.new("POST", "/").body_json<i64>()).to(fail_with("JSON line 1, column 1: expected a value, got the end of the text"))
     invalid := Response.bytes(200, [255_u8], "x").body_text() match { case _: HttpError => true, case _ => false }
     expect(invalid).to(eq(true))
   }

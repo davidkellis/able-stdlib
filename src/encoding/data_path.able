@@ -1,0 +1,79 @@
+package data_path
+
+## What `able.json` and `able.encoding.toml` share: a DataPath says where a
+## value is inside a document, and a DataKey can be the key of a map there.
+
+import able.collections.array
+import able.core.errors.{RangeError}
+import able.kernel.{Array}
+import able.numbers.parse
+import able.text.string.{String}
+import able.uuid.{Uuid}
+
+## A key, an index, or an array of keys and indexes, one for each level:
+## `["users", 3, "age"]`. An array of anything else raises RangeError.
+interface DataPath for T {
+  fn steps(self: Self) -> Array (String | i64)
+}
+
+impl DataPath for String { fn steps(self: Self) -> Array (String | i64) { [self] } }
+impl DataPath for i64 { fn steps(self: Self) -> Array (String | i64) { [self] } }
+impl DataPath for i32 { fn steps(self: Self) -> Array (String | i64) { [self as i64] } }
+impl DataPath for Array S {
+  fn steps(self: Self) -> Array (String | i64) {
+    out: Array (String | i64) := []
+    for step in self {
+      step match {
+        case key: String => out.push(key),
+        case index: i64 => out.push(index),
+        case index: i32 => out.push(index as i64),
+        case _ => { raise RangeError { message: "a path is made of keys and indexes" } }
+      }
+    }
+    out
+  }
+}
+
+## The path as errors show it: `.users[3].age`, and `["a b"]` for a key that
+## is not a plain word.
+fn path_text(steps: Array (String | i64)) -> String { steps.map { step => step_text(step) }.join("") }
+
+private fn step_text(step: String | i64) -> String {
+  step match {
+    case index: i64 => `[${index}]`,
+    case key: String => {
+      if is_plain_key(key) { return `.${key}` }
+      `["${key.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")}"]`
+    }
+  }
+}
+
+private fn is_plain_key(key: String) -> bool {
+  key != "" && key.bytes().all { b =>
+    (b >= 97_u8 && b <= 122_u8) || (b >= 65_u8 && b <= 90_u8) || (b >= 48_u8 && b <= 57_u8) || b == 95_u8
+  }
+}
+
+## The key of a map in a document, where keys are strings: a map from i64 to
+## bool is written like `{"7": true}`.
+interface DataKey for T {
+  fn to_key(self: Self) -> String
+  fn from_key(key: String) -> !Self
+}
+
+impl DataKey for String {
+  fn to_key(self: Self) -> String { self }
+  fn from_key(key: String) -> !String { key }
+}
+impl DataKey for i32 {
+  fn to_key(self: Self) -> String { `${self}` }
+  fn from_key(key: String) -> !i32 { i32.parse(key) }
+}
+impl DataKey for i64 {
+  fn to_key(self: Self) -> String { `${self}` }
+  fn from_key(key: String) -> !i64 { i64.parse(key) }
+}
+impl DataKey for Uuid {
+  fn to_key(self: Self) -> String { `${self}` }
+  fn from_key(key: String) -> !Uuid { Uuid.parse(key) }
+}

@@ -2,42 +2,17 @@ package json
 
 import able.collections.array
 import able.collections.hash_map
-import able.core.errors.{RangeError}
 import able.core.interfaces.{Error}
 import able.core.options.{Optional}
+import able.encoding.data_path.{DataPath, path_text}
 import able.kernel.{Array}
 import able.numbers.bigint.{BigInt}
 import able.text.string.{String}
 
-## Where a value is, from the value being read: a key, an index, or an array
-## of keys and indexes, one for each level: `["users", 3, "age"]`. An array of anything else raises
-## RangeError.
-interface JsonPath for T {
-  fn steps(self: Self) -> Array (String | i64)
-}
-
-impl JsonPath for String { fn steps(self: Self) -> Array (String | i64) { [self] } }
-impl JsonPath for i64 { fn steps(self: Self) -> Array (String | i64) { [self] } }
-impl JsonPath for i32 { fn steps(self: Self) -> Array (String | i64) { [self as i64] } }
-impl JsonPath for Array S {
-  fn steps(self: Self) -> Array (String | i64) {
-    out: Array (String | i64) := []
-    for step in self {
-      step match {
-        case key: String => out.push(key),
-        case index: i64 => out.push(index),
-        case index: i32 => out.push(index as i64),
-        case _ => { raise RangeError { message: "a JSON path is made of keys and indexes" } }
-      }
-    }
-    out
-  }
-}
-
 ## The value that `at` leads to from `start`; nil when there is none, and
 ## JsonError when a key is looked up in something other than an object or an
 ## index in something other than an array. `null` is as good as nothing.
-private fn follow(start: JsonValue, at: JsonPath) -> !(?JsonValue) {
+private fn follow(start: JsonValue, at: DataPath) -> !(?JsonValue) {
   steps := at.steps()
   value := start
   for index in 0...steps.len() {
@@ -59,7 +34,7 @@ private fn follow(start: JsonValue, at: JsonPath) -> !(?JsonValue) {
 }
 
 ## Reading out of a JsonValue, a JsonObject or a JsonArray. Every `at` is a
-## key, an index, or an array of them, as JsonPath says. The errors are
+## key, an index, or an array of them (a DataPath). The errors are
 ## JsonErrors that say what was expected, what was found, and where:
 ## `$.users[3].age: expected an integer, got a string`.
 interface JsonAccess for Self {
@@ -67,13 +42,13 @@ interface JsonAccess for Self {
 
   ## The value at `at`, or nil when there is none: `doc.get("name")`,
   ## `doc.get(["users", 0])`. A `null` in the document is JsonNull.
-  fn get(self: Self, at: JsonPath) -> ?JsonValue {
+  fn get(self: Self, at: DataPath) -> ?JsonValue {
     follow(self.to_json_value(), at) match { case found: JsonValue => found, case _ => nil }
   }
 
   ## The value at `at` as a T: `doc.read<Array String>("tags")!`. Returns
   ## JsonError when it is missing or not a T.
-  fn read<V>(self: Self, at: JsonPath) -> !V where V: FromJson {
+  fn read<V>(self: Self, at: DataPath) -> !V where V: FromJson {
     follow(self.to_json_value(), at) match {
       case nil => inside(at.steps(), value_error("missing")),
       case error: Error => error,
@@ -88,7 +63,7 @@ interface JsonAccess for Self {
   ## `value` of an Optional: `doc.optional<String>("email")!.value`. Still
   ## returns JsonError for a value of another type, so that a mistyped setting
   ## is not silently ignored; so do the `_or` accessors below.
-  fn optional<V>(self: Self, at: JsonPath) -> !Optional V where V: FromJson {
+  fn optional<V>(self: Self, at: DataPath) -> !Optional V where V: FromJson {
     follow(self.to_json_value(), at) match {
       case error: Error => error,
       case nil => Optional { value: nil },
@@ -98,35 +73,35 @@ interface JsonAccess for Self {
   }
 
   ## The string at `at`.
-  fn string(self: Self, at: JsonPath) -> !String { self.read<String>(at) }
+  fn string(self: Self, at: DataPath) -> !String { self.read<String>(at) }
 
   ## The integer at `at`. A number like `3.0` or `1e3` counts as one.
-  fn integer(self: Self, at: JsonPath) -> !i64 { self.read<i64>(at) }
+  fn integer(self: Self, at: DataPath) -> !i64 { self.read<i64>(at) }
 
   ## The number at `at`; an integer converts, with rounding.
-  fn number(self: Self, at: JsonPath) -> !f64 { self.read<f64>(at) }
+  fn number(self: Self, at: DataPath) -> !f64 { self.read<f64>(at) }
 
   ## The bool at `at`.
-  fn bool(self: Self, at: JsonPath) -> !bool { self.read<bool>(at) }
+  fn bool(self: Self, at: DataPath) -> !bool { self.read<bool>(at) }
 
   ## The string at `at`, or `fallback` when it is missing or `null`:
   ## `doc.string_or("host", "localhost")!`.
-  fn string_or(self: Self, at: JsonPath, fallback: String) -> !String { self.optional<String>(at)!.value or { fallback } }
+  fn string_or(self: Self, at: DataPath, fallback: String) -> !String { self.optional<String>(at)!.value or { fallback } }
 
   ## The integer at `at`, or `fallback` when it is missing or `null`.
-  fn integer_or(self: Self, at: JsonPath, fallback: i64) -> !i64 { self.optional<i64>(at)!.value or { fallback } }
+  fn integer_or(self: Self, at: DataPath, fallback: i64) -> !i64 { self.optional<i64>(at)!.value or { fallback } }
 
   ## The number at `at`, or `fallback` when it is missing or `null`.
-  fn number_or(self: Self, at: JsonPath, fallback: f64) -> !f64 { self.optional<f64>(at)!.value or { fallback } }
+  fn number_or(self: Self, at: DataPath, fallback: f64) -> !f64 { self.optional<f64>(at)!.value or { fallback } }
 
   ## The bool at `at`, or `fallback` when it is missing or `null`.
-  fn bool_or(self: Self, at: JsonPath, fallback: bool) -> !bool { self.optional<bool>(at)!.value or { fallback } }
+  fn bool_or(self: Self, at: DataPath, fallback: bool) -> !bool { self.optional<bool>(at)!.value or { fallback } }
 
   ## The array at `at`. `read<Array User>` converts the elements as well.
-  fn array(self: Self, at: JsonPath) -> !JsonArray { self.read<JsonArray>(at) }
+  fn array(self: Self, at: DataPath) -> !JsonArray { self.read<JsonArray>(at) }
 
   ## The object at `at`.
-  fn object(self: Self, at: JsonPath) -> !JsonObject { self.read<JsonObject>(at) }
+  fn object(self: Self, at: DataPath) -> !JsonObject { self.read<JsonObject>(at) }
 }
 
 impl JsonAccess for JsonValue { fn to_json_value(self: Self) -> JsonValue { self } }
@@ -153,7 +128,7 @@ private fn value_error(reason: String) -> JsonError { JsonError { reason, path: 
 
 ## `error`, which came from the value at `steps`, as seen from outside.
 private fn inside(steps: Array (String | i64), error: Error) -> JsonError {
-  path := steps.map { step => step_text(step) }.join("")
+  path := path_text(steps)
   error match {
     case inner: JsonError => {
       if inner.line == 0 { return JsonError { ...inner, path: `${path}${inner.path}` } }
@@ -161,17 +136,4 @@ private fn inside(steps: Array (String | i64), error: Error) -> JsonError {
     case _ => {}
   }
   JsonError { reason: error.message(), path, line: 0, column: 0, cause: error }
-}
-
-private fn step_text(step: String | i64) -> String {
-  step match {
-    case index: i64 => `[${index}]`,
-    case key: String => if is_plain_key(key) { `.${key}` } else { `[${string_text(key)}]` }
-  }
-}
-
-private fn is_plain_key(key: String) -> bool {
-  key != "" && key.bytes().all { b =>
-    (b >= 97_u8 && b <= 122_u8) || (b >= 65_u8 && b <= 90_u8) || (b >= 48_u8 && b <= 57_u8) || b == 95_u8
-  }
 }

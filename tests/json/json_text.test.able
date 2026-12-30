@@ -53,7 +53,7 @@ impl Reader for BrokenReader {
 fn drained(reader: JsonReader, limit: i64) -> Array String {
   out: Array String := []
   while out.len() < limit {
-    reader.read<JsonValue>() match {
+    reader.read_value() match {
       case nil => { break },
       case error: Error => out.push(error.message()),
       case value: JsonValue => out.push(json.encode(value)!!)

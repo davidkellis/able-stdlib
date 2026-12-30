@@ -8,6 +8,7 @@ import able.collections.map.{MapEntry}
 import able.collections.tree_map.{TreeMap}
 import able.core.interfaces.{Eq, Error, Hash, Ord}
 import able.core.iteration.{Iterable, Pair}
+import able.encoding.data_path.{DataKey}
 import able.kernel.{Array, HashMap}
 import able.numbers.bigint.{BigInt}
 import able.numbers.biguint.{BigUint}
@@ -34,7 +35,8 @@ interface ToJson for T {
 ##     }
 ##
 ## The path in an error is completed on the way out, so an implementation
-## only names its own fields. It may return errors of any type.
+## only names its own fields. It may return errors of any type. For a field
+## of any shape take the value as it is: `json.get("extra")`.
 interface FromJson for T {
   fn from_json(json: JsonValue) -> !Self
 }
@@ -46,13 +48,6 @@ impl ToJson for JsonNull { fn to_json(self: Self) -> JsonValue { self } }
 impl ToJson for JsonArray { fn to_json(self: Self) -> JsonValue { self } }
 impl ToJson for JsonObject { fn to_json(self: Self) -> JsonValue { self } }
 
-impl FromJson for JsonValue { fn from_json(json: JsonValue) -> !JsonValue { json } }
-## A key or an index, as in a JsonPath.
-impl FromJson for (String | i64) {
-  fn from_json(json: JsonValue) -> !(String | i64) {
-    json match { case text: String => text, case index: i64 => index, case _ => mismatch("a string or an integer", json) }
-  }
-}
 impl FromJson for JsonArray {
   fn from_json(json: JsonValue) -> !JsonArray { json match { case found: JsonArray => found, case _ => mismatch("an array", json) } }
 }
@@ -198,68 +193,44 @@ impl FromJson for Pair A B where A: FromJson, B: FromJson {
   }
 }
 
-## What can be the key of a map in JSON, where keys are strings: a map from
-## i64 to T is an object like `{"7": ...}`.
-interface JsonKey for T {
-  fn json_key(self: Self) -> String
-  fn from_json_key(key: String) -> !Self
-}
-
-impl JsonKey for String {
-  fn json_key(self: Self) -> String { self }
-  fn from_json_key(key: String) -> !String { key }
-}
-impl JsonKey for i32 {
-  fn json_key(self: Self) -> String { `${self}` }
-  fn from_json_key(key: String) -> !i32 { i32.parse(key) }
-}
-impl JsonKey for i64 {
-  fn json_key(self: Self) -> String { `${self}` }
-  fn from_json_key(key: String) -> !i64 { i64.parse(key) }
-}
-impl JsonKey for Uuid {
-  fn json_key(self: Self) -> String { `${self}` }
-  fn from_json_key(key: String) -> !Uuid { Uuid.parse(key) }
-}
-
-impl ToJson for HashMap K T where K: Hash + Eq + JsonKey, T: ToJson {
+impl ToJson for HashMap K T where K: Hash + Eq + DataKey, T: ToJson {
   fn to_json(self: Self) -> JsonValue { entries_to_json(self) }
 }
-impl FromJson for HashMap K T where K: Hash + Eq + JsonKey, T: FromJson {
+impl FromJson for HashMap K T where K: Hash + Eq + DataKey, T: FromJson {
   fn from_json(json: JsonValue) -> !HashMap K T { HashMap.from(entries_from_json<K, T>(json)!) }
 }
 
-impl ToJson for PersistentMap K T where K: Hash + Eq + JsonKey, T: ToJson {
+impl ToJson for PersistentMap K T where K: Hash + Eq + DataKey, T: ToJson {
   fn to_json(self: Self) -> JsonValue { entries_to_json(self) }
 }
-impl FromJson for PersistentMap K T where K: Hash + Eq + JsonKey, T: FromJson {
+impl FromJson for PersistentMap K T where K: Hash + Eq + DataKey, T: FromJson {
   fn from_json(json: JsonValue) -> !PersistentMap K T { PersistentMap.from(entries_from_json<K, T>(json)!) }
 }
 
-impl ToJson for TreeMap K T where K: Ord + JsonKey, T: ToJson {
+impl ToJson for TreeMap K T where K: Ord + DataKey, T: ToJson {
   fn to_json(self: Self) -> JsonValue { entries_to_json(self) }
 }
-impl FromJson for TreeMap K T where K: Ord + JsonKey, T: FromJson {
+impl FromJson for TreeMap K T where K: Ord + DataKey, T: FromJson {
   fn from_json(json: JsonValue) -> !TreeMap K T { TreeMap.from(entries_from_json<K, T>(json)!) }
 }
 
-impl ToJson for PersistentSortedMap K T where K: Ord + JsonKey, T: ToJson {
+impl ToJson for PersistentSortedMap K T where K: Ord + DataKey, T: ToJson {
   fn to_json(self: Self) -> JsonValue { entries_to_json(self) }
 }
-impl FromJson for PersistentSortedMap K T where K: Ord + JsonKey, T: FromJson {
+impl FromJson for PersistentSortedMap K T where K: Ord + DataKey, T: FromJson {
   fn from_json(json: JsonValue) -> !PersistentSortedMap K T { PersistentSortedMap.from(entries_from_json<K, T>(json)!) }
 }
 
-private fn entries_to_json<K: JsonKey, T: ToJson>(entries: Iterable (MapEntry K T)) -> JsonValue {
+private fn entries_to_json<K: DataKey, T: ToJson>(entries: Iterable (MapEntry K T)) -> JsonValue {
   object := JsonObject.new()
-  for entry: MapEntry K T in entries { object.set(entry.key.json_key(), entry.value) }
+  for entry: MapEntry K T in entries { object.set(entry.key.to_key(), entry.value) }
   object
 }
 
-private fn entries_from_json<K: JsonKey, T: FromJson>(json: JsonValue) -> !Array (MapEntry K T) {
+private fn entries_from_json<K: DataKey, T: FromJson>(json: JsonValue) -> !Array (MapEntry K T) {
   out: Array (MapEntry K T) := []
   for entry in JsonObject.from_json(json)!.entries {
-    key := K.from_json_key(entry.key) match { case error: Error => { return inside([entry.key], error) }, case found: K => found }
+    key := K.from_key(entry.key) match { case error: Error => { return inside([entry.key], error) }, case found: K => found }
     T.from_json(entry.value) match {
       case error: Error => { return inside([entry.key], error) },
       case value: T => out.push(MapEntry { key, value })

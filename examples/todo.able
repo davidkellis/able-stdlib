@@ -5,7 +5,7 @@ package todo
 import able.cli.{CliCommand}
 import able.collections.array
 import able.encoding.toml
-import able.encoding.toml.{TomlTable, TomlValue, ToToml}
+import able.encoding.toml.{FromToml, ToToml, TomlTable, TomlValue}
 import able.fs
 import able.io.path.{Path}
 import able.io.temp
@@ -14,24 +14,20 @@ import able.numbers.parse
 struct Todo { title: String, done: bool }
 
 impl ToToml for Todo {
-  fn to_toml(self: Self) -> TomlValue {
-    table := TomlTable.new()
-    table.set("title", self.title)
-    table.set("done", self.done)
-    table
-  }
+  fn to_toml(self: Self) -> TomlValue { TomlTable.new().with("title", #title).with("done", #done) }
+}
+
+impl FromToml for Todo {
+  fn from_toml(toml: TomlValue) -> !Todo { Todo { title: toml.string("title")!, done: toml.bool("done")! } }
 }
 
 fn load(path: Path) -> !Array Todo {
   if !fs.exists(path) { return [] }
-  doc := toml.parse(fs.read_text(path)!)!
-  doc.tables("todo")!.try_map { table => Todo { title: table.string("title")!, done: table.bool("done")! } }
+  toml.parse(fs.read_text(path)!)!.read<Array Todo>("todo")
 }
 
 fn save(path: Path, todos: Array Todo) -> !void {
-  doc := TomlTable.new()
-  doc.set("todo", todos)
-  fs.write_text(path, toml.stringify(doc)!)
+  fs.write_text(path, toml.encode(TomlTable.new().with("todo", todos))!)
 }
 
 fn run(args: Array String) -> !void {

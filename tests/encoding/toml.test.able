@@ -2,12 +2,13 @@ package toml_specs
 
 import able.spec.*
 import able.collections.array
+import able.collections.hash_map
+import able.collections.tree_map.{TreeMap}
 import able.core.interfaces.{Error}
 import able.encoding.toml
 import able.encoding.toml.{
   ToToml,
-  TomlArray, TomlBool, TomlEntry, TomlError, TomlFloat, TomlInteger, TomlLocalDate, TomlLocalDateTime,
-  TomlLocalTime, TomlOffsetDateTime, TomlString, TomlTable, TomlValue
+  FromToml, TomlArray, TomlError, TomlLocalDate, TomlLocalDateTime, TomlLocalTime, TomlOffsetDateTime, TomlTable, TomlValue
 }
 import able.kernel.{Array}
 import able.time.{DateTime}
@@ -19,17 +20,17 @@ import able.time.{DateTime}
 ## A value in JSON notation, with dates and times as bare text.
 fn shown(value: TomlValue) -> String {
   value match {
-    case TomlString { value } => `"${value}"`,
-    case TomlInteger { value } => `${value}`,
-    case TomlFloat { value } => `${value}`,
-    case TomlBool { value } => `${value}`,
+    case value: String => `"${value}"`,
+    case value: i64 => `${value}`,
+    case value: f64 => `${value}`,
+    case value: bool => `${value}`,
     case TomlOffsetDateTime { instant, offset_minutes } => `${instant} at ${offset_minutes}`,
     case TomlLocalDateTime { local } => `local ${local}`,
     case TomlLocalDate { year, month, day } => `${year}/${month}/${day}`,
     case TomlLocalTime { hour, minute, second, nanosecond } => `${hour}h${minute}m${second}s${nanosecond}`,
     case TomlArray { items } => `[${items.map({ v => shown(v) }).join(",")}]`,
     case TomlTable { entries } => {
-      parts := entries.map { e => `"${e.key}":${shown(e.value)}` }
+      parts := entries.lazy().map { e => `"${e.key}":${shown(e.value)}` }
       `{${parts.join(",")}}`
     }
   }
@@ -62,11 +63,12 @@ struct Size { width: i64, height: i64 }
 
 impl ToToml for Size {
   fn to_toml(self: Self) -> TomlValue {
-    table := TomlTable.new()
-    table.set("width", self.width)
-    table.set("height", self.height)
-    table
+    TomlTable.new().with("width", self.width).with("height", self.height)
   }
+}
+
+impl FromToml for Size {
+  fn from_toml(toml: TomlValue) -> !Size { Size { width: toml.integer("width")!, height: toml.integer("height")! } }
 }
 
 describe("able.encoding.toml parsing") { suite =>
@@ -79,7 +81,7 @@ describe("able.encoding.toml parsing") { suite =>
     expect(database.array("ports")!.integer(2)!).to(eq(8002_i64))
     expect(database.array("data")!.array(1)!.number(0)!).to(eq(3.14))
     expect(database.table("temp_targets")!.number("case")!).to(eq(72.0))
-    expect(doc.table("servers")!.table("beta")!.string("role")!).to(eq("backend"))
+    expect(doc.string(["servers", "beta", "role"])!).to(eq("backend"))
   }
 
   suite.it("reads comments, blank documents and both line ends") { _ctx =>
@@ -228,12 +230,12 @@ describe("able.encoding.toml parsing") { suite =>
 describe("able.encoding.toml access") { suite =>
   suite.it("reports missing and mistyped values") { _ctx =>
     doc := toml.parse("port = \"80\"\nlist = [1, 2.5]\nday = 1979-05-27")!
-    expect(message(doc.integer("port"))).to(eq("TOML: key \"port\" is a string, expected an integer"))
-    expect(message(doc.string("host"))).to(eq("TOML: missing key \"host\", expected a string"))
-    expect(message(doc.datetime("day"))).to(eq("TOML: key \"day\" is a local date, expected a date-time with an offset"))
+    expect(message(doc.integer("port"))).to(eq("$.port: expected an integer, got a string"))
+    expect(message(doc.string("host"))).to(eq("$.host: missing"))
+    expect(message(doc.datetime("day"))).to(eq("$.day: expected a date-time with an offset, got a local date"))
     list := doc.array("list")!
-    expect(message(list.integer(1))).to(eq("TOML: index 1 is a float, expected an integer"))
-    expect(message(list.table(2))).to(eq("TOML: missing index 2, expected a table"))
+    expect(message(list.integer(1))).to(eq("$[1]: expected an integer, got a float"))
+    expect(message(list.table(2))).to(eq("$[2]: missing"))
     expect(list.number(0)!).to(eq(1.0))
     expect(list.len()).to(eq(2))
     expect(doc.get("host") == nil).to(be_truthy())
@@ -242,7 +244,8 @@ describe("able.encoding.toml access") { suite =>
   suite.it("compares values structurally") { _ctx =>
     text := "a = [1, {b = 1979-05-27}]\nc.d = 'x'"
     expect(toml.parse(text)! == toml.parse(text)!).to(be_truthy())
-    expect(toml.parse("a = 1")! == toml.parse("a = 1.0")!).to(be_false())
+    expect(toml.parse("a = 1\nb = 2")! == toml.parse("b = 2\na = 1")!).to(be_truthy())
+    expect(toml.parse("a = 1")! == toml.parse("a = 2")!).to(be_false())
   }
 }
 
@@ -254,47 +257,59 @@ describe("able.encoding.toml writing") { suite =>
     doc := TomlTable.new()
     doc.set("server", server)
     doc.set("title", "x")
-    doc.set("title", TomlString { value: "Demo" })
+    doc.set("title", "Demo")
     doc.set("empty", TomlTable.new())
     doc.set("jobs", TomlArray { items: [server, TomlTable.new()] })
     expected := "title = \"Demo\"\n\n[server]\nport = 8080\nhosts = [\"a\", \"b\"]\n\n[empty]\n\n[[jobs]]\nport = 8080\nhosts = [\"a\", \"b\"]\n\n[[jobs]]\n"
-    expect(toml.stringify(doc)!).to(eq(expected))
-    expect(toml.stringify(TomlTable.new())!).to(eq(""))
+    expect(toml.encode(doc)!).to(eq(expected))
+    expect(toml.encode(TomlTable.new())!).to(eq(""))
   }
 
   suite.it("writes keys, strings, numbers and nested values") { _ctx =>
     text := "\"a b\".\"\" = [1, { x = [], \"y.z\" = {} }]\ns = \"\\\"\\\\\\b\\t\\n\\f\\r\\u0001\\u001F\\u007Fé😀\"\nf = [1.0, 1e21, -0.0, inf, -inf, nan]\n"
-    expect(toml.stringify(toml.parse(text)!)!).to(eq("s = \"\\\"\\\\\\b\\t\\n\\f\\r\\u0001\\u001F\\u007Fé😀\"\nf = [1.0, 1e21, -0.0, inf, -inf, nan]\n\n[\"a b\"]\n\"\" = [1, { x = [], \"y.z\" = {} }]\n"))
+    expect(toml.encode(toml.parse(text)!)!).to(eq("s = \"\\\"\\\\\\b\\t\\n\\f\\r\\u0001\\u001F\\u007Fé😀\"\nf = [1.0, 1e21, -0.0, inf, -inf, nan]\n\n[\"a b\"]\n\"\" = [1, { x = [], \"y.z\" = {} }]\n"))
   }
 
   suite.it("writes dates and times as they were read") { _ctx =>
     text := "a = 1979-05-27T00:32:00.5-07:00\nb = 1979-05-27T07:32:00Z\nc = 1979-05-27T07:32:00\nd = 0033-05-27\ne = 07:32:00.000001\nf = 2000-01-01T00:30:00+05:45\n"
-    expect(toml.stringify(toml.parse(text)!)!).to(eq(text))
+    expect(toml.encode(toml.parse(text)!)!).to(eq(text))
   }
 
   suite.it("refuses what TOML cannot hold") { _ctx =>
-    twice := TomlTable { entries: [
-      TomlEntry { key: "a", value: TomlBool { value: true } },
-      TomlEntry { key: "a", value: TomlFloat { value: 1.0 } }
-    ] }
-    expect(message(toml.stringify(twice))).to(eq("TOML: the key \"a\" occurs twice in a table"))
     doc := TomlTable.new()
     doc.set("d", TomlLocalDate { year: 2023, month: 2, day: 29 })
-    expect(message(toml.stringify(doc))).to(eq("TOML: day 29 is out of range for 2023-02"))
+    expect(message(toml.encode(doc))).to(eq("$.d: day 29 is out of range for 2023-02"))
     doc.set("d", TomlOffsetDateTime { instant: DateTime.date(10000, 1, 1)!, offset_minutes: 0 })
-    expect(message(toml.stringify(doc))).to(eq("TOML: it has no way to write the year 10000"))
+    expect(message(toml.encode(doc))).to(eq("$.d: TOML has no way to write the year 10000"))
     doc.set("d", TomlLocalTime { hour: 24, minute: 0, second: 0, nanosecond: 0 })
-    expect(message(toml.stringify(doc))).to(eq("TOML: hour 24 is out of range 0-23"))
+    expect(message(toml.encode(doc))).to(eq("$.d: hour 24 is out of range 0-23"))
   }
 
-  suite.it("reads arrays of tables and writes a type of its own") { _ctx =>
-    doc := TomlTable.new()
-    doc.set("size", [Size { width: 2, height: 3 }, Size { width: 4, height: 5 }])
-    text := toml.stringify(doc)!!
+  suite.it("converts structs both ways") { _ctx =>
+    doc := TomlTable.new().with("size", [Size { width: 2, height: 3 }, Size { width: 4, height: 5 }])
+    text := toml.encode(doc)!
     expect(text).to(eq("[[size]]\nwidth = 2\nheight = 3\n\n[[size]]\nwidth = 4\nheight = 5\n"))
-    widths := toml.parse(text)!!.tables("size")!!.map { table => table.integer("width")!! }
-    expect(widths).to(eq([2_i64, 4_i64]))
-    expect(toml.parse("size = [1]")!!.tables("size")).to(fail_with("TOML: index 0 is an integer, expected a table"))
+    sizes := toml.parse(text)!.read<Array Size>("size")!
+    expect(sizes.map { size => size.height }).to(eq([3_i64, 5_i64]))
+    expect(toml.decode<Size>("width = 1\nheight = 2")!.height).to(eq(2_i64))
+    expect(message(toml.decode<Size>("width = 1\nheight = '2'"))).to(eq("$.height: expected an integer, got a string"))
+    expect(message(toml.parse("size = [{ width = 1 }]")!.read<Array Size>("size"))).to(eq("$.size[0].height: missing"))
+    expect(message(toml.encode([1]))).to(eq("$: expected a table, got an array"))
+  }
+
+  suite.it("converts the types of the library") { _ctx =>
+    fn again<T: ToToml + FromToml>(text: String) -> !String {
+      toml.encode(TomlTable.new().with("x", toml.parse(`x = ${text}`)!.read<T>("x")!))
+    }
+    expect(again<Array u8>("[0, 255]")!).to(eq("x = [0, 255]\n"))
+    expect(message(again<u8>("256"))).to(eq("$.x: expected an integer from 0 to 255, got 256"))
+    expect(again<Array f64>("[1, 2.5]")!).to(eq("x = [1.0, 2.5]\n"))
+    expect(message(again<i32>("1.0"))).to(eq("$.x: expected an integer, got a float"))
+    expect(again<HashMap String i64>("{ b = 1, a = 2 }")!).to(eq("[x]\nb = 1\na = 2\n"))
+    expect(again<TreeMap i64 bool>("{ 7 = true, 5 = false }")!).to(eq("[x]\n5 = false\n7 = true\n"))
+    expect(again<DateTime>("1979-05-27T00:32:00-07:00")!).to(eq("x = 1979-05-27T07:32:00Z\n"))
+    expect(again<TomlLocalDate>("1979-05-27")!).to(eq("x = 1979-05-27\n"))
+    expect(message(again<DateTime>("1979-05-27"))).to(eq("$.x: expected a date-time with an offset, got a local date"))
   }
 
   suite.it("falls back for missing keys only") { _ctx =>
@@ -305,6 +320,7 @@ describe("able.encoding.toml writing") { suite =>
     expect(doc.string_or("nick", "y")!!).to(eq("y"))
     expect(doc.number_or("ratio", 0.5)!!).to(eq(2.0))
     expect(doc.bool_or("off", false)!!).to(eq(false))
-    expect(doc.integer_or("name", 1)).to(fail_with("TOML: key \"name\" is a string, expected an integer"))
+    expect(doc.optional<String>("nick")!!.value == nil).to(eq(true))
+    expect(doc.integer_or("name", 1)).to(fail_with("$.name: expected an integer, got a string"))
   }
 }
