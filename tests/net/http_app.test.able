@@ -277,6 +277,21 @@ describe("streamed responses") { suite =>
   }
 }
 
+describe("a request whose length is in doubt") { suite =>
+  suite.it("is refused and ends the connection") { _ =>
+    with_server({ request => Response.text(200, request.body_text()!) }) { address =>
+      for fields in ["Content-Length: 3\r\nTransfer-Encoding: chunked", "Content-Length: 3\r\nContent-Length: 4", "Content-Length: +3"] {
+        reply := exchange(address, `POST / HTTP/1.1\r\n${fields}\r\n\r\n0\r\n\r\nGET /hidden HTTP/1.1\r\n\r\n`)!
+        expect(reply).to(start_with("HTTP/1.1 400 "))
+        expect(reply.split("HTTP/1.1 ").len()).to(eq(2_i64))
+      }
+      same := "POST / HTTP/1.1\r\nContent-Length: 3\r\nContent-Length: 3\r\nConnection: close\r\n\r\ntea"
+      expect(exchange(address, same)!).to(end_with("tea"))
+      void
+    }
+  }
+}
+
 describe("compression") { suite =>
   long := "tea ".repeat(1000)
   router := Router.new()
