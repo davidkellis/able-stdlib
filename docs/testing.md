@@ -18,10 +18,84 @@ describe("halve") { suite =>
 
 An example's block may use `!`: an error that leaves it fails the example.
 
-| The code under test | expect |
+## What to expect
+
+`expect(value).to(matcher)`, or `.not_to(matcher)`:
+
+| Values | |
 |---|---|
-| returns a value | `expect(value).to(eq(other))`; both sides have the same type |
-| returns `!T` and succeeds | `expect(call()!).to(eq(other))` |
-| returns `!T` and fails | `expect(call()).to(fail_with("message"))`, or `fail_with<OutOfStock>()` for any error of that type |
-| returns `?T`, absent | `expect(call()).to(be_nil())` |
-| raises | `expect({ => call() }).to(raise_error())`, or `raise_error_with_message("...")` |
+| `eq(other)` | equal by `==`; both sides have the same type |
+| `be_nil()` | a `?T` that is absent |
+| `be_truthy()`, `be_false()` | a `bool` |
+| `be_greater_than(x)`, `be_less_than(x)`, `be_between(low, high)` | anything with an order: numbers, Strings, dates |
+| `be_within(delta, target)` | results of float arithmetic |
+
+| Text | |
+|---|---|
+| `start_with(prefix)`, `end_with(suffix)`, `include_substring(part)` | |
+| `match_regex(pattern)` | the pattern matches somewhere in it |
+| `eq_string(other)` | like `eq` |
+
+| Arrays | |
+|---|---|
+| `contain(value)`, `contain_all(values)` | in any order; the array may have others |
+| `be_empty_array()` | |
+
+| Errors | |
+|---|---|
+| `expect(call()!).to(eq(other))` | a `!T` that succeeds |
+| `expect(call()).to(fail_with("message"))` | a `!T` that is an error with this message |
+| `expect(call()).to(fail_with<OutOfStock>())` | a `!T` that is an error of this type |
+| `expect({ => call() }).to(raise_error())` | a block that raises; `raise_error_with_message("...")` |
+
+A matcher of one's own takes both messages and a condition:
+
+```able
+package even_test
+
+import able.spec.*
+
+fn be_even() -> CustomMatcher i64 {
+  matcher("expected an even number", "expected an odd number") { n => n % 2 == 0 }
+}
+
+describe("doubling") { suite =>
+  suite.it("gives even numbers") { _ => expect(21_i64 * 2).to(be_even()) }
+}
+```
+
+## Before, after, and choosing tests
+
+```able
+package cart_test
+
+import able.collections.array
+import able.spec.*
+
+describe("a cart") { suite =>
+  cart: Array String := []
+  suite.before_each { _ => cart.clear() }
+
+  suite.it("starts empty") { _ => expect(cart).to(be_empty_array()) }
+
+  suite.context("with something in it") { filled =>
+    filled.before_each { _ => cart.push("tea") }
+    filled.it("holds it") { _ => expect(cart).to(eq(["tea"])) }
+    filled.it_tags("holds more", ["slow"]) { _ =>
+      cart.push("mug")
+      expect(cart).to(contain_all(["mug", "tea"]))
+    }
+  }
+
+  suite.it_skip("remembers it tomorrow") { _ => expect(1).to(eq(2)) }
+}
+```
+
+`before_each`, `after_each`, `before_all` and `after_all` of a block also hold for
+the blocks inside it. `it_only` runs nothing but itself, `it_skip` everything but
+itself.
+
+`able test` runs all tests below the current directory. `--name TEXT`, `--tag TAG`
+and their opposites `--exclude-...` choose; `--fail-fast` stops at the first
+failure; `--shuffle` finds tests that depend on each other; `--parallel N` runs
+several at once. `able test --help` lists the rest.
