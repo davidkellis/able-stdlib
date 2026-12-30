@@ -81,6 +81,9 @@ import it to call them:
 What every iterable has (`fold`, `sum`, `max_by`, `sorted_by`, `lazy`, ...)
 needs no import. [docs/collections.md](docs/collections.md) says which is which.
 
+`xs.clone()` gives you your own copy, items included; `xs.clone_shallow()` a new
+collection with the same items.
+
 ## Modules
 
 | Module | What is in it | More |
