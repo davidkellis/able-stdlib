@@ -14,10 +14,12 @@ import able.numbers.decimal.{Decimal}
 import able.text.string.{String}
 import able.time.{DateTime}
 
-## What has a TOML form. For a struct of your own this is usually a table:
+## What has a TOML form. For a struct of your own this is usually a table with
+## a key for each field: `derive ToToml for Point`. Write it by hand when the
+## keys have other names:
 ##
 ##     impl ToToml for Point {
-##       fn to_toml(self: Self) -> TomlValue { TomlTable.new().with("x", #x).with("y", #y) }
+##       fn to_toml(self: Self) -> TomlValue { TomlTable.new().with("X", #x).with("Y", #y) }
 ##     }
 ##
 ## TOML has no null: leave out the key of a field that is nil.
@@ -25,11 +27,33 @@ interface ToToml for T {
   fn to_toml(self: Self) -> TomlValue
 }
 
-## What can be read from TOML:
+## What a field may be for `derive ToToml`: anything with a TOML form, or a
+## `?T`, whose key is left out when it is nil.
+interface TomlField for T {
+  fn set_in(self: Self, table: TomlTable, key: String) -> void
+}
+impl TomlField for T where T: ToToml {
+  fn set_in(self: Self, table: TomlTable, key: String) -> void { table.set(key, self) }
+}
+impl TomlField for ?T where T: ToToml {
+  fn set_in(self: Self, table: TomlTable, key: String) -> void { if held: T = self { table.set(key, held) } }
+}
+
+## A table of the fields under their names, in their order.
+derive rule ToToml for struct T where each field: TomlField {
+  fn to_toml(self: Self) -> TomlValue {
+    table := TomlTable.new()
+    each field in T { field.value.set_in(table, field.name) }
+    table
+  }
+}
+
+## What can be read from TOML. `derive FromToml for Point` reads each field from
+## the key of its name; by hand:
 ##
 ##     impl FromToml for Point {
 ##       fn from_toml(toml: TomlValue) -> !Point {
-##         Point { x: toml.number("x")!, y: toml.number("y")! }
+##         Point { x: toml.number("X")!, y: toml.number("Y")! }
 ##       }
 ##     }
 ##
@@ -38,6 +62,29 @@ interface ToToml for T {
 ## of any shape take the value as it is: `toml.get("extra")`.
 interface FromToml for T {
   fn from_toml(toml: TomlValue) -> !Self
+
+  ## What a missing key gives: an error, or nil for a `?T`.
+  fn from_missing_toml() -> !Self { value_error("missing") }
+}
+
+## Every field from the key of its name. A `?T` may be missing; other keys of
+## the table do not matter.
+derive rule FromToml for struct T {
+  fn from_toml(toml: TomlValue) -> !T {
+    table := TomlTable.from_toml(toml)!
+    ## Not `!`, which would return the nil of a `?T`.
+    T {
+      each field => table.read<field.Type>(field.name) match {
+        case error: Error => { return error },
+        case value: field.Type => value
+      }
+    }
+  }
+}
+
+impl FromToml for ?T where T: FromToml {
+  fn from_toml(toml: TomlValue) -> !(?T) { T.from_toml(toml) }
+  fn from_missing_toml() -> !(?T) { nil }
 }
 
 ## Reads a document as a T: `toml.decode<Config>(text)!`. Returns TomlError

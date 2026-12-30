@@ -1,8 +1,10 @@
 package http
 
-## Values out of the path and the query, checked and converted.
+## Values out of the path, the query and forms, checked and converted.
 
+import able.collections.array
 import able.core.interfaces.{Error}
+import able.net.url.{parse_query}
 import able.numbers.parse
 import able.numbers.parse.{parse_i32, parse_i64, parse_u64}
 
@@ -10,6 +12,36 @@ import able.numbers.parse.{parse_i32, parse_i64, parse_u64}
 ## for types of your own, such as an identifier.
 interface FromParam for T {
   fn from_param(text: String) -> !Self
+
+  ## All that was sent under one name in a query or a form: the first counts.
+  ## A missing one is an error, but false for a bool, since a box that is not
+  ## ticked is not sent, and nil for a `?T`. An `Array T` takes them all.
+  fn from_params(texts: Array String) -> !Self {
+    texts.first() match { case nil => bad_request("missing"), case text: String => Self.from_param(text) }
+  }
+}
+
+## A struct made of the fields of a form, or of a query:
+##
+##     struct Order { tea: String, grams: i64, gift: bool, note: ?String }
+##     derive FromForm for Order
+##
+##     order := request.form_as<Order>()!
+interface FromForm for T {
+  fn from_form(form: Form) -> !Self
+}
+
+## Every field from what was sent under its name; other names do not matter.
+derive rule FromForm for struct T where each field: FromParam {
+  fn from_form(form: Form) -> !T {
+    ## Not `!`, which would return the nil of a `?T`.
+    T {
+      each field => sent_value<field.Type>(form.get_all(field.name), field.name) match {
+        case error: Error => { return error },
+        case value: field.Type => value
+      }
+    }
+  }
 }
 
 impl FromParam for String { fn from_param(text: String) -> !String { text } }
@@ -32,6 +64,21 @@ impl FromParam for bool {
       case _ => bad_request("expected true or false")
     }
   }
+  fn from_params(texts: Array String) -> !bool {
+    texts.first() match { case nil => false, case text: String => bool.from_param(text) }
+  }
+}
+
+## Nil when it was not sent, or sent empty, as a field that nobody filled in is.
+impl FromParam for ?T where T: FromParam {
+  fn from_param(text: String) -> !(?T) { if text == "" { nil } else { T.from_param(text) } }
+  fn from_params(texts: Array String) -> !(?T) { if texts.is_empty() || texts[0]!! == "" { nil } else { T.from_params(texts) } }
+}
+
+## Everything that was sent under the name, such as several ticked boxes.
+impl FromParam for Array T where T: FromParam {
+  fn from_param(text: String) -> !Array T { [T.from_param(text)!] }
+  fn from_params(texts: Array String) -> !Array T { texts.try_map { text => T.from_param(text) } }
 }
 
 methods Request {
@@ -49,11 +96,31 @@ methods Request {
     read_value(name, text)
   }
 
+  ## The query as a struct: `request.query_as<Search>()!`; see `FromForm`. What
+  ## is missing or of another type is an HttpError of kind BadRequest that names
+  ## the field.
+  fn query_as<T: FromForm>(self: Self) -> !T {
+    fields := parse_query(self.query() or { "" }) or { error => return bad_request(error.message()) }
+    T.from_form(Form { fields, uploads: [] })
+  }
+
+  ## The form in the body as a struct: `request.form_as<Order>()!`; see
+  ## `FromForm`. What is missing or of another type is an HttpError of kind
+  ## BadRequest that names the field.
+  fn form_as<T: FromForm>(self: Self) -> !T { T.from_form(self.form()!) }
+
   ## The value of `name` in the query, `usual` when it is missing:
   ## `query_or("page", 1_i64)!`.
   fn query_or<T: FromParam>(self: Self, name: String, usual: T) -> !T {
     text := self.query_param(name) or { return usual }
     read_value(name, text)
+  }
+}
+
+private fn sent_value<T: FromParam>(texts: Array String, name: String) -> !T {
+  T.from_params(texts) match {
+    case error: Error => if texts.is_empty() { bad_request(`"${name}" is missing`) } else { bad_request(`"${name}": ${error.message()}`) },
+    case value: T => value
   }
 }
 

@@ -48,10 +48,14 @@ interface JsonAccess for Self {
   }
 
   ## The value at `at` as a T: `doc.read<Array String>("tags")!`. Returns
-  ## JsonError when it is missing or not a T.
+  ## JsonError when it is missing or not a T. A `?T` may be missing or `null`;
+  ## `optional` is the shorter way to it.
   fn read<V>(self: Self, at: DataPath) -> !V where V: FromJson {
     follow(self.to_json_value(), at) match {
-      case nil => inside(at.steps(), value_error("missing")),
+      case nil => V.from_missing_json() match {
+        case error: Error => inside(at.steps(), error),
+        case value: V => value
+      },
       case error: Error => error,
       case found: JsonValue => V.from_json(found) match {
         case error: Error => inside(at.steps(), error),

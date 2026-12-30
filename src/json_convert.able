@@ -18,20 +18,32 @@ import able.text.string.{String}
 import able.time.{Date, DateTime, parse_iso8601}
 import able.uuid.{Uuid}
 
-## What has a JSON form. For a struct of your own this is usually an object:
+## What has a JSON form. For a struct of your own this is usually an object with
+## a key for each field: `derive ToJson for Point`. Write it by hand when the
+## keys have other names:
 ##
 ##     impl ToJson for Point {
-##       fn to_json(self: Self) -> JsonValue { JsonObject.new().with("x", #x).with("y", #y) }
+##       fn to_json(self: Self) -> JsonValue { JsonObject.new().with("X", #x).with("Y", #y) }
 ##     }
 interface ToJson for T {
   fn to_json(self: Self) -> JsonValue
 }
 
-## What can be read from JSON:
+## An object of all fields under their names, in their order.
+derive rule ToJson for struct T {
+  fn to_json(self: Self) -> JsonValue {
+    object := JsonObject.new()
+    each field in T { object.set(field.name, field.value) }
+    object
+  }
+}
+
+## What can be read from JSON. `derive FromJson for Point` reads each field from
+## the key of its name; by hand:
 ##
 ##     impl FromJson for Point {
 ##       fn from_json(json: JsonValue) -> !Point {
-##         Point { x: json.number("x")!, y: json.number("y")! }
+##         Point { x: json.number("X")!, y: json.number("Y")! }
 ##       }
 ##     }
 ##
@@ -40,6 +52,24 @@ interface ToJson for T {
 ## of any shape take the value as it is: `json.get("extra")`.
 interface FromJson for T {
   fn from_json(json: JsonValue) -> !Self
+
+  ## What a missing key gives: an error, or nil for a `?T`.
+  fn from_missing_json() -> !Self { value_error("missing") }
+}
+
+## Every field from the key of its name. A `?T` may be missing or `null`; other
+## keys of the object do not matter.
+derive rule FromJson for struct T {
+  fn from_json(json: JsonValue) -> !T {
+    object := JsonObject.from_json(json)!
+    ## Not `!`, which would return the nil of a `?T`.
+    T {
+      each field => object.read<field.Type>(field.name) match {
+        case error: Error => { return error },
+        case value: field.Type => value
+      }
+    }
+  }
 }
 
 ## ---- JSON itself ----
@@ -179,6 +209,7 @@ impl ToJson for ?T where T: ToJson {
 }
 impl FromJson for ?T where T: FromJson {
   fn from_json(json: JsonValue) -> !(?T) { json match { case JsonNull => nil, case _ => T.from_json(json) } }
+  fn from_missing_json() -> !(?T) { nil }
 }
 
 impl ToJson for Array T where T: ToJson { fn to_json(self: Self) -> JsonValue { JsonArray.from(self) } }

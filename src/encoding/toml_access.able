@@ -45,10 +45,14 @@ interface TomlAccess for Self {
   }
 
   ## The value at `at` as a T: `doc.read<Array String>("tags")!`. Returns
-  ## TomlError when it is missing or not a T.
+  ## TomlError when it is missing or not a T. A `?T` may be missing; `optional`
+  ## is the shorter way to it.
   fn read<V>(self: Self, at: DataPath) -> !V where V: FromToml {
     follow(self.to_toml_value(), at) match {
-      case nil => inside(at.steps(), value_error("missing")),
+      case nil => V.from_missing_toml() match {
+        case error: Error => inside(at.steps(), error),
+        case value: V => value
+      },
       case error: Error => error,
       case found: TomlValue => V.from_toml(found) match {
         case error: Error => inside(at.steps(), error),
