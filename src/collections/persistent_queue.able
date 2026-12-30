@@ -64,18 +64,13 @@ methods PersistentQueue T {
   ## The front element and the queue without it. O(log32 n), worst case.
   fn dequeue(self: Self) -> ?Popped T (PersistentQueue T) {
     if self.count == 0 { return nil }
-    self.front.get(self.start) match {
-      case nil => nil,
-      case value: T => {
-        next := self.start + 1
-        rest := if next < self.front.len() {
-          PersistentQueue { front: self.front, start: next, rear: self.rear, count: self.count - 1 }
-        } else {
-          PersistentQueue { front: self.rear, start: 0, rear: Vector.new(), count: self.count - 1 }
-        }
-        Popped { value: value, rest: rest }
-      }
+    next := self.start + 1
+    rest := if next < self.front.len() {
+      PersistentQueue { front: self.front, start: next, rear: self.rear, count: self.count - 1 }
+    } else {
+      PersistentQueue { front: self.rear, start: 0, rear: Vector.new(), count: self.count - 1 }
     }
+    Popped { value: self.front.read_slot(self.start), rest: rest }
   }
 
   ## The elements front to back, in a Vector. O(n).
@@ -106,13 +101,10 @@ impl Iterator T for PersistentQueueIterator T {
       self.index = 0
     }
     source := if self.in_rear { self.queue.rear } else { self.queue.front }
-    source.get(self.index) match {
-      case nil => IteratorEnd {},
-      case value: T => {
-        self.index = self.index + 1
-        value
-      }
-    }
+    if self.index >= source.len() { return IteratorEnd {} }
+    value := source.read_slot(self.index)
+    self.index = self.index + 1
+    value
   }
 }
 

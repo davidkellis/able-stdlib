@@ -66,7 +66,8 @@ methods PersistentMap K V where K: Hash + Eq {
   ## O(1).
   fn is_empty(self: Self) -> bool { self.count == 0 }
 
-  ## The value stored under `key`. O(log32 n).
+  ## The value stored under `key`; nil when the key is absent, or holds nil:
+  ## `contains` tells which. O(log32 n).
   fn get(self: Self, key: K) -> ?V { hamt_get(self.root, hamt_hash(key), key) }
 
   ## O(log32 n).
@@ -76,8 +77,8 @@ methods PersistentMap K V where K: Hash + Eq {
   ## O(log32 n).
   fn get_or(self: Self, key: K, fallback: V) -> V {
     self.get(key) match {
-      case nil => fallback,
-      case value: V => value
+      case value: V => if value == nil && !self.contains(key) { fallback } else { value },
+      case nil => fallback
     }
   }
 
@@ -183,8 +184,8 @@ methods PersistentMap K V where K: Hash + Eq {
   ## combined node by node (both maps use the same `Hash`). Checks one key.
   fn hashes_like(self: Self, other: PersistentMap K V) -> bool {
     hamt_any_key(other.root) match {
-      case nil => true,
-      case key: K => self.hash_of(key) == other.hash_of(key)
+      case key: K => self.hash_of(key) == other.hash_of(key),
+      case nil => true
     }
   }
 }
@@ -289,7 +290,8 @@ methods PersistentMapBuilder K V where K: Hash + Eq {
     if status.removed { self.count = self.count - 1 }
   }
 
-  ## The value stored under `key`. O(log32 n).
+  ## The value stored under `key`; nil when the key is absent, or holds nil:
+  ## `contains` tells which. O(log32 n).
   fn get(self: Self, key: K) -> ?V { hamt_get(self.root, hamt_hash(key), key) }
 
   ## O(log32 n).

@@ -33,7 +33,8 @@ methods LruCache K V where K: Hash + Eq {
   fn is_empty(self: Self) -> bool { self.entries.is_empty() }
   fn contains(self: Self, key: K) -> bool { self.entries.contains(key) }
 
-  ## The value of `key`, which is now the most recently used.
+  ## The value of `key`, which is now the most recently used; nil when the
+  ## key is absent, or holds nil: `contains` tells which.
   fn get(self: Self, key: K) -> ?V { self.entries.move_to_last(key) }
 
   ## The value of `key` without using it.

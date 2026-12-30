@@ -35,14 +35,13 @@ methods LazySeq T {
     self.cache.len()
   }
 
-  fn is_empty(self: Self) -> bool {
-    self.get(0) == nil
-  }
+  ## Pulls the first element. O(1).
+  fn is_empty(self: Self) -> bool { !self.reaches(0) }
 
   ## O(1) once cached; pulls up to `index` otherwise.
   fn get(self: Self, index: i64) -> ?T {
     if index < 0 { return nil }
-    self.ensure_index(index)
+    self.reaches(index)
     self.cache.get(index)
   }
 
@@ -53,125 +52,72 @@ methods LazySeq T {
   ## The sequence without its first element. Copies the cached elements:
   ## O(cached).
   fn tail(self: Self) -> LazySeq T {
-    self.ensure_index(0) match {
-      case nil => self,
-      case _ => {
-        new_cache: Array T := Array.new();
-        idx := 1
-        loop {
-          self.cache.get(idx) match {
-            case nil => { break },
-            case value: T => new_cache.push(value)
-          }
-          idx = idx + 1
-        }
-        LazySeq T {
-          source: self.source,
-          cache: new_cache,
-          exhausted: self.exhausted
-        }
-      }
+    if !self.reaches(0) { return self }
+    LazySeq T {
+      source: self.source,
+      cache: self.cached(1, self.cache.len()),
+      exhausted: self.exhausted
     }
   }
 
   fn to_array(self: Self) -> Array T {
     self.ensure_all()
-    result := Array.with_capacity(self.cache.len())
-    idx := 0
-    loop {
-      self.cache.get(idx) match {
-        case nil => { break },
-        case value: T => result.push(value)
-      }
-      idx = idx + 1
-    }
-    result
+    self.cached(0, self.cache.len())
   }
 
   fn take(self: Self, count: i64) -> Array T {
     if count <= 0 { return Array.new() }
-    self.ensure_index(count - 1)
-    result := Array.new();
-    idx := 0
-    loop {
-      if idx >= count { break }
-      self.cache.get(idx) match {
-        case nil => { break },
-        case value: T => result.push(value)
-      }
-      idx = idx + 1
+    self.reaches(count - 1)
+    self.cached(0, if count < self.cache.len() { count } else { self.cache.len() })
+  }
+
+  fn each(self: Self, visit: T -> void) -> void {
+    index := 0
+    while self.reaches(index) {
+      visit(self.cache.read_slot(index))
+      index = index + 1
+    }
+  }
+
+  ## The cached elements from `start` up to but not including `end`.
+  private fn cached(self: Self, start: i64, end: i64) -> Array T {
+    result: Array T := Array.with_capacity(end - start)
+    index := start
+    while index < end {
+      result.push(self.cache.read_slot(index))
+      index = index + 1
     }
     result
   }
 
-  fn each(self: Self, visit: T -> void) -> void {
-    idx := 0
-    loop {
-      self.cache.get(idx) match {
-        case nil => {
-          if self.exhausted {
-            return
-          }
-          self.pull_next() match {
-            case nil => { return },
-            case _ => {}
-          }
-          continue
-        },
-        case value: T => {
-          visit(value)
-        }
-      }
-      idx = idx + 1
-    }
+  private fn ensure_all(self: Self) -> void {
+    while self.pull_next() {}
   }
 
-  fn ensure_all(self: Self) -> void {
-    loop {
-      if self.exhausted { break }
-      value := self.pull_next()
-      if value == nil { break }
+  ## Pulls until the element at `index` is cached; false when there is none.
+  private fn reaches(self: Self, index: i64) -> bool {
+    while index >= self.cache.len() {
+      if !self.pull_next() { return false }
     }
+    true
   }
 
-  fn ensure_index(self: Self, index: i64) -> ?T {
-    if index < self.cache.len() {
-      return self.cache.get(index)
-    }
-    loop {
-      if self.exhausted { break }
-      value := self.pull_next()
-      value match {
-        case nil => { break },
-        case _ => {}
-      }
-      if self.cache.len() - 1 >= index {
-        break
-      }
-    }
-    self.cache.get(index)
-  }
-
-  fn pull_next(self: Self) -> ?T {
+  ## Caches the next element of the source; false at its end.
+  private fn pull_next(self: Self) -> bool {
     self.source match {
       case nil => {
         self.exhausted = true
-        nil
+        false
       },
-      case iterator => {
-        mut_iter := iterator
-        next_value := mut_iter.next()
-        self.source = mut_iter
-        next_value match {
-          case _: IteratorEnd => {
-            self.source = nil
-            self.exhausted = true
-            nil
-          },
-          case value: T => {
-            self.cache.push(value)
-            value
-          }
+      case iterator => iterator.next() match {
+        case _: IteratorEnd => {
+          self.source = nil
+          self.exhausted = true
+          false
+        },
+        case value: T => {
+          self.cache.push(value)
+          true
         }
       }
     }
