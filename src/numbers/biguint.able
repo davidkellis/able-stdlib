@@ -4,7 +4,6 @@ import able.collections.array.{Array}
 import able.core.errors.{OverflowError}
 import able.core.interfaces.{PartialEq, PartialOrd, Eq, Ord, Less, Greater, Equal, Display, Ordering, Error, Add, Sub, Mul}
 import able.core.numeric.{Numeric, Number, NumericConversions, NumericConversionError}
-import able.core.options.{Result}
 import able.numbers.bigint.{BigInt}
 import able.numbers.parse.{NumberParseError, parse_f64}
 import able.text.string.{String, StringBuilder}

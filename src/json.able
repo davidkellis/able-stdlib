@@ -18,6 +18,7 @@ import able.core.interfaces.{Default, Display, Error, PartialEq}
 import able.core.iteration.{Iterable, Iterator}
 import able.kernel.{Array, HashMap}
 import able.numbers.bigint.{BigInt}
+import able.numbers.decimal.{Decimal}
 
 ## Malformed JSON, a value that JSON cannot hold, or a missing or unexpected
 ## value met while reading a document.
@@ -59,10 +60,11 @@ struct JsonObject { entries: HashMap String JsonValue }
 ##     }
 ##
 ## An integer is an `i64`, or a `BigInt` when it does not fit; a number
-## written with a fraction or an exponent is an `f64`. Values compare with
+## written with a fraction or an exponent is an `f64`. A `Decimal` is there only
+## because a program put it there, to be written digit by digit. Values compare with
 ## `==`, objects regardless of the order of their keys. Arrays, objects and
 ## null print as JSON; a string prints as its text.
-union JsonValue = JsonNull | bool | i64 | BigInt | f64 | String | JsonArray | JsonObject
+union JsonValue = JsonNull | bool | i64 | BigInt | f64 | Decimal | String | JsonArray | JsonObject
 
 derive PartialEq for JsonArray
 

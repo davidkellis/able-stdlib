@@ -1,0 +1,92 @@
+package decimal
+
+## Arithmetic on coefficients: an i64 as long as the result fits, which is
+## fast, and a BigInt beyond.
+
+import able.collections.array
+import able.core.interfaces.{Equal, Greater, Less, Ordering}
+import able.numbers.bigint.{BigInt}
+import able.numbers.primitives
+
+private fn compact(value: BigInt) -> i64 | BigInt {
+  ## Three groups of nine digits hold every i64.
+  if value.digits.len() > 3 { return value }
+  value.to_i64() match { case small: i64 => small, case _: Error => value }
+}
+
+private fn widened(value: i64 | BigInt) -> BigInt {
+  value match { case small: i64 => BigInt.from_i64(small), case large: BigInt => large }
+}
+
+private fn sum(a: i64 | BigInt, b: i64 | BigInt) -> i64 | BigInt {
+  if x: i64 = a { if y: i64 = b { if small: i64 = x.checked_add(y) { return small } } }
+  compact(widened(a) + widened(b))
+}
+
+private fn product(a: i64 | BigInt, b: i64 | BigInt) -> i64 | BigInt {
+  if x: i64 = a { if y: i64 = b { if small: i64 = x.checked_mul(y) { return small } } }
+  compact(widened(a) * widened(b))
+}
+
+private fn negated(value: i64 | BigInt) -> i64 | BigInt { product(value, -1) }
+
+private fn sign_of(value: i64 | BigInt) -> i32 {
+  value match { case small: i64 => small.sign(), case large: BigInt => large.sign }
+}
+
+private fn order_of(a: i64 | BigInt, b: i64 | BigInt) -> Ordering {
+  if x: i64 = a { if y: i64 = b { return x.cmp(y) } }
+  widened(a).cmp(widened(b))
+}
+
+private POWERS_OF_TEN: Array i64 := (1..18).lazy().scan(1_i64) { power, _ => power * 10 }.to_array()
+
+## 10^exponent.
+private fn power_of_ten(exponent: i64) -> i64 | BigInt {
+  if exponent == 0 { return 1_i64 }
+  if exponent <= 18 { return POWERS_OF_TEN.read_slot(exponent - 1) }
+  digits: Array i64 := Array.filled(exponent // 9, 0)
+  digits.push(if exponent % 9 == 0 { 1 } else { POWERS_OF_TEN.read_slot(exponent % 9 - 1) })
+  BigInt { sign: 1, digits }
+}
+
+## `value / 10`, or nil when that is not an integer.
+private fn exact_tenth(value: i64 | BigInt) -> ?(i64 | BigInt) {
+  value match {
+    case small: i64 => { if small % 10 == 0 { small // 10 } else { nil } },
+    case large: BigInt => {
+      { quotient, remainder } := large.div_mod(BigInt.from_i64(10))
+      if remainder.is_zero() { compact(quotient) } else { nil }
+    }
+  }
+}
+
+## The integer that `dividend / divisor` rounds to.
+private fn quotient(dividend: i64 | BigInt, divisor: i64 | BigInt, rounding: Rounding) -> i64 | BigInt {
+  if sign_of(divisor) < 0 { return quotient(negated(dividend), negated(divisor), rounding) }
+  if n: i64 = dividend {
+    if d: i64 = divisor {
+      lower := n // d
+      rest := n % d
+      if rest == 0 || !goes_up(rounding, rest.cmp(d - rest), n < 0, lower % 2 != 0) { return lower }
+      return lower + 1
+    }
+  }
+  { quotient::lower, remainder::rest } := widened(dividend).div_mod(widened(divisor))
+  if rest.is_zero() || !goes_up(rounding, rest.cmp(widened(divisor) - rest), sign_of(dividend) < 0, !lower.is_even()) { return compact(lower) }
+  compact(lower + BigInt.one())
+}
+
+## Whether a number between two integers rounds to the greater one. `half`
+## says where it lies: Less than halfway from the smaller one, or beyond.
+private fn goes_up(rounding: Rounding, half: Ordering, negative: bool, lower_is_odd: bool) -> bool {
+  rounding match {
+    case HalfEven => half == Greater || half == Equal && lower_is_odd,
+    case HalfUp => half == Greater || half == Equal && !negative,
+    case HalfDown => half == Greater || half == Equal && negative,
+    case Up => !negative,
+    case Down => negative,
+    case Ceiling => true,
+    case Floor => false
+  }
+}

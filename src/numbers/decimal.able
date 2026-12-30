@@ -1,0 +1,259 @@
+package decimal
+
+## Exact decimal numbers, for money and wherever the digits that people wrote
+## have to come out again:
+##
+##     price := Decimal.parse("19.99")!
+##     total := price * 3                    ## 59.97
+##     tax := (total * Decimal.parse("0.19")!).round(2)
+##     print(`${total + tax}`)               ## 71.36
+##
+## `+`, `-` and `*` are exact, with integers as well. Only `round` and `div`
+## drop digits, and both say how many stay.
+##
+## decimal_parts.able has the arithmetic on coefficients.
+
+import able.core.interfaces.{Add, Display, Eq, Hash, Hasher, Mul, Neg, Ord, Ordering, PartialEq, PartialOrd, Sub}
+import able.core.numeric.{NumericConversionError, NumericConversions, Number, Signed}
+import able.numbers.bigint.{BigInt}
+import able.numbers.parse
+import able.numbers.parse.{NumberParseError}
+import able.numbers.primitives
+import able.text.format.{format_number}
+import able.text.string
+
+## The number `coefficient / 10^scale`: 19.99 has the coefficient 1999 and
+## the scale 2. The scale is never negative; it is how many digits `print`
+## shows after the point. 1.5 and 1.50 differ only in it: they are equal, and
+## have the same hash.
+struct Decimal {
+  ## An i64 whenever it fits.
+  coefficient: i64 | BigInt,
+  scale: i32
+}
+
+## Where a number goes that lies between two results.
+union Rounding = HalfEven | HalfUp | HalfDown | Up | Down | Ceiling | Floor
+
+## To the nearest, and from the middle to the even neighbour: 0.125 and 0.135
+## become 0.12 and 0.14. What `round` and `div` do unless told otherwise.
+struct HalfEven;
+## To the nearest, and from the middle away from zero, as taught in school.
+struct HalfUp;
+## To the nearest, and from the middle toward zero.
+struct HalfDown;
+## Away from zero.
+struct Up;
+## Toward zero: the digits are cut off.
+struct Down;
+## To the greater one.
+struct Ceiling;
+## To the smaller one.
+struct Floor;
+
+## The largest exponent, of either sign, that `Decimal.parse` accepts: a few
+## bytes of text should not become megabytes of digits.
+DECIMAL_MAX_EXPONENT := 10_000_i64
+
+methods Decimal {
+  ## `coefficient / 10^scale`: `Decimal.new(19_99, 2)` is 19.99. A negative
+  ## scale adds zeros: `Decimal.new(5, -3)` is 5000.
+  fn new(coefficient: i64, scale: i32) -> Decimal { scaled(coefficient, scale as i64) }
+
+  fn from_i64(value: i64) -> Decimal { Decimal { coefficient: value, scale: 0 } }
+
+  fn from_bigint(value: BigInt) -> Decimal { Decimal { coefficient: compact(value), scale: 0 } }
+
+  ## The shortest decimal that reads back as `value`, which is what `print`
+  ## shows for it: 0.1 becomes 0.1. An error for NaN and the infinities.
+  fn from_f64(value: f64) -> !Decimal { Decimal.parse(`${value}`) }
+
+  ## The value of `text`: digits, perhaps with a sign, a point and an
+  ## exponent (`-12.50`, `.5`, `1e3`). It keeps the digits as they are
+  ## written, so 12.50 prints as 12.50. O(n).
+  fn parse(text: String) -> !Decimal {
+    invalid := NumberParseError { message: `invalid Decimal literal: "${text}"` }
+    parts := text.to_lower().split("e")
+    exponent := parts.len() match {
+      case 1 => 0_i64,
+      case 2 => i64.parse(parts.read_slot(1)) or { return invalid },
+      case _ => { return invalid }
+    }
+    if exponent > DECIMAL_MAX_EXPONENT || exponent < -DECIMAL_MAX_EXPONENT {
+      return NumberParseError { message: `exponent out of range for Decimal: "${text}"` }
+    }
+    halves := parts.read_slot(0).split(".")
+    if halves.len() > 2 { return invalid }
+    fraction := if halves.len() == 2 { halves.read_slot(1) } else { "" }
+    digits := BigInt.parse(`${halves.read_slot(0)}${fraction}`) or { return invalid }
+    scaled(compact(digits), fraction.len_bytes() - exponent)
+  }
+
+  ## This number with exactly `digits` digits after the point, rounded half
+  ## to even: `2.675.round(2)` is 2.68, `2.5.round(2)` is 2.50. A negative
+  ## count rounds to tens, hundreds and so on: `1234.round(-2)` is 1200.
+  fn round(self: Self, digits: i32) -> Decimal { self.round(digits, HalfEven) }
+
+  ## The same, rounded as told: `price.round(2, HalfUp)`.
+  fn round(self: Self, digits: i32, rounding: Rounding) -> Decimal {
+    if digits >= self.scale { return Decimal { coefficient: self.coefficient_at(digits), scale: digits } }
+    scaled(quotient(self.coefficient, power_of_ten((self.scale - digits) as i64), rounding), digits as i64)
+  }
+
+  ## This number over `by`, with exactly `digits` digits after the point,
+  ## rounded half to even: `Decimal.from_i64(10).div(3, 2)` is 3.33. Raises
+  ## DivisionByZeroError.
+  fn div(self: Self, by: Decimal | i64, digits: i32) -> Decimal { self.div(by, digits, HalfEven) }
+
+  ## The same, rounded as told: `total.div(3, 2, Down)`.
+  fn div(self: Self, by: Decimal | i64, digits: i32, rounding: Rounding) -> Decimal {
+    divisor := by match { case whole: i64 => Decimal.from_i64(whole), case exact: Decimal => exact }
+    shift := digits as i64 + divisor.scale - self.scale
+    result := if shift >= 0 {
+      quotient(product(self.coefficient, power_of_ten(shift)), divisor.coefficient, rounding)
+    } else {
+      quotient(self.coefficient, product(divisor.coefficient, power_of_ten(-shift)), rounding)
+    }
+    scaled(result, digits as i64)
+  }
+
+  ## The same number without zeros at the end of its fraction: 1.50 becomes
+  ## 1.5, and 2.00 becomes 2.
+  fn trim_zeros(self: Self) -> Decimal {
+    current := self
+    while current.scale > 0 {
+      shorter := exact_tenth(current.coefficient) or { break }
+      current = Decimal { coefficient: shorter, scale: current.scale - 1 }
+    }
+    current
+  }
+
+  fn is_zero(self: Self) -> bool { sign_of(self.coefficient) == 0 }
+  fn is_positive(self: Self) -> bool { sign_of(self.coefficient) > 0 }
+  fn is_negative(self: Self) -> bool { sign_of(self.coefficient) < 0 }
+
+  ## The nearest f64, or an error beyond its range.
+  fn to_f64(self: Self) -> !f64 { parse.parse_f64(self.to_string()) }
+
+  ## The integer that this is; an error if there is a fraction (`round(0)`
+  ## first) or more than an i64 holds.
+  fn to_i64(self: Self) -> !i64 {
+    self.whole()! match {
+      case value: i64 => value,
+      case value: BigInt => value.to_i64()
+    }
+  }
+
+  ## The integer that this is; an error if there is a fraction.
+  fn to_bigint(self: Self) -> !BigInt { widened(self.whole()!) }
+
+  ## All digits, never with an exponent: `-0.05`, `1200`, `2.50`.
+  fn to_string(self: Self) -> String {
+    digits := `${self.coefficient}`
+    if self.scale == 0 { return digits }
+    sign := if self.is_negative() { "-" } else { "" }
+    magnitude := (digits.strip_prefix("-") or { digits }).pad_start_chars(self.scale as i64 + 1, '0')
+    point := magnitude.len_bytes() - self.scale
+    `${sign}${magnitude.substring_bytes(0, point)!!}.${magnitude.substring_bytes(point)!!}`
+  }
+
+  ## printf-style formatting with the verb `f`: `total.format("%,12.2f")`.
+  ## Rounds half to even; without a precision it shows the digits there are.
+  ## able.text.format describes the flags.
+  fn format(self: Self, spec: String) -> String {
+    format_number(spec) { precision => `${if digits: i32 = precision { self.round(digits) } else { self }}` }
+  }
+
+  private fn whole(self: Self) -> !(i64 | BigInt) {
+    trimmed := self.trim_zeros()
+    if trimmed.scale > 0 { NumericConversionError { message: `${self} is not an integer` } } else { trimmed.coefficient }
+  }
+
+  ## The coefficient of the same number at a scale that is not smaller.
+  private fn coefficient_at(self: Self, scale: i32) -> i64 | BigInt {
+    if scale == self.scale { self.coefficient } else { product(self.coefficient, power_of_ten((scale - self.scale) as i64)) }
+  }
+}
+
+## `coefficient / 10^scale` for a scale of either sign.
+private fn scaled(coefficient: i64 | BigInt, scale: i64) -> Decimal {
+  if scale >= 0 { Decimal { coefficient, scale: scale as i32 } } else { Decimal { coefficient: product(coefficient, power_of_ten(-scale)), scale: 0 } }
+}
+
+private fn compare(a: Decimal, b: Decimal) -> Ordering {
+  scale := a.scale.max(b.scale)
+  order_of(a.coefficient_at(scale), b.coefficient_at(scale))
+}
+
+impl Display for Decimal { fn to_string(self: Self) -> String { self.to_string() } }
+
+## ---- Comparison: by value, whatever the scale ----
+
+impl Eq for Decimal { fn eq(self: Self, other: Decimal) -> bool { compare(self, other) == Equal } }
+impl PartialEq i32 for Decimal { fn eq(self: Self, other: i32) -> bool { self == Decimal.from_i64(other) } }
+impl PartialEq i64 for Decimal { fn eq(self: Self, other: i64) -> bool { self == Decimal.from_i64(other) } }
+
+impl Ord for Decimal {
+  fn partial_cmp(self: Self, other: Decimal) -> Ordering { compare(self, other) }
+  fn cmp(self: Self, other: Decimal) -> Ordering { compare(self, other) }
+}
+impl PartialOrd i32 for Decimal { fn partial_cmp(self: Self, other: i32) -> Ordering { compare(self, Decimal.from_i64(other)) } }
+impl PartialOrd i64 for Decimal { fn partial_cmp(self: Self, other: i64) -> Ordering { compare(self, Decimal.from_i64(other)) } }
+
+impl Hash for Decimal {
+  fn hash(self: Self, hasher: Hasher) -> void {
+    { coefficient, scale } := self.trim_zeros()
+    coefficient match {
+      case small: i64 => small.hash(hasher),
+      case large: BigInt => large.hash(hasher)
+    }
+    scale.hash(hasher)
+  }
+}
+
+## ---- Arithmetic, also with integers on either side ----
+
+impl Add Decimal Decimal for Decimal {
+  fn add(self: Self, other: Decimal) -> Decimal {
+    scale := self.scale.max(other.scale)
+    Decimal { coefficient: sum(self.coefficient_at(scale), other.coefficient_at(scale)), scale }
+  }
+}
+impl Neg Decimal for Decimal { fn neg(self: Self) -> Decimal { Decimal { ...self, coefficient: negated(self.coefficient) } } }
+impl Sub Decimal Decimal for Decimal { fn sub(self: Self, other: Decimal) -> Decimal { self + (-other) } }
+impl Mul Decimal Decimal for Decimal {
+  fn mul(self: Self, other: Decimal) -> Decimal {
+    Decimal { coefficient: product(self.coefficient, other.coefficient), scale: self.scale + other.scale }
+  }
+}
+
+impl Add i32 Decimal for Decimal { fn add(self: Self, other: i32) -> Decimal { self + Decimal.from_i64(other) } }
+impl Add i64 Decimal for Decimal { fn add(self: Self, other: i64) -> Decimal { self + Decimal.from_i64(other) } }
+impl Sub i32 Decimal for Decimal { fn sub(self: Self, other: i32) -> Decimal { self - Decimal.from_i64(other) } }
+impl Sub i64 Decimal for Decimal { fn sub(self: Self, other: i64) -> Decimal { self - Decimal.from_i64(other) } }
+impl Mul i32 Decimal for Decimal { fn mul(self: Self, other: i32) -> Decimal { self * Decimal.from_i64(other) } }
+impl Mul i64 Decimal for Decimal { fn mul(self: Self, other: i64) -> Decimal { self * Decimal.from_i64(other) } }
+
+impl Add Decimal Decimal for i32 { fn add(self: Self, other: Decimal) -> Decimal { Decimal.from_i64(self) + other } }
+impl Add Decimal Decimal for i64 { fn add(self: Self, other: Decimal) -> Decimal { Decimal.from_i64(self) + other } }
+impl Sub Decimal Decimal for i32 { fn sub(self: Self, other: Decimal) -> Decimal { Decimal.from_i64(self) - other } }
+impl Sub Decimal Decimal for i64 { fn sub(self: Self, other: Decimal) -> Decimal { Decimal.from_i64(self) - other } }
+impl Mul Decimal Decimal for i32 { fn mul(self: Self, other: Decimal) -> Decimal { Decimal.from_i64(self) * other } }
+impl Mul Decimal Decimal for i64 { fn mul(self: Self, other: Decimal) -> Decimal { Decimal.from_i64(self) * other } }
+
+impl Numeric for Decimal {
+  fn zero() -> Decimal { Decimal.from_i64(0) }
+  fn one() -> Decimal { Decimal.from_i64(1) }
+}
+impl Number for Decimal {}
+impl Signed for Decimal {
+  fn is_positive(self: Self) -> bool { self.is_positive() }
+  fn is_negative(self: Self) -> bool { self.is_negative() }
+}
+impl NumericConversions for Decimal {
+  fn to_i32(self: Self) -> !i32 { self.to_i64()!.to_i32() }
+  fn to_u32(self: Self) -> !u32 { self.to_i64()!.to_u32() }
+  fn to_i64(self: Self) -> !i64 { self.to_i64() }
+  fn to_u64(self: Self) -> !u64 { self.to_bigint()!.to_u64() }
+  fn to_f64(self: Self) -> !f64 { self.to_f64() }
+}

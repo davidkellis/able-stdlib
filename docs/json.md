@@ -6,7 +6,7 @@ whole program; what it prints follows it.
 
 ## Your own types
 
-Numbers, `bool`, `String`, `char`, `?T`, arrays, maps, `Pair`, `DateTime` and
+Numbers (`Decimal` as well), `bool`, `String`, `char`, `?T`, arrays, maps, `Pair`, `DateTime` and
 `Uuid` have a JSON form. A struct gets one by saying what its fields are
 called:
 
@@ -110,7 +110,7 @@ value that is missing or `null`, and still refuse one of another type.
 `optional<T>(...)!.value` gives nil instead.
 
 A `JsonValue` is a union of `JsonNull`, `bool`, `i64`, `BigInt`, `f64`,
-`String`, `JsonArray` and `JsonObject`, to match on or to build:
+`Decimal`, `String`, `JsonArray` and `JsonObject`, to match on or to build:
 
 ```able
 import able.json
@@ -201,6 +201,9 @@ leaves the value as it is. For a file:
   with a fraction or an exponent is the nearest `f64`, and one too large for
   an `f64` is an error. Where an integer is asked for, `3.0` and `1e3` count
   as integers.
+- A `Decimal` is written with all its digits (`19.90`). Read one with
+  `read<Decimal>("price")`, from a number or a string; of a number with a
+  fraction the first 15 significant digits are sure, since it was an `f64`.
 - Objects keep the order of their keys. For a key that occurs twice the last
   value counts, in the place of the first.
 - Two objects are equal regardless of the order of their keys.

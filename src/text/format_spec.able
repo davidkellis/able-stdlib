@@ -177,6 +177,20 @@ private fn render_integer(spec: FormatSpec, negative: bool, digits: Array u8) ->
   render_padded(spec, sign_byte(spec, negative), body, prefix_len, spec.precision < 0)
 }
 
+## For the `format` of other number types, such as Decimal: the directive
+## `%f` with its flags, width and grouping, around the text that `digits`
+## gives for a precision (nil when the spec has none), such as "-12.50".
+fn format_number(spec: String, digits: ?i32 -> String) -> String {
+  directive := parse_format_spec(spec)
+  if directive.verb != 102_u8 && directive.verb != 70_u8 {
+    format_error(`format verb '${verb_text(directive.verb)}' does not apply to a decimal`)
+  }
+  number := __able_String_from_builtin(digits(if directive.precision < 0 { nil } else { directive.precision }))
+  negative := number.len() > 0 && number.read_slot(0) == 45_u8
+  magnitude := if negative { number.slice(1, number.len())!! } else { number }
+  render_padded(directive, sign_byte(directive, negative), if directive.group { with_commas(magnitude) } else { magnitude }, 0, true)
+}
+
 private fn format_float(value: f64, spec: String) -> String {
   directive := parse_format_spec(spec)
   verb := directive.verb

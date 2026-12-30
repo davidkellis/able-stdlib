@@ -10,7 +10,6 @@ import able.core.numeric.{
   NumericConversions,
   NumericConversionError
 }
-import able.core.options.{Result}
 
 ## Internal helpers ----------------------------------------------------------
 

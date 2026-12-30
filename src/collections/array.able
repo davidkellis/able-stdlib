@@ -56,6 +56,15 @@ methods Array T {
     result
   }
 
+  ## An array of `count` times `value`: `Array.filled(26, 0)`. Every slot
+  ## holds the same value, so for arrays of arrays map a range instead:
+  ## `(1..3).lazy().map { _ => Array.filled(3, 0) }.to_array()`. O(count).
+  fn filled(count: i64, value: T) -> Array T {
+    result: Array T := Array.with_capacity(count)
+    for _ in 0...count { result.push(value) }
+    result
+  }
+
   ## A new array of `f` applied to each element. O(n).
   fn map<U>(self: Self, f: T -> U) -> Array U {
     count := self.len()

@@ -9,7 +9,6 @@ import able.core.numeric.{
   NumericConversions,
   NumericConversionError
 }
-import able.core.options.{Result}
 
 INT128_LOW_MASK: i128 := 18446744073709551615_i128 ## 2^64 - 1
 INT128_TWO_POW_64: i128 := 18446744073709551616_i128 ## 2^64

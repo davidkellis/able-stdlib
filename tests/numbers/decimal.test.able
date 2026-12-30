@@ -1,0 +1,147 @@
+package decimal_specs
+
+## Expected values are those of Python's decimal module, and the table of
+## rounding modes that of java.math.RoundingMode.
+
+import able.collections.array
+import able.collections.hash_set.{HashSet}
+import able.encoding.toml
+import able.encoding.toml.{TomlTable}
+import able.json
+import able.json.{JsonObject}
+import able.numbers.bigint.{BigInt}
+import able.numbers.decimal.{Ceiling, Decimal, Down, Floor, HalfDown, HalfEven, HalfUp, Rounding, Up}
+import able.spec.*
+import able.text.string
+
+fn dec(text: String) -> Decimal { Decimal.parse(text)!! }
+
+describe("Decimal") { suite =>
+  suite.module_path("numbers/decimal")
+
+  suite.it("keeps the digits as they are written") { _ =>
+    for text in ["0", "0.00", "12.50", "-0.05", "1200", "-7", "0.000000000000000000001", "123456789012345678901234567890.123456789"] {
+      expect(`${Decimal.parse(text)!}`).to(eq(text))
+    }
+  }
+
+  suite.it("reads signs, bare points and exponents") { _ =>
+    written := ["+1.5", ".5", "5.", "-.5", "1e3", "1.25E1", "1.25e-3", "120e-1", "-0", "007.10"]
+    shown := ["1.5", "0.5", "5", "-0.5", "1000", "12.5", "0.00125", "12.0", "0", "7.10"]
+    expect(written.map { text => `${dec(text)}` }).to(eq(shown))
+  }
+
+  suite.it("refuses anything else") { _ =>
+    for text in ["", ".", "-", "1.2.3", "1,5", " 1", "1e", "1e1.5", "1.-5", "1e2e3", "NaN", "inf", "1_000", "--1"] {
+      expect(Decimal.parse(text)).to(fail_with(`invalid Decimal literal: "${text}"`))
+    }
+    expect(Decimal.parse("1e10001")).to(fail_with("exponent out of range for Decimal: \"1e10001\""))
+    expect(Decimal.from_f64(0.0 / 0.0)).to(fail_with("invalid Decimal literal: \"NaN\""))
+  }
+
+  suite.it("is made from numbers") { _ =>
+    expect(`${Decimal.new(19_99, 2)} ${Decimal.new(-5, 3)} ${Decimal.new(5, -3)}`).to(eq("19.99 -0.005 5000"))
+    expect(`${Decimal.from_f64(0.1)!} ${Decimal.from_f64(1.0e-7)!} ${Decimal.from_i64(-3)}`).to(eq("0.1 0.0000001 -3"))
+    expect(`${Decimal.from_bigint(BigInt.parse("98765432109876543210")!)}`).to(eq("98765432109876543210"))
+  }
+
+  suite.it("adds, subtracts and multiplies exactly") { _ =>
+    expect(`${dec("0.1") + dec("0.2")}`).to(eq("0.3"))
+    expect(`${dec("1.50") + dec("2.5")}`).to(eq("4.00"))
+    expect(`${dec("1e30") - dec("1e-5")}`).to(eq("999999999999999999999999999999.99999"))
+    expect(`${dec("-9223372036854775808") - dec("1")}`).to(eq("-9223372036854775809"))
+    expect(`${dec("-9223372036854775809") + dec("1")}`).to(eq("-9223372036854775808"))
+    expect(`${-dec("-9223372036854775808")}`).to(eq("9223372036854775808"))
+    expect(`${dec("123456789.123456789") * dec("-987654321.987654321")}`).to(eq("-121932631356500531.347203169112635269"))
+  }
+
+  suite.it("mixes with integers on either side") { _ =>
+    price := dec("19.99")
+    quantity: i64 := 3
+    pieces: i32 := 2
+    expect(`${price * quantity} ${price * pieces} ${quantity * price} ${price * 10}`).to(eq("59.97 39.98 59.97 199.90"))
+    expect(`${1 + price} ${price + 1} ${20 - price} ${price - quantity}`).to(eq("20.99 20.99 0.01 16.99"))
+    expect(price > 0 && price < 20 && price != quantity && dec("3.00") == quantity).to(be_truthy())
+  }
+
+  suite.it("rounds in every mode") { _ =>
+    inputs := ["5.5", "2.5", "1.6", "1.1", "1.0", "-1.0", "-1.1", "-1.6", "-2.5", "-5.5"]
+    fn rounded(mode: Rounding) -> String { inputs.map { text => `${dec(text).round(0, mode)}` }.join(" ") }
+    expect(rounded(Up)).to(eq("6 3 2 2 1 -1 -2 -2 -3 -6"))
+    expect(rounded(Down)).to(eq("5 2 1 1 1 -1 -1 -1 -2 -5"))
+    expect(rounded(Ceiling)).to(eq("6 3 2 2 1 -1 -1 -1 -2 -5"))
+    expect(rounded(Floor)).to(eq("5 2 1 1 1 -1 -2 -2 -3 -6"))
+    expect(rounded(HalfUp)).to(eq("6 3 2 1 1 -1 -1 -2 -3 -6"))
+    expect(rounded(HalfDown)).to(eq("5 2 2 1 1 -1 -1 -2 -2 -5"))
+    expect(rounded(HalfEven)).to(eq("6 2 2 1 1 -1 -1 -2 -2 -6"))
+  }
+
+  suite.it("rounds to a number of digits") { _ =>
+    expect(`${dec("2.675").round(2)} ${dec("2.5").round(2)} ${dec("0.125").round(2)}`).to(eq("2.68 2.50 0.12"))
+    expect(`${dec("1250").round(-2)} ${dec("1350.7").round(-2)} ${dec("4").round(-1)}`).to(eq("1200 1400 0"))
+    expect(`${dec("12345678901234567890.55").round(1, HalfUp)}`).to(eq("12345678901234567890.6"))
+    expect(`${dec("99999999999999999999.99").round(0)}`).to(eq("100000000000000000000"))
+  }
+
+  suite.it("divides to a number of digits") { _ =>
+    expect(`${dec("10").div(3, 2)} ${dec("20").div(3, 2)} ${dec("20").div(3, 2, Down)}`).to(eq("3.33 6.67 6.66"))
+    expect(`${dec("1").div(8, 2)} ${dec("1").div(8, 2, HalfUp)} ${dec("-1").div(8, 2, HalfUp)}`).to(eq("0.12 0.13 -0.13"))
+    expect(`${dec("1").div(dec("0.007"), 6)} ${dec("-7").div(dec("-0.002"), 0)}`).to(eq("142.857143 3500"))
+    expect(`${dec("123456789012345678901234567890").div(dec("98765432109876543.21"), 20)}`).to(eq("1249999988609.37500015488281238306"))
+    count: i32 := 4
+    expect(`${dec("1").div(count, 2)} ${dec("12345.678").div(1000, 1)} ${dec("250").div(100, -1, Up)}`).to(eq("0.25 12.3 10"))
+    expect({ => dec("1").div(0, 2) }).to(raise_error_with_message("division by zero"))
+  }
+
+  suite.it("compares and hashes by value") { _ =>
+    expect(dec("1.0") == dec("1.00") && dec("1e2") == dec("100.0") && dec("-0.0") == dec("0")).to(be_truthy())
+    expect(dec("1.10") < dec("1.2") && dec("-1.2") < dec("-1.10") && dec("1e25") > dec("9.99")).to(be_truthy())
+    seen: HashSet Decimal := HashSet.from(["1.0", "1.00", "1", "0", "0.00", "1e20", "100000000000000000000.0"].map { text => dec(text) })
+    expect(seen.len()).to(eq(3_i64))
+    sorted := ["2", "-1.5", "10", "1.99"].map { text => dec(text) }.sorted()
+    expect(sorted.map { number => `${number}` }).to(eq(["-1.5", "1.99", "2", "10"]))
+  }
+
+  suite.it("has what every number has") { _ =>
+    prices := ["1.10", "2.25", "0.05"].map { text => dec(text) }
+    expect(`${prices.sum()} ${prices.max()!!} ${dec("-2.5").abs()} ${dec("3").clamp(dec("0"), dec("1.5"))}`).to(eq("3.40 2.25 2.5 1.5"))
+    expect(dec("-2").is_negative() && dec("0.0").is_zero() && dec("0.1").is_positive()).to(be_truthy())
+    expect(`${dec("1.500").trim_zeros()} ${dec("2.00").trim_zeros()} ${dec("100").trim_zeros()} ${dec("1e-20").trim_zeros()}`)
+      .to(eq("1.5 2 100 0.00000000000000000001"))
+  }
+
+  suite.it("converts to other numbers") { _ =>
+    expect(dec("12.00").to_i64()!).to(eq(12_i64))
+    expect(dec("-0.1").to_f64()!).to(eq(-0.1))
+    expect(`${dec("1e20").to_bigint()!}`).to(eq("100000000000000000000"))
+    expect(dec("12.5").to_i64()).to(fail_with("12.5 is not an integer"))
+    expect(dec("1e20").to_i64()).to(fail_with("value out of range for i64"))
+  }
+
+  suite.it("formats like a float") { _ =>
+    amount := dec("-1234567.895")
+    expect(amount.format("%,.2f")).to(eq("-1,234,567.90"))
+    expect(amount.format("%f")).to(eq("-1234567.895"))
+    expect(`${dec("12.5").format("[%8.2f]")} ${dec("12.5").format("[%-8.2f]")} ${dec("12.5").format("%+08.1f")}`).to(eq("[   12.50] [12.50   ] +00012.5"))
+    expect(dec("-0.001").format("%.2f")).to(eq("0.00"))
+    expect({ => amount.format("%d") }).to(raise_error_with_message("format verb 'd' does not apply to a decimal"))
+  }
+
+  suite.it("writes and reads JSON") { _ =>
+    order := JsonObject.new().with("price", dec("19.90")).with("huge", dec("123456789012345678901.5"))
+    text := json.encode(order)!
+    expect(text).to(eq("{\"price\":19.90,\"huge\":123456789012345678901.5}"))
+    expect(json.parse(text)!.read<Decimal>("price")! == dec("19.9")).to(be_truthy())
+    expect(`${json.decode<Array Decimal>("[19.99, 5, \"12.50\", 123456789012345678901]")!}`).to(eq("[19.99, 5, 12.50, 123456789012345678901]"))
+    expect(json.decode<Decimal>("true")).to(fail_with("$: expected a decimal number, got a bool"))
+    expect(json.decode<Decimal>("\"x\"")).to(fail_with("$: invalid Decimal literal: \"x\""))
+    expect(i64.from_json(dec("5.0"))!).to(eq(5_i64))
+  }
+
+  suite.it("writes and reads TOML") { _ =>
+    text := toml.encode(TomlTable.new().with("price", dec("19.90")))!
+    expect(text).to(eq("price = \"19.90\"\n"))
+    doc := toml.parse(`${text}rate = 0.19\ncount = 3\n`)!
+    expect(`${doc.read<Decimal>("price")!} ${doc.read<Decimal>("rate")!} ${doc.read<Decimal>("count")!}`).to(eq("19.90 0.19 3"))
+  }
+}

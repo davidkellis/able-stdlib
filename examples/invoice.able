@@ -3,25 +3,14 @@ package invoice
 ## An invoice: exact money, aligned columns, taxes rounded to the cent.
 
 import able.collections.array
-import able.text.format
+import able.numbers.decimal.{Decimal, HalfUp}
 import able.text.string
 
-struct Money { cents: i64 }
+struct Line { what: String, count: i64, price: Decimal }
 
-derive Eq, Ord for Money
-impl Add Money Money for Money { fn add(self: Self, other: Money) -> Money { Money { cents: self.cents + other.cents } } }
-impl Mul i64 Money for Money { fn mul(self: Self, count: i64) -> Money { Money { cents: self.cents * count } } }
-impl Display for Money {
-  fn to_string(self: Self) -> String { `$${(self.cents // 100).format("%,d")}.${(self.cents % 100).format("%02d")}` }
-}
+methods Line { fn total(self: Self) -> Decimal { self.price * self.count } }
 
-methods Money {
-  fn percent(self: Self, rate: i64) -> Money { Money { cents: (self.cents * rate + 50) // 100 } }
-}
-
-struct Line { what: String, count: i64, price: Money }
-
-methods Line { fn total(self: Self) -> Money { self.price * self.count } }
+fn money(amount: Decimal) -> String { amount.format("$%,.2f") }
 
 fn row(cells: Array String) -> void {
   [what, count, price, total] := cells else { return }
@@ -30,16 +19,16 @@ fn row(cells: Array String) -> void {
 
 fn main() -> void {
   lines := [
-    Line { what: "Desk", count: 12, price: Money { cents: 189_95 } },
-    Line { what: "Lamp", count: 40, price: Money { cents: 24_50 } },
-    Line { what: "Screw", count: 1000, price: Money { cents: 3 } }
+    Line { what: "Desk", count: 12, price: Decimal.new(189_95, 2) },
+    Line { what: "Lamp", count: 40, price: Decimal.new(24_50, 2) },
+    Line { what: "Screw", count: 1000, price: Decimal.new(3, 2) }
   ]
   row(["Item", "Count", "Price", "Total"])
-  for line in lines { row([line.what, `${line.count}`, `${line.price}`, `${line.total()}`]) }
-  net := lines.fold(Money { cents: 0 }) { sum, line => sum + line.total() }
-  tax := net.percent(19)
+  for line in lines { row([line.what, `${line.count}`, money(line.price), money(line.total())]) }
+  net := lines.map { line => line.total() }.sum()
+  tax := (net * Decimal.new(19, 2)).round(2, HalfUp)
   for { first::label, second::amount } in ["Net", "Tax 19%", "To pay"].zip([net, tax, net + tax]) {
-    row([label, "", "", `${amount}`])
+    row([label, "", "", money(amount)])
   }
 }
 

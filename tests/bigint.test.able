@@ -1,5 +1,7 @@
 package bigint_specs
 
+import able.collections.array
+import able.collections.hash_set.{HashSet}
 import able.numbers.bigint.{BigInt}
 import able.core.interfaces.{Error, Greater, Less}
 import able.spec.*
@@ -64,6 +66,32 @@ describe("BigInt") { suite =>
     for text in ["", "-", "1a", "1_0", " 1", "--1", "1.0"] {
       expect(BigInt.parse(text) match { case error: Error => error.message(), case _ => "" }).to(eq(`invalid BigInt literal: "${text}"`))
     }
+  }
+
+  suite.it("divides with a remainder that is never negative") { _ctx =>
+    ## Expected values from Python; those with groups near the base need the
+    ## corrections of the estimated digits.
+    cases := [
+      ["7", "2", "3", "1"], ["-7", "2", "-4", "1"], ["7", "-2", "-3", "1"], ["-7", "-2", "4", "1"], ["-6", "2", "-3", "0"], ["3", "10", "0", "3"], ["-3", "10", "-1", "7"],
+      ["999999999000000000000000000000000000", "999999999999999999", "999999999000000000", "999999999000000000"],
+      ["999999999999999999999999999999999999", "999999999999999999", "1000000000000000001", "0"],
+      ["1000000000000000000000000000000000000", "999999999999999999", "1000000000000000001", "1"],
+      ["5000000000000000000000000001", "5000000000999999999", "999999999", "4000000002000000000"],
+      ["500000000000000000000000000000000000", "500000000000000000999999999", "999999999", "499999999000000001999999999"],
+      ["-999999999999999999999999999999999999999999997", "-999999999999999999999999993", "1000000000000000001", "999999992999999999999999996"],
+      ["499999999999999999999999999999999999", "500000000000000000000000001", "999999999", "499999999999999999000000000"]
+    ]
+    for row in cases.map { texts => texts.map { text => BigInt.parse(text)!! } } {
+      [dividend, divisor, quotient, remainder] := row else { continue }
+      found := dividend.div_mod(divisor)
+      expect([found.quotient, found.remainder]).to(eq([quotient, remainder]))
+    }
+    expect({ => BigInt.one().div_mod(BigInt.zero()) }).to(raise_error_with_message("division by zero"))
+  }
+
+  suite.it("hashes equal values equally") { _ctx =>
+    seen: HashSet BigInt := HashSet.from(["12345678901234567890", "+12345678901234567890", "-12345678901234567890", "0", "-0"].map { text => BigInt.parse(text)!! })
+    expect(seen.len()).to(eq(3_i64))
   }
 
   suite.it("converts at the limits of the types") { _ctx =>

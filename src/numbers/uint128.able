@@ -9,7 +9,6 @@ import able.core.numeric.{
   NumericConversions,
   NumericConversionError
 }
-import able.core.options.{Result}
 
 UINT64_MASK: u128 := 18446744073709551615_u128 ## 2^64 - 1
 UINT128_MAX: u128 := 340282366920938463463374607431768211455_u128 ## 2^128 - 1

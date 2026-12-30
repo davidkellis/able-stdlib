@@ -10,6 +10,7 @@ import able.core.interfaces.{Eq, Error, Hash, Ord}
 import able.core.iteration.{Iterable}
 import able.encoding.data_path.{DataKey}
 import able.kernel.{Array, HashMap}
+import able.numbers.decimal.{Decimal}
 import able.text.string.{String}
 import able.time.{DateTime}
 
@@ -111,6 +112,21 @@ impl FromToml for f32 { fn from_toml(toml: TomlValue) -> !f32 { f64.from_toml(to
 impl FromToml for f64 {
   fn from_toml(toml: TomlValue) -> !f64 {
     toml match { case number: f64 => number, case number: i64 => number as f64, case _ => mismatch("a number", toml) }
+  }
+}
+
+## A string, `"19.90"`: TOML's own numbers with a fraction are floats.
+impl ToToml for Decimal { fn to_toml(self: Self) -> TomlValue { `${self}` } }
+## From a string or a number. A float gives its first 15 significant digits
+## for sure; a string keeps every digit.
+impl FromToml for Decimal {
+  fn from_toml(toml: TomlValue) -> !Decimal {
+    toml match {
+      case text: String => Decimal.parse(text),
+      case number: i64 => Decimal.from_i64(number),
+      case number: f64 => Decimal.from_f64(number),
+      case _ => mismatch("a decimal number", toml)
+    }
   }
 }
 

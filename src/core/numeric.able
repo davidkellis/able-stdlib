@@ -1,7 +1,6 @@
 package numeric
 import able.core.errors.{DivisionByZeroError, OverflowError}
 import able.core.interfaces.{Error, Add, Sub, Mul, Div, Neg, Eq, Ord, PartialOrd, Ordering, Less, Equal, Greater, Numeric::CoreNumeric}
-import able.core.options.{Result}
 import able.kernel.{Ratio, ratio_from_float}
 
 ## Error returned when a numeric conversion cannot be performed without loss.

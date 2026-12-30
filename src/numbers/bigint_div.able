@@ -1,0 +1,129 @@
+package bigint
+
+## Division of BigInts, by the schoolbook method (Knuth, TAOCP volume 2,
+## 4.3.1 algorithm D) on groups of nine digits.
+
+import able.collections.array
+import able.core.errors.{DivisionByZeroError}
+import able.core.numeric.{DivModResult}
+import able.kernel.{Array, Hash, Hasher}
+
+methods BigInt {
+  ## The quotient and the remainder, as `/%` gives them for the primitive
+  ## integers (Euclidean): `self == quotient * other + remainder` with
+  ## `0 <= remainder < |other|`. Raises DivisionByZeroError for a zero
+  ## `other`. O(n * m) for a quotient of n and a divisor of m digits.
+  fn div_mod(self: Self, other: BigInt) -> DivModResult BigInt {
+    if other.sign == 0 { raise DivisionByZeroError {} }
+    { quotient, remainder } := magnitude_div_mod(self.digits, other.digits)
+    if self.sign >= 0 || remainder.is_zero() {
+      return DivModResult { quotient: if self.sign == other.sign { quotient } else { quotient.negate() }, remainder }
+    }
+    ## Rounding toward zero left a negative remainder: one step further.
+    further := quotient + BigInt.one()
+    DivModResult { quotient: if other.sign < 0 { further } else { further.negate() }, remainder: other.abs() - remainder }
+  }
+
+  ## O(1).
+  fn is_even(self: Self) -> bool { self.sign == 0 || self.digits.read_slot(0) % 2 == 0 }
+}
+
+impl Hash for BigInt {
+  fn hash(self: Self, hasher: Hasher) -> void {
+    self.sign.hash(hasher)
+    self.digits.hash(hasher)
+  }
+}
+
+private fn magnitude_div_mod(dividend: Array i64, divisor: Array i64) -> DivModResult BigInt {
+  if bigint_compare_abs(dividend, divisor) == Less { return DivModResult { quotient: BigInt.zero(), remainder: bigint_normalize(1, dividend) } }
+  if divisor.len() == 1 { return divide_by_group(dividend, divisor.read_slot(0)) }
+
+  ## Scaled so that the first group of the divisor is at least half the base,
+  ## each estimate of a quotient group is at most two too large.
+  scale := BIGINT_BASE // (divisor.read_slot(divisor.len() - 1) + 1)
+  rest := times_group(dividend, scale)
+  by := times_group(divisor, scale)
+  bigint_trim(by)
+  top := by.len()
+  quotient: Array i64 := Array.filled(rest.len() - top, 0)
+  position := quotient.len() - 1
+  while position >= 0 {
+    group := estimate_group(rest, by, position)
+    if !subtract_multiple(rest, by, position, group) {
+      add_back(rest, by, position)
+      group = group - 1
+    }
+    quotient.write_slot(position, group)
+    position = position - 1
+  }
+  DivModResult { quotient: bigint_normalize(1, quotient), remainder: divide_by_group(rest, scale).quotient }
+}
+
+## `digits` over a single group.
+private fn divide_by_group(digits: Array i64, by: i64) -> DivModResult BigInt {
+  quotient: Array i64 := Array.filled(digits.len(), 0)
+  rest := 0_i64
+  position := digits.len() - 1
+  while position >= 0 {
+    part := rest * BIGINT_BASE + digits.read_slot(position)
+    quotient.write_slot(position, part // by)
+    rest = part % by
+    position = position - 1
+  }
+  DivModResult { quotient: bigint_normalize(1, quotient), remainder: BigInt.from_i64(rest) }
+}
+
+## `digits` times a single group, always one group longer.
+private fn times_group(digits: Array i64, factor: i64) -> Array i64 {
+  out: Array i64 := Array.with_capacity(digits.len() + 1)
+  carry := 0_i64
+  for digit in digits {
+    product := digit * factor + carry
+    out.push(product % BIGINT_BASE)
+    carry = product // BIGINT_BASE
+  }
+  out.push(carry)
+  out
+}
+
+## The quotient group at `position`, or one more than it.
+private fn estimate_group(rest: Array i64, by: Array i64, position: i64) -> i64 {
+  top := by.len()
+  first := by.read_slot(top - 1)
+  second := by.read_slot(top - 2)
+  leading := rest.read_slot(position + top) * BIGINT_BASE + rest.read_slot(position + top - 1)
+  group := leading // first
+  over := leading % first
+  while over < BIGINT_BASE && (group >= BIGINT_BASE || group * second > over * BIGINT_BASE + rest.read_slot(position + top - 2)) {
+    group = group - 1
+    over = over + first
+  }
+  group
+}
+
+## Takes `group` times `by` from `rest` at `position`; false when that was
+## more than there is, which leaves `rest` a base power too large.
+private fn subtract_multiple(rest: Array i64, by: Array i64, position: i64, group: i64) -> bool {
+  borrow := 0_i64
+  for index in 0...by.len() {
+    difference := rest.read_slot(position + index) - group * by.read_slot(index) - borrow
+    rest.write_slot(position + index, difference % BIGINT_BASE)
+    borrow = -(difference // BIGINT_BASE)
+  }
+  last := position + by.len()
+  remaining := rest.read_slot(last) - borrow
+  rest.write_slot(last, if remaining < 0 { remaining + BIGINT_BASE } else { remaining })
+  remaining >= 0
+}
+
+private fn add_back(rest: Array i64, by: Array i64, position: i64) -> void {
+  carry := 0_i64
+  for index in 0...by.len() {
+    sum := rest.read_slot(position + index) + by.read_slot(index) + carry
+    rest.write_slot(position + index, sum % BIGINT_BASE)
+    carry = sum // BIGINT_BASE
+  }
+  last := position + by.len()
+  rest.write_slot(last, (rest.read_slot(last) + carry) % BIGINT_BASE)
+}

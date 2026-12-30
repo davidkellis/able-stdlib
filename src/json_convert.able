@@ -12,6 +12,7 @@ import able.encoding.data_path.{DataKey}
 import able.kernel.{Array, HashMap}
 import able.numbers.bigint.{BigInt}
 import able.numbers.biguint.{BigUint}
+import able.numbers.decimal.{Decimal}
 import able.numbers.parse
 import able.text.string.{String}
 import able.time.{DateTime, parse_iso8601}
@@ -95,6 +96,8 @@ impl ToJson for BigInt { fn to_json(self: Self) -> JsonValue { integer_value(`${
 impl ToJson for BigUint { fn to_json(self: Self) -> JsonValue { integer_value(`${self}`) } }
 impl ToJson for f32 { fn to_json(self: Self) -> JsonValue { self as f64 } }
 impl ToJson for f64 { fn to_json(self: Self) -> JsonValue { self } }
+## A number with all its digits: `19.90`.
+impl ToJson for Decimal { fn to_json(self: Self) -> JsonValue { self } }
 
 ## An i64 if it fits, so that equal integers are equal JSON.
 private fn integer_value(digits: String) -> JsonValue {
@@ -122,7 +125,23 @@ impl FromJson for f64 {
       case number: f64 => number,
       case number: i64 => number as f64,
       case number: BigInt => number.to_f64(),
+      case number: Decimal => number.to_f64(),
       case _ => mismatch("a number", json)
+    }
+  }
+}
+## From a number, or from a string such as "19.90". `parse` reads a number
+## with a fraction as an f64, so of a number the first 15 significant digits
+## are sure, and zeros at the end are gone; a string keeps every digit.
+impl FromJson for Decimal {
+  fn from_json(json: JsonValue) -> !Decimal {
+    json match {
+      case number: Decimal => number,
+      case number: i64 => Decimal.from_i64(number),
+      case number: BigInt => Decimal.from_bigint(number),
+      case number: f64 => Decimal.from_f64(number),
+      case text: String => Decimal.parse(text),
+      case _ => mismatch("a decimal number", json)
     }
   }
 }
@@ -135,6 +154,10 @@ private fn whole_number(json: JsonValue) -> !JsonValue {
     case _: BigInt => json,
     case number: f64 => {
       if number >= -9007199254740992.0 && number <= 9007199254740992.0 && (number as i64) as f64 == number { number as i64 } else { mismatch("an integer", json) }
+    },
+    case number: Decimal => {
+      whole := number.to_bigint() or { return mismatch("an integer", json) }
+      integer_value(`${whole}`)
     },
     case _ => mismatch("an integer", json)
   }
