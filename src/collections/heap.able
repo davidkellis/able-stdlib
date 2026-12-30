@@ -17,7 +17,7 @@ struct Heap T {
 
 methods Heap T {
   ## An empty heap that gives the smallest value first. O(1).
-  fn new() -> Heap T where T: Ord { Heap T { data: Array.new(), before: { a, b => a < b } } }
+  fn new() -> Heap T where T: Ord { Heap T { data: Array.new(), before: { a: T, b: T => a < b } } }
 
   ## An empty heap that gives values in the order of `compare`. The highest
   ## priority first: `Heap.new_with { a, b => b.priority.cmp(a.priority) }`.

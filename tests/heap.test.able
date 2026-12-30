@@ -3,6 +3,11 @@ package heap_specs
 import able.spec.*
 import able.collections.heap.{Heap}
 
+LargestFirst = impl Ord for i32 {
+  fn cmp(self: Self, other: Self) -> Ordering { other.cmp(self) }
+  fn partial_cmp(self: Self, other: Self) -> Ordering { other.cmp(self) }
+}
+
 describe("Heap") { suite =>
   suite.it("pushes and pops smallest values first") { _ctx =>
     heap: Heap i32 := Heap.new()
@@ -48,5 +53,12 @@ describe("Heap") { suite =>
     expect(heap.pop()).to(eq(2))
     expect(heap.pop()).to(eq(5))
     expect(heap.is_empty()).to(eq(true))
+  }
+
+  suite.it("keeps the order selected when it was made") { _ctx =>
+    heap: Heap i32 := Heap.new() using LargestFirst
+    for n in [5, 9, 1, 7] { heap.push(n) }
+    expect(heap.pop()).to(eq(9))
+    expect(heap.pop()).to(eq(7))
   }
 }
