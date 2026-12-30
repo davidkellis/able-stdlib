@@ -5,6 +5,7 @@
 | `Duration` | a length of time, to the nanosecond |
 | `Instant` | a reading of a clock that only goes forward, to measure with |
 | `SystemTime` | a moment: nanoseconds since 1970 in UTC |
+| `Date` | a day of the calendar: a birthday, a due date |
 | `DateTime` | a date and a time of day: in UTC, or wherever you say it is |
 | `TimeZone` | the clocks of a region, or a fixed offset from UTC |
 | `ZonedDateTime` | a moment, and what the clocks of a zone show then |
@@ -58,9 +59,36 @@ fn main() -> !void {
 day 29 is out of range for 2027-02
 ```
 
+A `Date` has no time of day, so two of them on the same day are equal, and the
+distance between them is a number of days:
+
+```able
+import able.time.{Date}
+
+fn main() -> !void {
+  born := Date.new(1992, 5, 17)!
+  due := Date.parse("2026-12-30")!
+  print(due.years_since(born))
+  print(due.days_since(Date.new(2026, 12, 1)!))
+  print(due.format("%A, %-d %B"))
+  for day in due.through(due.add_days(3)) { if day.weekday() < 6 { print(day) } }
+}
+```
+
+```
+34
+29
+Wednesday, 30 December
+2026-12-30
+2026-12-31
+2027-01-01
+```
+
+`date_time.to_date()` drops the time, and `date.at_time(9, 30)!` gives one.
+
 ## Text
 
-`to_string` and `DateTime.parse(text)` use ISO 8601 (RFC 3339). Both `format`
+`to_string` and the `parse(text)` of each type use ISO 8601 (RFC 3339). Both `format`
 and `parse` take a pattern with the directives of `date(1)`:
 
 | | | | |

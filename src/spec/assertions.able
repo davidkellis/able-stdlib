@@ -53,6 +53,10 @@ methods Expectation T {
   }
 }
 
+## Fails the example, for a branch that must not be reached:
+## `parse(text) match { case error: Error => ..., case _ => fail("parsed") }`.
+fn fail(message: String) -> void { raise AssertionError { message, details: nil, location: nil } }
+
 ## A result of the usual form: "expected value to be nil" and "expected value
 ## not to be nil" for the subject "value" and the claim "to be nil". Only a
 ## failure needs the details.

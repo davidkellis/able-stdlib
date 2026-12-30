@@ -25,6 +25,10 @@ describe("able.spec assertions") { suite =>
     expect(framework_by_id("able.spec")).not_to(be_nil())
   }
 
+  suite.it("fails with a message of one's own") { _ctx =>
+    expect({ => fail("not reached") }).to(raise_error_with_message("not reached"))
+  }
+
   suite.it("passes equality matcher") { _ctx =>
     expect(2 + 2).to(eq(4))
   }

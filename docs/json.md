@@ -6,8 +6,8 @@ whole program; what it prints follows it.
 
 ## Your own types
 
-Numbers (`Decimal` as well), `bool`, `String`, `char`, `?T`, arrays, maps, `Pair`, `DateTime` and
-`Uuid` have a JSON form. A struct gets one by saying what its fields are
+Numbers (`Decimal` as well), `bool`, `String`, `char`, `?T`, arrays, maps, `Pair`, `Date`,
+`DateTime` and `Uuid` have a JSON form. A struct gets one by saying what its fields are
 called:
 
 ```able

@@ -1,0 +1,76 @@
+package time
+
+import able.core.interfaces.{Display}
+import able.core.iteration.{Iterator}
+
+## A day of the calendar without a time of day or a place: a birthday, a due
+## date, a day of sales. Equal, ordered and hashable; prints as "2026-12-30".
+## `add_days` and `days_since` are O(1).
+struct Date { year: i32, month: i32, day: i32 }
+
+derive Eq, Ord, Hash for Date
+
+methods Date {
+  ## TimeError for a day that the calendar does not have.
+  fn new(year: i32, month: i32, day: i32) -> !Date { DateTime.date(year, month, day)!.to_date() }
+
+  ## The day in `text`: "2026-12-30", or what `pattern` describes:
+  ## `Date.parse("30/12/2026", "%d/%m/%Y")`. Returns TimeError for other text.
+  fn parse(text: String, pattern: ?String) -> !Date { parse_time(text, pattern or { "%F" })!.local.to_date() }
+
+  ## The text that `pattern` describes, as `DateTime.format`.
+  fn format(self: Self, pattern: String) -> String { self.midnight().format(pattern) }
+
+  ## This day at a time of day; `TimeError` when that is out of range.
+  fn at_time(self: Self, hour: i32, minute: i32, second: ?i32) -> !DateTime {
+    self.midnight().at_time(hour, minute, second)
+  }
+
+  ## The day `days` days later, or earlier when negative.
+  fn add_days(self: Self, days: i64) -> Date { self.midnight().add_days(days).to_date() }
+
+  ## The same day `months` months later, or earlier when negative. A day that
+  ## the month does not have becomes its last one, as `DateTime.add_months`.
+  fn add_months(self: Self, months: i64) -> Date { self.midnight().add_months(months).to_date() }
+
+  ## The same day `years` years later; February 29 becomes February 28 where
+  ## it has to.
+  fn add_years(self: Self, years: i64) -> Date { self.add_months(years * 12) }
+
+  ## The days from `earlier` to this day; negative when `earlier` is later.
+  fn days_since(self: Self, earlier: Date) -> i64 { self.epoch_day() - earlier.epoch_day() }
+
+  ## The whole years from `earlier` to this day, such as the age of someone
+  ## born then.
+  fn years_since(self: Self, earlier: Date) -> i64 {
+    years := (self.year as i64) - (earlier.year as i64)
+    if years > 0 && earlier.add_years(years) > self { years - 1 }
+    elsif years < 0 && earlier.add_years(years) < self { years + 1 }
+    else { years }
+  }
+
+  ## The days from this one to `last`, both included; none when `last` is
+  ## earlier.
+  fn through(self: Self, last: Date) -> (Iterator Date) {
+    count := last.days_since(self) + 1
+    (0_i64...if count > 0 { count } else { 0 }).lazy().map { days => self.add_days(days) }
+  }
+
+  ## ISO 8601 day of the week: 1 is Monday, 7 is Sunday.
+  fn weekday(self: Self) -> i32 { self.midnight().weekday() }
+
+  ## Day of the year: 1 for January 1, up to 366.
+  fn day_of_year(self: Self) -> i32 { self.midnight().day_of_year() }
+
+  private fn midnight(self: Self) -> DateTime {
+    DateTime { year: self.year, month: self.month, day: self.day, hour: 0, minute: 0, second: 0, nanosecond: 0 }
+  }
+  private fn epoch_day(self: Self) -> i64 { days_from_civil(self.year, self.month, self.day) }
+}
+
+impl Display for Date { fn to_string(self: Self) -> String { self.format("%F") } }
+
+methods DateTime {
+  ## The day without its time.
+  fn to_date(self: Self) -> Date { Date { year: self.year, month: self.month, day: self.day } }
+}

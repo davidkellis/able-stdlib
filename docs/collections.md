@@ -120,7 +120,7 @@ appends to a singly linked list, so eager transforms on a List are O(n^2)
 | remove first | `remove_at(0)` O(n) | `remove_at(0)` O(n) | `tail` O(1) | `pop_front` O(1) | `pop_front` O(1) |
 | insert / remove at i | `insert`, `remove_at` O(n - i) | `insert`, `remove_at` O(n) | - | - | next to a node O(1) |
 | `slice(start, end)`, `take(k)`, `drop(k)` | O(k) copy | `take`, `slice(0, k)`: O(log32 n), shared; others O(k) | - | - | - |
-| `concat(other)` | `push_all` O(m) amortized | O(m): pushes `other` in place | O(n) | - | - |
+| `concat(other)` | O(n + m); `push_all` in place O(m) amortized | O(m): pushes `other` in place | O(n) | - | - |
 | `map`, `filter` | O(n) | O(n), built in place | O(n) (`List.from(xs.lazy()...)`) | O(n) | - |
 | iteration | O(1) per element | O(1) per element (a leaf at a time) | O(1) per element | O(1) per element | O(1) per element |
 | `from(items)` | O(n) | O(n) (VectorBuilder) | O(n) | O(n) | O(n) |
@@ -470,6 +470,9 @@ the other set. The range iterators start with one O(log n) descent and then
 step through the leaves in O(1) amortized per entry. Changing a mutable tree
 while one of its iterators is in use leaves that iterator's results
 unspecified.
+
+`map[key]` is the value, or a `MissingKeyError` when the key is absent;
+`map[key] = value` stores one in a mutable map. All maps read this way.
 
 Maps return entries from navigation: `map.floor(k)` is `?MapEntry K V`, so
 `map.floor(k)?.key` is the key. Sets return values.

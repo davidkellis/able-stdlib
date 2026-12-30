@@ -4,25 +4,25 @@ Each example is a whole program. JSON has [a page of its own](json.md).
 
 ## CSV (`able.encoding.csv`)
 
-`csv.parse` reads a whole text. With `header: true` the first row names the
-columns:
+`csv.parse_with_header` reads a text whose first row names the columns:
 
 ```able
 import able.encoding.csv
-import able.encoding.csv.{CsvOptions}
 
 fn main() -> !void {
   text := "name,born\r\n\"Lovelace, Ada\",1815\r\nAlan Turing,1912\r\n"
-  table := csv.parse(text, CsvOptions { ...CsvOptions.default(), header: true })!
+  table := csv.parse_with_header(text)!
   for row in table.rows {
-    print(`${row.field("name")!} was born in ${row.field("born")!}`)
+    print(`${row["name"]!} was born in ${row["born"]!}`)
   }
 }
 ```
 
-A row is an array of strings (`row.fields`, `row.get(0) -> ?String`); convert
-with `numbers.parse`, as the next example does. Without options there is
-no header, the separator is a comma and spaces are kept.
+A field is a String; convert it with `numbers.parse`, as the next example does.
+`row["name"]` is a `CsvError` when there is no such column, `row[0]` is the
+first field, and `row.fields` has them all. `csv.parse(text, options)` reads
+other forms: without options there is no header, the separator is a comma and
+spaces are kept.
 
 Files that do not fit in memory are read a row at a time, from any
 `io.Reader`, and written to any `io.Writer`:
@@ -41,8 +41,8 @@ fn main() -> !void {
   writer := CsvWriter.new(sink)
   writer.write_row(["item", "cents"])!
   for row in reader.rows() {
-    cents := i32.parse(row.field("price")!)! * 100
-    writer.write_row([row.field("item")!, `${cents}`])!
+    cents := i32.parse(row["price"]!)! * 100
+    writer.write_row([row["item"]!, `${cents}`])!
   }
   writer.flush()!
   print(sink.text()!)

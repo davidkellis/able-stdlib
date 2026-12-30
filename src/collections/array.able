@@ -49,6 +49,15 @@ methods Array T {
     }
   }
 
+  ## A new array of these elements followed by those of `other`:
+  ## `[1, 2].concat([3])` is `[1, 2, 3]`. O(n + m).
+  fn concat(self: Self, other: Iterable T) -> Array T {
+    result: Array T := Array.with_capacity(self.len())
+    result.push_all(self)
+    result.push_all(other)
+    result
+  }
+
   ## A new array of `items`, in order. O(n).
   fn from(items: Iterable T) -> Array T {
     result: Array T := Array.new()

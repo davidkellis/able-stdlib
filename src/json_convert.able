@@ -15,7 +15,7 @@ import able.numbers.biguint.{BigUint}
 import able.numbers.decimal.{Decimal}
 import able.numbers.parse
 import able.text.string.{String}
-import able.time.{DateTime, parse_iso8601}
+import able.time.{Date, DateTime, parse_iso8601}
 import able.uuid.{Uuid}
 
 ## What has a JSON form. For a struct of your own this is usually an object:
@@ -267,6 +267,9 @@ private fn entries_from_json<K: DataKey, T: FromJson>(json: JsonValue) -> !Array
 ## In ISO 8601, `"2026-12-30T09:00:00Z"`.
 impl ToJson for DateTime { fn to_json(self: Self) -> JsonValue { self.to_iso8601() } }
 impl FromJson for DateTime { fn from_json(json: JsonValue) -> !DateTime { parse_iso8601(String.from_json(json)!) } }
+
+impl ToJson for Date { fn to_json(self: Self) -> JsonValue { `${self}` } }
+impl FromJson for Date { fn from_json(json: JsonValue) -> !Date { Date.parse(String.from_json(json)!) } }
 
 impl ToJson for Uuid { fn to_json(self: Self) -> JsonValue { `${self}` } }
 impl FromJson for Uuid { fn from_json(json: JsonValue) -> !Uuid { Uuid.parse(String.from_json(json)!) } }

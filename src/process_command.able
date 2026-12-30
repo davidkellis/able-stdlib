@@ -1,0 +1,119 @@
+package process
+
+import able.collections.array
+import able.concurrency.{with_timeout}
+import able.core.interfaces.{Display, Error}
+import able.io
+import able.io.path.{Path}
+import able.kernel.{Array}
+import able.os
+import able.text.string
+import able.time.{Duration}
+
+## Another program, its arguments and what surrounds it. Nothing runs before
+## `run`, `text`, `lines` or `run_attached` is called, and a command may run
+## many times. Arguments reach the program as they are: no shell reads them.
+##
+##     branch := Command.new("git", ["branch", "--show-current"]).in_dir(project).text()!
+struct Command {
+  program: String,
+  args: Array String,
+  directory: ?Path,
+  variables: Array ProcessEnv,
+  input: ?Array u8,
+  timeout: ?Duration
+}
+
+methods Command {
+  fn new(program: String) -> Command { Command.new(program, []) }
+  fn new(program: String, args: Array String) -> Command {
+    Command { program, args, directory: nil, variables: [], input: nil, timeout: nil }
+  }
+
+  ## Runs in `directory` instead of the current one.
+  fn in_dir(self: Self, directory: Path | String) -> Command { Command { ...self, directory: Path.new(directory) } }
+
+  ## Sets one environment variable beside those of this program.
+  fn with_env(self: Self, name: String, value: String) -> Command {
+    Command { ...self, variables: self.variables.concat([ProcessEnv { name, value }]) }
+  }
+
+  ## What the program reads from its standard input; without it, nothing.
+  fn with_input(self: Self, text: String) -> Command { self.with_input(io.string_to_bytes(text)) }
+  fn with_input(self: Self, bytes: Array u8) -> Command { Command { ...self, input: bytes } }
+
+  ## Kills the program and gives a TimeoutError when it takes longer.
+  fn with_timeout(self: Self, limit: Duration) -> Command { Command { ...self, timeout: limit } }
+
+  ## Runs the program to its end and gives its status and everything it
+  ## wrote. IOError when it cannot be started. A program that reports failure
+  ## is a result like any other here: see `success()`.
+  fn run(self: Self) -> !Output {
+    handle := process_spawn(self.spec())!
+    input := self.input or { [] }
+    self.timeout match {
+      case nil => collect(handle, input, true),
+      case limit: Duration => with_timeout(limit) { => collect(handle, input, true) } or { error =>
+        process_kill(handle, sig_kill())
+        process_wait(handle)
+        error
+      }
+    }
+  }
+
+  ## What the program printed, without the last line end. CommandFailed when
+  ## it reports failure.
+  fn text(self: Self) -> !String {
+    printed := self.checked()!.stdout_text()!
+    printed.strip_suffix("\n") or { printed }
+  }
+
+  ## The lines that the program printed. CommandFailed when it reports failure.
+  fn lines(self: Self) -> !Array String { Array.from(self.text()!.lines()) }
+
+  ## Runs the program on the terminal of this one: it reads the keyboard and
+  ## prints as it goes. CommandFailed when it reports failure.
+  fn run_attached(self: Self) -> !void {
+    spec := self.spec().with_stdio(io.stdin(), io.stdout(), io.stderr())
+    status := process_wait(process_spawn(spec)!)!
+    if status.success() { void } else { CommandFailed { command: self, status, stderr: "" } }
+  }
+
+  private fn checked(self: Self) -> !Output {
+    result := self.run()!
+    if result.success() { return result }
+    CommandFailed { command: self, status: result.status, stderr: result.stderr_text() or { "" } }
+  }
+
+  private fn spec(self: Self) -> ProcessSpec {
+    spec := ProcessSpec { ...ProcessSpec.new(self.program, self.args), cwd: self.directory }
+    if self.variables.is_empty() { return spec }
+    inherited := os.env_vars().map { entry => ProcessEnv { name: entry.name, value: entry.value } }
+    spec.with_env(inherited.concat(self.variables))
+  }
+}
+
+## The command as one would type it: `git commit -m 'two words'`.
+impl Display for Command {
+  fn to_string(self: Self) -> String { [self.program].concat(self.args).map { word => quoted(word) }.join(" ") }
+}
+
+private fn quoted(word: String) -> String {
+  plain := word != "" && word.chars().all { c => c.is_ascii_alphanumeric() || "-_./:=,+@%".contains(`${c}`) }
+  if plain { word } else { `'${word.replace("'", "'\\''")}'` }
+}
+
+## A command that ran and reported failure.
+struct CommandFailed { command: Command, status: ProcessStatus, stderr: String }
+
+impl Error for CommandFailed {
+  fn message(self: Self) -> String {
+    ending := self.status.signal match {
+      case nil => `exited with ${self.status.code}`,
+      case signal: ProcessSignal => `was ended by signal ${signal.name}`
+    }
+    detail := self.stderr.trim()
+    if detail == "" { `${self.command} ${ending}` } else { `${self.command} ${ending}: ${detail}` }
+  }
+  fn cause(self: Self) -> ?Error { nil }
+}

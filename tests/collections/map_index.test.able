@@ -1,0 +1,45 @@
+package map_index_specs
+
+import able.spec.*
+import able.collections.hash_map.{HashMap, MissingKeyError}
+import able.collections.ordered_map.{OrderedMap}
+import able.collections.persistent_map.{PersistentMap}
+import able.collections.persistent_sorted_map.{PersistentSortedMap}
+import able.collections.tree_map.{TreeMap}
+import able.core.interfaces.{Error, Index, IndexMut}
+
+fn read<M: Index String i64>(map: M) -> String {
+  missing := map["b"] match { case error: Error => error.message(), case value: i64 => `${value}` }
+  `${map["a"]!!}; ${missing}`
+}
+
+fn double<M: Index String i64 + IndexMut String i64>(map: M) -> i64 {
+  map["a"] = map["a"]!! * 2
+  map["a"]!!
+}
+
+describe("map[key]") { suite =>
+  suite.it("is the value, or an error that names the key, on every map") { _ctx =>
+    entries := #{ "a": 1_i64 }
+    expected := "1; key b is not in the map"
+    expect(read(entries)).to(eq(expected))
+    expect(read(OrderedMap.from(entries))).to(eq(expected))
+    expect(read(TreeMap.from(entries))).to(eq(expected))
+    expect(read(PersistentMap.from(entries))).to(eq(expected))
+    expect(read(PersistentSortedMap.from(entries))).to(eq(expected))
+  }
+
+  suite.it("stores into the mutable maps") { _ctx =>
+    entries := #{ "a": 1_i64 }
+    expect(double(HashMap.from(entries))).to(eq(2_i64))
+    expect(double(OrderedMap.from(entries))).to(eq(2_i64))
+    expect(double(TreeMap.from(entries))).to(eq(2_i64))
+  }
+
+  suite.it("gives a stored nil") { _ctx =>
+    ages: TreeMap String ?i64 := TreeMap.new()
+    ages["a"] = nil
+    expect(ages["a"] match { case nil => true, case _ => false }).to(eq(true))
+    expect(ages["b"] match { case _: MissingKeyError String => true, case _ => false }).to(eq(true))
+  }
+}

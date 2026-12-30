@@ -12,7 +12,7 @@ package csv
 import able.collections.array
 import able.collections.hash_map.{HashMap}
 import able.core.errors.{RangeError}
-import able.core.interfaces.{Default, Error}
+import able.core.interfaces.{Default, Error, Index}
 import able.core.iteration.{Iterator, IteratorEnd}
 import able.io.{BytesReader, Reader, decode_utf8}
 import able.kernel.{Array, __able_char_to_codepoint}
@@ -110,6 +110,15 @@ methods CsvRow {
   }
 }
 
+## `row["name"]` is `row.field("name")`, and `row[0]` the first field or a
+## CsvError when the row is shorter.
+impl Index String String for CsvRow {
+  fn get(self: Self, name: String) -> !String { self.field(name) }
+}
+impl Index i64 String for CsvRow {
+  fn get(self: Self, index: i64) -> !String { self.fields.get(index) or { self.fail(`the row has no field ${index}`) } }
+}
+
 ## A whole CSV text: the column names (empty when read without `header`) and
 ## the rows below them.
 struct CsvTable {
@@ -130,6 +139,10 @@ fn parse(text: String, options: ?CsvOptions) -> !CsvTable {
     }
   }
 }
+
+## Parses CSV text whose first row names the columns, so that rows are read
+## by name: `row["price"]!`. Returns CsvError for malformed text. O(n).
+fn parse_with_header(text: String) -> !CsvTable { parse(text, CsvOptions { ...CsvOptions.default(), header: true }) }
 
 ## Reads rows from any Reader, one at a time and in constant memory. It
 ## buffers for itself. Mutable; not safe to share between tasks.
