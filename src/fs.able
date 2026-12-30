@@ -6,15 +6,15 @@ package fs
 import able.kernel.{Array}
 import able.collections.array
 import able.core.interfaces.{Error}
-import able.core.iteration.{Iterator, IteratorEnd}
+import able.core.iteration.{Iterable, Iterator, IteratorEnd}
 import able.io
-import able.io.{AlreadyExists, BufferedReader, IOError, InvalidInput, NotFound, write_all, string_to_bytes}
-import able.io.path
+import able.io.{AlreadyExists, BufferedReader, IOError, NotFound, write_all, string_to_bytes}
 import able.io.path.{Path}
 import able.text.string.{String}
 
-## How `open` should open a file. Build one with `read_only`, `write_only`,
-## `append_only`, or a struct literal for read-write access.
+## How `open` should open a file: `read_only()`, `write_only()`,
+## `append_only()`, or a variation such as
+## `FsOpenFlags { ...write_only(), truncate: false }`.
 struct FsOpenFlags {
   read: bool,
   write: bool,
@@ -46,15 +46,23 @@ struct FsMetadata {
 ## entry itself: a symbolic link has `is_symlink` true and both others false.
 struct DirEntry {
   name: String,
-  path: String,
+  path: Path,
   is_dir: bool,
   is_file: bool,
   is_symlink: bool
 }
 
+## How `write_text` and `write_bytes` write. With `create_dirs`, missing
+## parent directories are created first.
+struct WriteOptions { create_dirs: bool }
+
+## How `copy_file` and `copy_dir` copy. With `overwrite`, what is at the
+## destination is replaced.
+struct CopyOptions { overwrite: bool }
+
 methods FsMetadata {
   ## True when no write permission bit is set.
-  fn readonly(self: Self) -> bool { (self.permissions .& 0o222) == 0 }
+  fn is_readonly(self: Self) -> bool { (self.permissions .& 0o222) == 0 }
 }
 
 ## Lazily reads UTF-8 text lines from a file. FileLines owns its handle and
@@ -93,23 +101,23 @@ impl Iterator String for FileLines {
 
 fn mode(bits: i32) -> FsMode { FsMode { bits } }
 
+## For reading a file that exists.
 fn read_only() -> FsOpenFlags {
   FsOpenFlags { read: true, write: false, append: false, create: false, truncate: false }
 }
 
-fn write_only(create: bool, truncate: bool) -> FsOpenFlags {
-  FsOpenFlags { read: false, write: true, append: false, create, truncate }
+## For writing a file from the start: it is created, or emptied if it exists.
+fn write_only() -> FsOpenFlags {
+  FsOpenFlags { read: false, write: true, append: false, create: true, truncate: true }
 }
 
-fn append_only(create: bool) -> FsOpenFlags {
-  FsOpenFlags { read: false, write: true, append: true, create, truncate: false }
+## For writing at the end of a file, which is created if needed.
+fn append_only() -> FsOpenFlags {
+  FsOpenFlags { read: false, write: true, append: true, create: true, truncate: false }
 }
 
-fn fs_path(path: Path | String) -> String {
-  path match {
-    case s: String => s,
-    case p: Path => p.to_native(),
-  }
+private fn fs_path(path: Path | String) -> String {
+  path match { case text: String => text, case path: Path => path.to_string() }
 }
 
 ## Opens a host handle. Prefer `File.open` and `File.create`, which add
@@ -124,7 +132,7 @@ fn open(path: Path | String, flags: FsOpenFlags, mode: ?FsMode) -> !IoHandle {
 ## Raises IOError when the file cannot be opened (spec §6.12.4). The file
 ## is read in 64 KiB chunks.
 fn lines(path: Path | String) -> FileLines {
-  handle := open(path, read_only(), nil)!!
+  handle := open(path, read_only())!!
   FileLines { handle, reader: BufferedReader.new(handle, 65536), closed: false }
 }
 
@@ -141,41 +149,34 @@ fn symlink_metadata(path: Path | String) -> !FsMetadata {
 ## The entries of a directory, sorted by name, without "." and "..".
 ## O(entries); one host call.
 fn read_dir(path: Path | String) -> !Array DirEntry {
-  fs_read_dir(fs_path(path))
+  dir := Path.new(path)
+  fs_read_dir(fs_path(path))!.map { entry =>
+    { name, is_dir, is_file, is_symlink } := entry
+    DirEntry { name, path: child(dir, name), is_dir, is_file, is_symlink }
+  }
 }
 
-## Creates a directory; with `recursive`, also its missing parents (and an
-## existing directory is not an error).
-fn mkdir(path: Path | String, recursive: bool) -> !void {
-  fs_mkdir(fs_path(path), recursive)
+## A name from the disk is one name whatever it holds, so it is not parsed.
+private fn child(dir: Path, name: String) -> Path {
+  Path { prefix: dir.prefix, parts: dir.parts.chain([name]) }
 }
 
 ## Creates one directory. AlreadyExists when the path exists.
-fn create_dir(path: Path | String) -> !void { mkdir(path, false) }
+fn create_dir(path: Path | String) -> !void { fs_mkdir(fs_path(path), false) }
 
 ## Creates a directory and any missing parents. Succeeds if it exists.
-fn create_dir_all(path: Path | String) -> !void { mkdir(path, true) }
+fn create_dir_all(path: Path | String) -> !void { fs_mkdir(fs_path(path), true) }
 
-## Removes a file or empty directory; with `recursive`, a whole tree.
-## A non-recursive removal of a non-empty directory is DirectoryNotEmpty.
-fn remove(path: Path | String, recursive: bool) -> !void {
-  fs_remove(fs_path(path), recursive)
-}
-
-## Removes a file (or symbolic link).
-fn remove_file(path: Path | String) -> !void { remove(path, false) }
-
-## Removes a directory; with `recursive` (default false) its contents too.
-fn remove_dir(path: Path | String, recursive: ?bool) -> !void {
-  remove(path, recursive match { case nil => false, case value: bool => value })
-}
+## Removes a file, a symbolic link or an empty directory. A directory with
+## something in it is DirectoryNotEmpty.
+fn remove(path: Path | String) -> !void { fs_remove(fs_path(path), false) }
 
 ## Removes `path` and everything below it. A missing path is not an error.
 ## Symbolic links are removed, not followed.
 fn remove_all(path: Path | String) -> !void {
   fs_remove(fs_path(path), true) match {
-    case err: IOError => err.kind match { case NotFound => void, case _ => err },
-    case _ => void
+    case IOError { kind: NotFound } => void,
+    case result => result
   }
 }
 
@@ -215,8 +216,8 @@ fn symlink(target: Path | String, link: Path | String) -> !void {
 }
 
 ## The target stored in the symbolic link at `path`.
-fn read_link(path: Path | String) -> !String {
-  fs_read_link(fs_path(path))
+fn read_link(path: Path | String) -> !Path {
+  Path.new(fs_read_link(fs_path(path))!)
 }
 
 ## Sets the Unix permission bits of `path` (for example 0o644).
@@ -229,22 +230,15 @@ fn read_bytes(path: Path | String) -> !Array u8 {
   fs_read_bytes_fast(fs_path(path))
 }
 
-## Replaces the file's contents with `bytes`, creating it if needed. With
-## `create_dirs`, missing parent directories are created first.
-fn write_bytes(target: Path | String, bytes: Array u8, create_dirs: bool) -> !void {
-  if create_dirs {
-    parent := target match {
-      case value: Path => value.parent(),
-      case value: String => path.parse(value).parent()
-    }
-    if parent.to_string() != "" { mkdir(parent, true)! }
-  }
-  write_handle(open(target, write_only(true, true), nil)!, bytes)
+## Replaces the file's contents with `bytes`, creating it if needed.
+fn write_bytes(path: Path | String, bytes: Array u8, options: ?WriteOptions) -> !void {
+  if options?.create_dirs or { false } { create_dir_all(Path.new(path).parent())! }
+  write_handle(open(path, write_only())!, bytes)
 }
 
 ## Appends `bytes` to the file, creating it if needed.
-fn append_bytes(target: Path | String, bytes: Array u8) -> !void {
-  write_handle(open(target, append_only(true), nil)!, bytes)
+fn append_bytes(path: Path | String, bytes: Array u8) -> !void {
+  write_handle(open(path, append_only())!, bytes)
 }
 
 private fn write_handle(handle: IoHandle, bytes: Array u8) -> !void {
@@ -262,34 +256,15 @@ fn read_text(path: Path | String) -> !String {
   fs_read_text_fast(fs_path(path))
 }
 
-## Replaces the file's contents with `contents` as UTF-8.
-fn write_text(path: Path | String, contents: String, create_dirs: bool) -> !void {
-  write_bytes(path, string_to_bytes(contents), create_dirs)
+## Replaces the file's contents with `contents` as UTF-8, creating it if
+## needed.
+fn write_text(path: Path | String, contents: String, options: ?WriteOptions) -> !void {
+  write_bytes(path, string_to_bytes(contents), options)
 }
 
 ## Appends `contents` as UTF-8, creating the file if needed.
 fn append_text(path: Path | String, contents: String) -> !void {
   append_bytes(path, string_to_bytes(contents))
-}
-
-fn normalize_newlines(value: String) -> String {
-  fs_normalize_newlines_fast(value)
-}
-
-fn join_lines(lines: Array String, separator: String) -> String {
-  result := ""
-  idx := 0
-  loop {
-    lines.get(idx) match {
-      case nil => { break },
-      case line: String => {
-        if idx > 0 { result = `${result}${separator}` }
-        result = `${result}${line}`
-      }
-    }
-    idx = idx + 1
-  }
-  result
 }
 
 ## Every line of the file, eagerly, with the same line rules as `lines`.
@@ -304,45 +279,29 @@ fn read_lines_prefix(path: Path | String, count: i64) -> Array String {
   fs_read_lines_prefix_fast(fs_path(path), count)
 }
 
-## Writes `lines` joined by `newline` (default "\n"), without a final
-## separator.
-fn write_lines(path: Path | String, lines: Array String, newline: ?String) -> !void {
-  separator := newline match {
-    case nil => "\n",
-    case value: String => value,
-  }
-  write_text(path, join_lines(lines, separator), false)
+## Writes `lines` with `newline` (default "\n") between them, without a
+## final one.
+fn write_lines(path: Path | String, lines: Iterable String, newline: ?String) -> !void {
+  write_text(path, lines.join(newline or { "\n" }))
 }
 
-## Copies one file. `dst`'s parent directories are created. Without
-## `overwrite` (default false) an existing `dst` is AlreadyExists.
-fn copy_file(src: Path | String, dst: Path | String, overwrite: ?bool) -> !void {
-  allow_overwrite := overwrite match {
-    case nil => false,
-    case value: bool => value,
-  }
-  dst_path := fs_path(dst)
-  if !allow_overwrite && exists(dst_path) {
-    return IOError { kind: AlreadyExists {}, message: `path already exists: ${dst_path}`, path: dst_path }
-  }
-  fs_copy_file(fs_path(src), dst_path)
+## Copies one file. `dst`'s parent directories are created. An existing `dst`
+## is AlreadyExists unless the options say `overwrite`.
+fn copy_file(src: Path | String, dst: Path | String, options: ?CopyOptions) -> !void {
+  if !(options?.overwrite or { false }) { check_absent(dst)! }
+  fs_copy_file(fs_path(src), fs_path(dst))
 }
 
-## Copies a directory tree. Without `overwrite` (default false) an existing
-## `dst` is AlreadyExists; with it, `dst` is emptied first.
-fn copy_dir(src: Path | String, dst: Path | String, overwrite: ?bool) -> !void {
-  allow_overwrite := overwrite match {
-    case nil => false,
-    case value: bool => value,
-  }
-  src_path := fs_path(src)
-  dst_path := fs_path(dst)
-  if allow_overwrite {
-    remove_all(dst_path)!
-  } elsif exists(dst_path) {
-    return IOError { kind: AlreadyExists {}, message: `path already exists: ${dst_path}`, path: dst_path }
-  }
-  fs_copy_dir(src_path, dst_path)
+## Copies a directory tree. An existing `dst` is AlreadyExists unless the
+## options say `overwrite`; then it is emptied first.
+fn copy_dir(src: Path | String, dst: Path | String, options: ?CopyOptions) -> !void {
+  if options?.overwrite or { false } { remove_all(dst)! } else { check_absent(dst)! }
+  fs_copy_dir(fs_path(src), fs_path(dst))
+}
+
+private fn check_absent(path: Path | String) -> !void {
+  if !exists(path) { return void }
+  IOError { kind: AlreadyExists {}, message: `path already exists: ${path}`, path: fs_path(path) }
 }
 
 ## Creates an empty file or updates its modification time.
@@ -350,35 +309,9 @@ fn touch(path: Path | String) -> !void {
   fs_touch(fs_path(path))
 }
 
-methods Path {
-  fn exists(self: Self) -> bool {
-    fs_metadata(fs_path(self), true) match { case _: FsMetadata => true, case _: IOError => false }
-  }
+private fn fs_read_lines_prefix_native(path: String, count: i64) -> !(?Array String) { nil }
 
-  fn stat(self: Self) -> !FsMetadata { fs_metadata(fs_path(self), true) }
-
-  fn is_file(self: Self) -> bool {
-    fs_metadata(fs_path(self), true) match { case meta: FsMetadata => meta.is_file, case _: IOError => false }
-  }
-
-  fn is_dir(self: Self) -> bool {
-    fs_metadata(fs_path(self), true) match { case meta: FsMetadata => meta.is_dir, case _: IOError => false }
-  }
-
-  fn read_text(self: Self) -> !String { fs_read_text_fast(fs_path(self)) }
-
-  fn write_text(self: Self, contents: String, create_dirs: ?bool) -> !void {
-    flag := create_dirs match {
-      case nil => false,
-      case value: bool => value,
-    }
-    write_bytes(self, string_to_bytes(contents), flag)
-  }
-}
-
-fn fs_read_lines_prefix_native(path: String, count: i64) -> !(?Array String) { nil }
-
-fn fs_read_lines_prefix_fast(path: String, count: i64) -> Array String {
+private fn fs_read_lines_prefix_fast(path: String, count: i64) -> Array String {
   fs_read_lines_prefix_native(path, count) match {
     case error: Error => { raise fs_java_error(error.message(), path) },
     case lines: Array String => { return lines },

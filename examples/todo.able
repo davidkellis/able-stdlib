@@ -1,0 +1,81 @@
+package todo
+
+## A todo list kept in a TOML file.
+
+import able.cli.{CliCommand}
+import able.collections.array
+import able.encoding.toml
+import able.encoding.toml.{TomlTable, TomlValue, ToToml}
+import able.fs
+import able.io.path.{Path}
+import able.io.temp
+import able.numbers.parse
+
+struct Todo { title: String, done: bool }
+
+impl ToToml for Todo {
+  fn to_toml(self: Self) -> TomlValue {
+    table := TomlTable.new()
+    table.set("title", self.title)
+    table.set("done", self.done)
+    table
+  }
+}
+
+fn load(path: Path) -> !Array Todo {
+  if !fs.exists(path) { return [] }
+  doc := toml.parse(fs.read_text(path)!)!
+  doc.tables("todo")!.try_map { table => Todo { title: table.string("title")!, done: table.bool("done")! } }
+}
+
+fn save(path: Path, todos: Array Todo) -> !void {
+  doc := TomlTable.new()
+  doc.set("todo", todos)
+  fs.write_text(path, toml.stringify(doc)!)
+}
+
+fn run(args: Array String) -> !void {
+  app := CliCommand.new("todo", "Keeps a todo list")
+  file := app.option("-f, --file FILE", "Where the list is").default("todo.toml")
+  add := app.command("add", "Adds an entry")
+  title := add.arg("TITLE", "What to do")
+  finish := app.command("done", "Marks an entry as done")
+  number := finish.arg("N", "Its number", i64.parse)
+  app.command("list", "Prints the entries")
+
+  given := app.parse(args)!
+  path := Path.new(given.get(file))
+  todos := load(path)!
+  if given.is_command(add) {
+    todos.push(Todo { title: given.get(title), done: false })
+    save(path, todos)!
+  } elsif given.is_command(finish) {
+    n := given.get(number)
+    todo := todos.get(n - 1) or { return finish.usage_error(`no entry ${n}`) }
+    todo.done = true
+    save(path, todos)!
+  } else {
+    for { index, value::todo } in todos.enumerate() {
+      print(`${index + 1}. [${if todo.done { "x" } else { " " }}] ${todo.title}`)
+    }
+  }
+}
+
+fn main() -> !void {
+  temp.with_dir { dir =>
+    file := `${dir / "list.toml"}`
+    run(["add", "buy milk", "-f", file])!
+    run(["-f", file, "add", "write \"docs\""])!
+    run(["-f", file, "done", "1"])!
+    run(["-f", file, "list"])!
+    for bad in ["7", "x"] {
+      run(["-f", file, "done", bad]) or { error => print(`error: ${error.message()}`) }
+    }
+  }
+}
+
+## Prints:
+##   1. [x] buy milk
+##   2. [ ] write "docs"
+##   error: no entry 7
+##   error: invalid value "x" for N: invalid digit in i64 literal: "x"

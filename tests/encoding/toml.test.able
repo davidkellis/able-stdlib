@@ -5,6 +5,7 @@ import able.collections.array
 import able.core.interfaces.{Error}
 import able.encoding.toml
 import able.encoding.toml.{
+  ToToml,
   TomlArray, TomlBool, TomlEntry, TomlError, TomlFloat, TomlInteger, TomlLocalDate, TomlLocalDateTime,
   TomlLocalTime, TomlOffsetDateTime, TomlString, TomlTable, TomlValue
 }
@@ -18,17 +19,17 @@ import able.time.{DateTime}
 ## A value in JSON notation, with dates and times as bare text.
 fn shown(value: TomlValue) -> String {
   value match {
-    case TomlString { string_value } => `"${string_value}"`,
-    case TomlInteger { integer_value } => `${integer_value}`,
-    case TomlFloat { float_value } => `${float_value}`,
-    case TomlBool { bool_value } => `${bool_value}`,
+    case TomlString { value } => `"${value}"`,
+    case TomlInteger { value } => `${value}`,
+    case TomlFloat { value } => `${value}`,
+    case TomlBool { value } => `${value}`,
     case TomlOffsetDateTime { instant, offset_minutes } => `${instant} at ${offset_minutes}`,
     case TomlLocalDateTime { local } => `local ${local}`,
     case TomlLocalDate { year, month, day } => `${year}/${month}/${day}`,
     case TomlLocalTime { hour, minute, second, nanosecond } => `${hour}h${minute}m${second}s${nanosecond}`,
-    case TomlArray { array_values } => `[${array_values.map({ v => shown(v) }).join(",")}]`,
-    case TomlTable { table_entries } => {
-      parts := table_entries.map { e => `"${e.key}":${shown(e.entry_value)}` }
+    case TomlArray { items } => `[${items.map({ v => shown(v) }).join(",")}]`,
+    case TomlTable { entries } => {
+      parts := entries.map { e => `"${e.key}":${shown(e.value)}` }
       `{${parts.join(",")}}`
     }
   }
@@ -55,6 +56,17 @@ fn is_rejected(text: String) -> bool {
 
 fn message<T>(result: !T) -> String {
   result match { case error: Error => error.message(), case _ => "no error" }
+}
+
+struct Size { width: i64, height: i64 }
+
+impl ToToml for Size {
+  fn to_toml(self: Self) -> TomlValue {
+    table := TomlTable.new()
+    table.set("width", self.width)
+    table.set("height", self.height)
+    table
+  }
 }
 
 describe("able.encoding.toml parsing") { suite =>
@@ -237,14 +249,14 @@ describe("able.encoding.toml access") { suite =>
 describe("able.encoding.toml writing") { suite =>
   suite.it("writes values, then tables, then arrays of tables") { _ctx =>
     server := TomlTable.new()
-    server.set("port", TomlInteger { integer_value: 8080 })
-    server.set("hosts", TomlArray { array_values: [TomlString { string_value: "a" }, TomlString { string_value: "b" }] })
+    server.set("port", 8080)
+    server.set("hosts", ["a", "b"])
     doc := TomlTable.new()
     doc.set("server", server)
-    doc.set("title", TomlString { string_value: "x" })
-    doc.set("title", TomlString { string_value: "Demo" })
+    doc.set("title", "x")
+    doc.set("title", TomlString { value: "Demo" })
     doc.set("empty", TomlTable.new())
-    doc.set("jobs", TomlArray { array_values: [server, TomlTable.new()] })
+    doc.set("jobs", TomlArray { items: [server, TomlTable.new()] })
     expected := "title = \"Demo\"\n\n[server]\nport = 8080\nhosts = [\"a\", \"b\"]\n\n[empty]\n\n[[jobs]]\nport = 8080\nhosts = [\"a\", \"b\"]\n\n[[jobs]]\n"
     expect(toml.stringify(doc)!).to(eq(expected))
     expect(toml.stringify(TomlTable.new())!).to(eq(""))
@@ -261,9 +273,9 @@ describe("able.encoding.toml writing") { suite =>
   }
 
   suite.it("refuses what TOML cannot hold") { _ctx =>
-    twice := TomlTable { table_entries: [
-      TomlEntry { key: "a", entry_value: TomlBool { bool_value: true } },
-      TomlEntry { key: "a", entry_value: TomlFloat { float_value: 1.0 } }
+    twice := TomlTable { entries: [
+      TomlEntry { key: "a", value: TomlBool { value: true } },
+      TomlEntry { key: "a", value: TomlFloat { value: 1.0 } }
     ] }
     expect(message(toml.stringify(twice))).to(eq("TOML: the key \"a\" occurs twice in a table"))
     doc := TomlTable.new()
@@ -273,5 +285,26 @@ describe("able.encoding.toml writing") { suite =>
     expect(message(toml.stringify(doc))).to(eq("TOML: it has no way to write the year 10000"))
     doc.set("d", TomlLocalTime { hour: 24, minute: 0, second: 0, nanosecond: 0 })
     expect(message(toml.stringify(doc))).to(eq("TOML: hour 24 is out of range 0-23"))
+  }
+
+  suite.it("reads arrays of tables and writes a type of its own") { _ctx =>
+    doc := TomlTable.new()
+    doc.set("size", [Size { width: 2, height: 3 }, Size { width: 4, height: 5 }])
+    text := toml.stringify(doc)!!
+    expect(text).to(eq("[[size]]\nwidth = 2\nheight = 3\n\n[[size]]\nwidth = 4\nheight = 5\n"))
+    widths := toml.parse(text)!!.tables("size")!!.map { table => table.integer("width")!! }
+    expect(widths).to(eq([2_i64, 4_i64]))
+    expect(toml.parse("size = [1]")!!.tables("size")).to(fail_with("TOML: index 0 is an integer, expected a table"))
+  }
+
+  suite.it("falls back for missing keys only") { _ctx =>
+    doc := toml.parse("port = 80\nname = \"x\"\nratio = 2\non = true")!!
+    expect(doc.integer_or("port", 1)!!).to(eq(80_i64))
+    expect(doc.integer_or("prot", 1)!!).to(eq(1_i64))
+    expect(doc.string_or("name", "y")!!).to(eq("x"))
+    expect(doc.string_or("nick", "y")!!).to(eq("y"))
+    expect(doc.number_or("ratio", 0.5)!!).to(eq(2.0))
+    expect(doc.bool_or("off", false)!!).to(eq(false))
+    expect(doc.integer_or("name", 1)).to(fail_with("TOML: key \"name\" is a string, expected an integer"))
   }
 }

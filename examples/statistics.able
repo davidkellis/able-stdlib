@@ -1,0 +1,66 @@
+package statistics
+
+## Matrix products and summary statistics.
+
+import able.collections.array
+import able.math
+import able.random.{Random}
+import able.text.format
+import able.text.string
+
+struct Matrix { rows: Array (Array f64) }
+
+methods Matrix {
+  fn column(self: Self, index: i64) -> Array f64 { self.rows.map { row => row[index]!! } }
+  fn width(self: Self) -> i64 { self.rows.first()!!.len() }
+  fn transpose(self: Self) -> Matrix {
+    Matrix { rows: (0...self.width()).lazy().map { index => self.column(index) }.to_array() }
+  }
+}
+
+fn dot(a: Array f64, b: Array f64) -> f64 { a.lazy().zip(b).map { pair => pair.first * pair.second }.sum() }
+
+impl Mul Matrix Matrix for Matrix {
+  fn mul(self: Self, other: Matrix) -> Matrix {
+    columns := other.transpose().rows
+    Matrix { rows: self.rows.map { row => columns.map { column => dot(row, column) } } }
+  }
+}
+
+impl Display for Matrix {
+  fn to_string(self: Self) -> String {
+    self.rows.map { row => row.map { x => x.format("%8.2f") }.join(" ") }.join("\n")
+  }
+}
+
+fn mean(xs: Array f64) -> f64 { xs.sum() / xs.len() }
+
+fn deviation(xs: Array f64) -> f64 {
+  center := mean(xs)
+  math.sqrt(xs.lazy().map { x => (x - center) * (x - center) }.sum() / (xs.len() - 1))
+}
+
+fn median(xs: Array f64) -> f64 {
+  sorted := xs.sorted_with { a, b => a.partial_cmp(b) }
+  middle := sorted.len() // 2
+  if sorted.len() % 2 == 1 { sorted[middle]!! } else { (sorted[middle - 1]!! + sorted[middle]!!) / 2 }
+}
+
+fn main() -> void {
+  a := Matrix { rows: [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]] }
+  print(a * a.transpose())
+
+  heights := [1.72, 1.65, 1.8, 1.77, 1.59, 1.91]
+  print(`mean ${mean(heights).format_fixed(3)}, median ${median(heights).format_fixed(3)}, deviation ${deviation(heights).format_fixed(3)}`)
+
+  random := Random.seeded(42)
+  rolls := (1..600).lazy().map { _ => random.int_in(1, 7) }.to_array()
+  counts := rolls.count_by { roll => roll }.sorted_by { entry => entry.key }
+  print(counts.all { entry => entry.value > 60 && entry.value < 140 })
+}
+
+## Prints:
+##      14.00    32.00
+##      32.00    77.00
+##   mean 1.740, median 1.745, deviation 0.113
+##   true

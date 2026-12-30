@@ -19,7 +19,7 @@ with the old one, which stays valid.
 | `Deque T` | mutable | front to back | - | pushing and popping at both ends |
 | `Queue T` | mutable | FIFO | - | work queues |
 | `LinkedList T` | mutable | insertion | - | O(1) insert/remove next to a node you hold |
-| `Heap T` | mutable | smallest first (`pop`) | `T: Ord` | priority queues, top-k |
+| `Heap T` | mutable | smallest first, or as told to `new_with` (`pop`) | `T: Ord`, or none with `new_with` | priority queues, top-k |
 | `HashMap K V` | mutable | insertion (current JVM) | `K: Hash + Eq` | lookups by key |
 | `HashSet T` | mutable | insertion (current JVM) | `T: Hash + Eq` | membership, de-duplication |
 | `BitSet` | mutable | ascending | small non-negative `i64` | dense integer sets |
@@ -36,10 +36,21 @@ in the *Sorted collections* section.
 ## Operations on every collection
 
 Every collection is `Iterable`, and the sequences and sets are also
-`Enumerable`. The operations are written once in `able.core.iteration`, so
+`Enumerable`. The operations are written once, so
 they cost the same everywhere, plus the collection's own cost to visit its
 elements (O(n) for all of them) and, for eager transforms, to build the
 result.
+
+What to import:
+
+| To call | on | import |
+|---|---|---|
+| anything in the table below except the eager rows (`fold`, `max_by`, `group_by`, `sorted_by`, `lazy`, ...) | anything, ranges included | nothing |
+| the eager rows (`map`, `filter`, `take`, `zip`, `enumerate`, ...) and `sort`, `insert`, `slice`, ... | an array | `import able.collections.array` |
+| `get`, `set`, `keys`, `map_values`, ... | a `HashMap` or a `#{...}` literal | `import able.collections.hash_map` |
+
+The names a program writes itself are imported by name:
+`import able.collections.hash_set.{HashSet}`.
 
 | Group | Operations | Cost |
 |---|---|---|
@@ -47,10 +58,12 @@ result.
 | Lazy de-duplication | `distinct`, `distinct_by(key)` | O(1) expected per element; O(distinct) space |
 | Eager transforms (`Enumerable`, keep the collection type) | `map filter filter_map flat_map take drop take_while drop_while chain step_by scan distinct distinct_by` | O(n) elements visited, each added with the target's `extend` (see below) |
 | Eager reshaping (return Arrays) | `enumerate zip chunks windows` | O(n) |
+| Terminal, fallible | `try_map(f: T -> !U) -> !Array U` | O(n); stops at the first error |
 | Terminal | `fold reduce count sum product min max min_by max_by min_with max_with join to_array collect` | O(n) |
 | Searches (stop early) | `find any all position` | O(index of the first match) |
+| Sorting into a new Array | `sorted` (`T: Ord`), `sorted_by(key)`, `sorted_with(compare)` | O(n log n), stable |
 | Terminal, last element | `last` | O(n); Array, Vector and Deque answer it in O(1) |
-| Grouping | `group_by(key) -> HashMap K (Array T)`, `partition(pred) -> Partition T` | O(n) expected / O(n) |
+| Grouping | `group_by(key) -> HashMap K (Array T)`, `count_by(key) -> HashMap K i64`, `partition(pred) -> Partition T` | O(n) expected / O(n) |
 | Free function | `unzip(pairs) -> Pair (Array A) (Array B)` | O(n) |
 
 Most lazy adapters are small structs whose `next()` pulls from the source,
@@ -67,7 +80,18 @@ iterator when it is called.
 
 `_by` operations take a key function (`min_by { p => p.age }`); `_with`
 operations take a comparator returning `Ordering`
-(`min_with { a, b => a.age.cmp(b.age) }`).
+(`min_with { a, b => a.age.cmp(b.age) }`). `Ordering` has `reverse` and
+`then`, so a comparator can say several keys and directions:
+
+```able
+import able.text.string
+
+fn main() -> void {
+  counts := "the cat and the dog and the bird".split_whitespace().count_by { word => word }
+  commonest := counts.sorted_with { a, b => b.value.cmp(a.value).then(a.key.cmp(b.key)) }
+  for { key, value } in commonest.lazy().take(3) { print(`${value} ${key}`) }
+}
+```
 
 Cost of one `extend` (what an eager transform pays per element): Array,
 Deque, Queue O(1) amortized; Vector O(log32 n) (but Vector's own `map` and

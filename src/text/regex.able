@@ -291,6 +291,12 @@ struct Match {
   named_groups: Map String Group
 }
 
+methods Match {
+  ## The text of the group `(?P<name>...)`; nil when it took no part in the
+  ## match or the pattern has no such group.
+  fn group(self: Self, name: String) -> ?String { self.named_groups.get(name)?.value }
+}
+
 struct ReplacementLiteral { value: String }
 struct ReplacementFunction { callback: Match -> String }
 

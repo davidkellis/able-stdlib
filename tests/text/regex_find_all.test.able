@@ -27,4 +27,11 @@ describe("Regex.find_all") { suite =>
     expect(spans("x*", "")).to(eq("0-0"))
     expect(spans("a*", "baa")).to(eq("0-0,1-3,3-3"))
   }
+
+  suite.it("gives a named group's text") { _ctx =>
+    found := Regex.compile("(?P<year>\\d{4})(-(?P<month>\\d\\d))?")!!.match("in 2026")!!
+    expect(found.group("year")).to(eq("2026"))
+    expect(found.group("month")).to(be_nil())
+    expect(found.group("day")).to(be_nil())
+  }
 }

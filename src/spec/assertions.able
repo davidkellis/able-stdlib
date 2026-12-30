@@ -161,6 +161,29 @@ impl Matcher bool for BeFalseMatcher {
   }
 }
 
+struct FailWithMatcher { expected_message: String }
+
+## Accepts a `!T` that is an error with exactly this message.
+fn fail_with(message: String) -> FailWithMatcher { FailWithMatcher { expected_message: message } }
+
+impl<T> Matcher (!T) for FailWithMatcher {
+  fn matches(self: Self, actual: !T) -> MatcherResult {
+    found := actual match {
+      case error: Error => error.message(),
+      case _ => nil
+    }
+    MatcherResult {
+      passed: found == self.expected_message,
+      message: `expected an error with message "${self.expected_message}"`,
+      negated_message: `expected no error with message "${self.expected_message}"`,
+      details: found match {
+        case message: String => `error message was "${message}"`,
+        case nil => "the call succeeded"
+      }
+    }
+  }
+}
+
 struct RaiseErrorMatcher {
   expected_message: ?String
 }

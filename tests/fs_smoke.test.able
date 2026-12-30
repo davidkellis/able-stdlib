@@ -4,7 +4,6 @@ import able.core.interfaces.{Error}
 import able.fs
 import able.io
 import able.io.{IOError, NotFound}
-import able.io.path
 import able.io.path.{Path}
 import able.io.temp
 
@@ -13,22 +12,13 @@ fn assert(condition: bool, message: String) -> void {
   raise RaisedText { message: message }
 }
 
-fn next_temp_path(label: String) -> String {
-  temp.dir(`able-fs-smoke-${label}-`)!!.path
-}
-
-fn cleanup_path(path_value: String) -> void {
-  fs.remove_all(path_value)!!
-}
-
 fn main() -> void {
-  root := next_temp_path("basic")
-  root_path: Path := path.parse(root)
-  file := root_path.join("nested/file.txt").to_string()
-  renamed := root_path.join("nested/file2.txt").to_string()
+  root := temp.dir("able-fs-smoke-")!!
+  file := root / "nested/file.txt"
+  renamed := root / "nested/file2.txt"
 
   do {
-    fs.write_text(file, "hello", true)!!
+    fs.write_text(file, "hello", fs.WriteOptions { create_dirs: true })!!
     assert(fs.exists(file), "written file should exist")
     assert(fs.read_text(file)!! == "hello", "read_text should round-trip write_text")
 
@@ -38,10 +28,10 @@ fn main() -> void {
 
     bytes := fs.read_bytes(renamed)!!
     assert(bytes.len() == 5, "read_bytes should return expected byte count")
-    fs.remove(root, true)!!
+    fs.remove_all(root)!!
     assert(!fs.exists(root), "remove recursive should delete root directory")
   } ensure {
-    cleanup_path(root)
+    fs.remove_all(root)!!
   }
 }
 

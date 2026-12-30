@@ -1,0 +1,34 @@
+package pipeline
+
+## Runs other programs: captures output, feeds input, handles failure.
+
+import able.collections.array
+import able.io.{string_to_bytes}
+import able.process
+import able.process.{ProcessSpec}
+import able.text.string
+
+## What `command` prints when given `input`, without the final newline.
+fn pipe(input: String, command: String, args: Array String) -> !String {
+  result := process.output(ProcessSpec.new(command, args), string_to_bytes(input))!
+  result.stdout_text()!.trim_end()
+}
+
+fn main() -> !void {
+  fruit := "pear\napple\nfig\napple\n"
+  sorted := pipe(fruit, "sort", ["-u"])!
+  print(pipe(sorted, "tr", ["a-z", "A-Z"])!.lines().join(" "))
+
+  failed := process.run("sh", ["-c", "echo oops >&2; exit 3"])!
+  print(`exit ${failed.status.code}: ${failed.stderr_text()!.trim()}`)
+
+  process.run("no-such-program", []) match {
+    case error: Error => print("cannot start no-such-program"),
+    case _ => print("it exists?")
+  }
+}
+
+## Prints:
+##   APPLE FIG PEAR
+##   exit 3: oops
+##   cannot start no-such-program

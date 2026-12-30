@@ -5,21 +5,20 @@ import able.collections.array
 import able.core.interfaces.{Error}
 import able.fs
 import able.io.{IOError, NotFound}
-import able.io.path
 import able.io.path.{Path}
 import able.os
 
 OS_TEMP_SEQ := 0
 
-fn next_temp_path(label: String) -> String {
+fn next_temp_path(label: String) -> Path {
   OS_TEMP_SEQ = OS_TEMP_SEQ + 1
-  base := path.parse(os.temp_dir())
+  base := os.temp_dir()
   temp_path := base.join(`able-${label}-${OS_TEMP_SEQ}`)
   if fs.exists(temp_path) { fs.remove_all(temp_path)!! }
-  temp_path.to_string()
+  temp_path
 }
 
-fn cleanup_path(path: String) -> void {
+fn cleanup_path(path: Path) -> void {
   fs.remove_all(path)!!
 }
 
@@ -51,10 +50,12 @@ describe("able.os") { suite =>
     original := os.cwd()!!
     target := next_temp_path("os-cwd")
     do {
-      fs.mkdir(target, true)!
+      fs.create_dir_all(target)!
       os.chdir(target)!!
       current := os.cwd()!!
-      expect(path.parse(current).basename()).to(eq(path.parse(target).basename()))
+      expect(current.basename()).to(eq(target.basename()))
+      expect(os.absolute("nested/../file.txt")!).to(eq(current / "file.txt"))
+      expect(os.absolute("/file.txt")!).to(eq(Path.new("/file.txt")))
     } ensure {
       os.chdir(original)!!
       cleanup_path(target)
@@ -63,14 +64,15 @@ describe("able.os") { suite =>
   }
 
   suite.it("returns temporary and home directories") { _ctx =>
-    temp := os.temp_dir()
-    expect(temp != "").to(be_truthy())
-    expect(fs.exists(temp)).to(be_truthy())
-    home := os.home_dir()
-    home match {
-      case nil => expect(true).to(be_truthy()),
-      case value: String => expect(fs.exists(value)).to(be_truthy())
+    expect(fs.exists(os.temp_dir())).to(be_truthy())
+    os.home_dir() match {
+      case nil => expect(os.expand_home("~/a")).to(eq(Path.new("~/a"))),
+      case home: Path => {
+        expect(fs.exists(home)).to(be_truthy())
+        expect(os.expand_home("~/a")).to(eq(home / "a"))
+      }
     }
+    expect(os.expand_home("a/~")).to(eq(Path.new("a/~")))
   }
 
   suite.it("reports missing paths in chdir") { _ctx =>

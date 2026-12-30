@@ -1,0 +1,47 @@
+package examples_specs
+
+## Runs every program of examples/ and compares what it prints with the
+## comment at its end.
+
+import able.collections.array
+import able.concurrency.{parallel_map}
+import able.fs
+import able.io.path.{Path}
+import able.os
+import able.process
+import able.spec.*
+import able.text.string
+
+## The `able` beside the running compiler, else the one on PATH.
+fn able_command() -> String {
+  beside := Path.new(os.env("ABLEGRAAL") or { "" }).parent() / "able"
+  if fs.exists(beside) { `${beside}` } else { "able" }
+}
+
+fn examples() -> !Array Path {
+  root := if fs.is_dir("examples") { Path.new("examples") } else { Path.new("../examples") }
+  fs.read_dir(root)!.map { entry => entry.path }.filter { path => path.extension() == "able" }
+}
+
+## The lines after `## Prints:`.
+fn promised(example: Path) -> !String {
+  lines := fs.read_lines(example)!.drop_while { line => line != "## Prints:" }
+  lines.drop(1).map { line => (line.strip_prefix("##   ") or { "" }).trim_end() }.join("\n")
+}
+
+fn printed(example: Path) -> !String {
+  result := process.run(able_command(), ["run", `${example}`])!
+  if !result.success() { return `exit ${result.status.code}\n${result.stderr_text()!}` }
+  result.stdout_text()!.lines().map { line => line.trim_end() }.join("\n")
+}
+
+describe("examples") { suite =>
+  suite.it("print what they promise") { _ctx =>
+    programs := examples()!
+    expect(programs.len() > 15).to(be_truthy())
+    outputs := parallel_map(programs, 2, printed)
+    for { first::program, second::output } in programs.zip(outputs) {
+      expect(`${program}\n${output!}`).to(eq(`${program}\n${promised(program)!}`))
+    }
+  }
+}

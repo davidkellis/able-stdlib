@@ -1,0 +1,41 @@
+package word_count
+
+## Counts words over the text files of a directory and prints the commonest.
+
+import able.collections.array
+import able.collections.hash_map
+import able.fs
+import able.io.path.{Path}
+import able.io.temp
+import able.text.string
+
+fn words(text: String) -> Array String {
+  text.to_lower().split_by { c => !c.is_alphanumeric() && c != '\'' }.filter { word => !word.is_empty() }
+}
+
+fn count_words(dir: Path) -> !HashMap String i64 {
+  files := fs.read_dir(dir)!.filter { entry => entry.path.extension() == "txt" }
+  texts := files.try_map { entry => fs.read_text(entry.path) }!
+  texts.flat_map { text => words(text) }.count_by { word => word }
+}
+
+fn main() -> !void {
+  temp.with_dir { dir =>
+    fs.write_text(dir / "a.txt", "The cat sat. The dog didn't.\nThe end\n")!
+    fs.write_text(dir / "b.txt", "A cat and a dog and a bird\n")!
+    fs.write_text(dir / "notes.md", "ignored ignored\n")!
+
+    counts := count_words(dir)!
+    commonest := counts.sorted_with { a, b => b.value.cmp(a.value).then(a.key.cmp(b.key)) }
+    for { key, value } in commonest.lazy().take(5) { print(`${value} ${key}`) }
+    print(`${counts.len()} different words, ${counts.values().sum()} in all`)
+  }
+}
+
+## Prints:
+##   3 a
+##   3 the
+##   2 and
+##   2 cat
+##   2 dog
+##   9 different words, 16 in all

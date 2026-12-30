@@ -65,7 +65,7 @@ methods Router {
       }
     }
     if allowed.is_empty() { return Response.not_found() }
-    Response.text(405, "method not allowed").header("Allow", String.join(allowed, ", "))
+    Response.text(405, "method not allowed").header("Allow", allowed.join(", "))
   }
 }
 

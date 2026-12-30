@@ -1,0 +1,53 @@
+package config
+
+## Settings from defaults, a file, the environment and flags, in that order.
+
+import able.cli.{CliCommand}
+import able.collections.array
+import able.encoding.toml
+import able.encoding.toml.{TomlTable}
+import able.fs
+import able.io.temp
+import able.numbers.parse
+import able.os
+
+struct Config { host: String, port: i64, verbose: bool }
+
+fn load(file: ?String, args: Array String) -> !Config {
+  settings := file match {
+    case path: String => toml.parse(fs.read_text(path)!)!,
+    case nil => TomlTable.new()
+  }
+  app := CliCommand.new("serve", "Serves the site")
+  host := app.option("--host NAME", "Address to listen on").env("SERVE_HOST")
+  port := app.option("-p, --port N", "Port to listen on", i64.parse).env("SERVE_PORT")
+  verbose := app.flag("-v, --verbose", "Log every request")
+  given := app.parse(args)!
+  Config {
+    host: given.get(host) or { settings.string_or("host", "localhost")! },
+    port: given.get(port) or { settings.integer_or("port", 8080)! },
+    verbose: given.get(verbose) || settings.bool_or("verbose", false)!
+  }
+}
+
+fn show(config: Config) -> void { print(`${config.host}:${config.port} verbose=${config.verbose}`) }
+
+fn main() -> !void {
+  show(load(nil, [])!)
+  temp.with_dir { dir =>
+    file := `${dir / "serve.toml"}`
+    fs.write_text(file, "host = \"example.org\"\nport = 80\n")!
+    show(load(file, [])!)
+    os.set_env("SERVE_PORT", "81")!
+    show(load(file, [])!)
+    show(load(file, ["--port", "82", "-v"])!)
+    print(load(file, ["--port", "x"]) match { case error: Error => error.message(), case _ => "ok" })
+  }
+}
+
+## Prints:
+##   localhost:8080 verbose=false
+##   example.org:80 verbose=false
+##   example.org:81 verbose=false
+##   example.org:82 verbose=true
+##   invalid value "x" for --port: invalid digit in i64 literal: "x"

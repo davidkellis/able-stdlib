@@ -19,35 +19,92 @@ able deps install
 
 Or, if you don't have a manifest, run `able setup` to install the stdlib globally.
 
-## Modules
-
-- **core** — errors, interfaces (Display, Clone, Eq, Hash, Iterator, etc.), options (Option, Result), iteration, numeric
-- **collections** — Array, HashMap, HashSet, LinkedList, Vector, Deque, Queue, Heap, TreeMap, TreeSet, BitSet, LazySeq; [docs/collections.md](docs/collections.md) lists every operation's cost
-- **text** — strings (search, trim, case, split, pad; chars vs graphemes explicit), Unicode char classification, number formatting (`text.format`), RE2-style regex (linear-time NFA; ASCII `\d \w \s \b` escapes; no backreferences), ASCII helpers
-- **numbers** — integer/float parsing (`numbers.parse`), float classification (`numbers.float`), numeric bounds (`numbers.bounds`), BigInt, BigUInt, Rational, extended integer types
-- **concurrency** — Future, Channel, Mutex wrappers
-- **io** — streams, filesystem, path helpers; `io.glob` matches and finds paths by pattern, [docs/glob.md](docs/glob.md)
-- **math** — float functions (trigonometric, exponential, logarithmic, pow, rounding) on the host math library, constants (`PI`, `E`, `INFINITY`, `NAN`, `EPSILON`), `gcd`/`lcm`/`isqrt`
-- **time** — `Duration`, monotonic `Instant`, wall-clock `SystemTime`, UTC `DateTime` with ISO 8601 formatting/parsing, `sleep`
-- **json** — parse and write JSON (`parse`, `stringify`, `stringify_pretty`); integers stay exact
-- **crypto** — `md5`, `sha1`, `sha256`, `sha512` digests and `hmac`; `random` secure bytes and unbiased integers; [docs/crypto.md](docs/crypto.md)
-- **hash** — `crc32`
-- **encoding** — `base64` (standard and URL-safe), `hex`, `url` percent-encoding, `csv` (RFC 4180, streaming), `toml` (TOML 1.0); [docs/encoding.md](docs/encoding.md)
-- **compress** — `gzip`, `zlib` and `deflate` over byte arrays and streams, `zip` archives; [docs/compress.md](docs/compress.md)
-- **random** — `Random`: seedable xoshiro256** generator (`seeded`, entropy-seeded `default`/`from_entropy`), full-width integers, `next_f64` in [0, 1), unbiased `int_in`/`below`, `float_in`, `shuffle`, `choose`
-- **uuid** — `Uuid`: `parse`, `to_string`, random `v4`, time-ordered `v7`
-- **net** — `IpAddr`/`SocketAddr`, DNS lookup, `TcpListener`/`TcpStream`, `UdpSocket`; `net.url` (`Url` parse/format, query params); `net.http` (HTTP/1.1 `Server` with `Router`, `Client` over the host HTTP stack with HTTPS)
-- **cli** — command-line options, arguments and subcommands with typed values and generated help; [docs/cli.md](docs/cli.md)
-- **log** — leveled, structured logging as text or JSON lines, with child loggers and lazy messages; [docs/log.md](docs/log.md)
-
-## Usage
-
-Import modules with the `able.` prefix:
+## The library in one minute
 
 ```able
-import able.collections.hash_map.{HashMap}
-import able.core.options.{Option, Some, None}
+import able.collections.array
+import able.fs
+import able.io.temp
+import able.numbers.parse
+import able.text.format
+import able.text.string
+
+struct Sale { city: String, amount: f64 }
+
+## The Sale that "Oslo 12.50" describes, or the error that keeps it from one.
+fn parse_sale(line: String) -> !Sale {
+  words := line.split(" ")
+  Sale { city: words[0]!, amount: f64.parse(words[1]!)! }
+}
+
+fn main() -> !void {
+  temp.with_dir { dir =>
+    file := dir / "sales.txt"
+    fs.write_text(file, "Oslo 12.50\nRome 1200\nOslo 7.25\n")!
+
+    sales := fs.read_lines(file)!.try_map { line => parse_sale(line) }!
+    for { key::city, value::group } in sales.group_by { sale => sale.city }.sorted_by { entry => entry.key } {
+      total := group.map { sale => sale.amount }.sum()
+      print(`${city.pad_end_chars(6)}${total.format("%,10.2f")}`)
+    }
+  }
+}
 ```
+
+- What can fail returns `!T`: pass the error on with `!`, or handle it with
+  `or` and `match`. What can be absent is `?T`. A mistake in the program
+  itself (a negative repeat count) raises.
+- Collections, ranges and iterators share one vocabulary (`fold`, `group_by`,
+  `max_by`, `sorted_by`, `try_map`, ...). `xs.lazy()` chains `map`, `filter`
+  and the others without building the steps in between.
+- A path parameter takes a `Path` or a `String`; `dir / "name"` joins.
+- `with_...` functions close or remove what they open when their block ends.
+
+[examples](examples) has twenty-one small programs, from a word count to a web
+crawler; each ends with what it prints. `able run examples/todo.able` runs one.
+
+## Imports
+
+`import able.fs` gives the module (`fs.read_text(...)`), `import
+able.fs.{File}` a name from it; a program that wants both writes both lines.
+Methods that the library adds to built-in types come with their module, so
+import it to call them:
+
+| To call methods of | import |
+|---|---|
+| an array (`map`, `sort`, `zip`, ...) | `able.collections.array` |
+| a `HashMap` or `#{...}` (`get`, `update`, ...) | `able.collections.hash_map` |
+| a `String` or `char` (`split`, `trim`, `is_digit`, ...) | `able.text.string` |
+| a number: `i64.parse`, `f64.parse` | `able.numbers.parse` |
+| a number: `format("%,.2f")`, `format_fixed` | `able.text.format` |
+
+What every iterable has (`fold`, `sum`, `max_by`, `sorted_by`, `lazy`, ...)
+needs no import. [docs/collections.md](docs/collections.md) says which is which.
+
+## Modules
+
+| Module | What is in it | More |
+|---|---|---|
+| `core.interfaces`, `core.errors` | `Display`, `Eq`, `Ord`, `Hash`, `Clone`, `Default`, the operators, `Error`; the standard errors | |
+| `core.iteration` | `Iterator`, `Iterable`, `Enumerable`, `Pair` | [collections](docs/collections.md) |
+| `core.options` | methods on `?T` and `!T` | |
+| `collections.*` | `array`, `hash_map`, `hash_set`, `deque`, `queue`, `heap`, `linked_list`, `bit_set`, `tree_map`, `tree_set`, `lazy_seq`; persistent `vector`, `list`, `persistent_map` (and `PersistentSet`), `persistent_queue`, `persistent_sorted_map`, `persistent_sorted_set` | [collections](docs/collections.md) |
+| `text.string` | search, trim, case, split, wrap, pad; chars and graphemes are named | [strings](docs/strings.md) |
+| `text.format` | numbers as text: digits, padding, bases, `1,234.50` | |
+| `text.regex` | regular expressions in linear time, named groups, replacement | [regex](docs/regex.md) |
+| `numbers.*` | `parse`, `float`, `bounds`, `bigint`, `biguint`, `rational` | |
+| `math`, `random` | functions and constants; a seedable generator with `int_in`, `shuffle`, `choose` | |
+| `fs`, `io.path`, `io.temp`, `io.glob` | files, directories, paths, temporary files, patterns | [files](docs/files.md), [glob](docs/glob.md) |
+| `io` | `Reader`, `Writer`, buffering, the standard streams | |
+| `os`, `process`, `term` | arguments, environment and directories; other programs; the terminal | |
+| `cli`, `log` | options and subcommands with help; structured logging | [cli](docs/cli.md), [log](docs/log.md) |
+| `time` | `Duration`, `Instant`, `SystemTime`, `DateTime`, ISO 8601, `sleep` | |
+| `json`, `encoding.*` | JSON; `csv`, `toml`, `base64`, `hex`, `url` | [encoding](docs/encoding.md) |
+| `compress.*` | `gzip`, `zlib`, `deflate`, `zip` | [compress](docs/compress.md) |
+| `crypto.*`, `hash.crc32`, `uuid` | digests, HMAC, secure random bytes; checksums; UUIDs v4 and v7 | [crypto](docs/crypto.md) |
+| `net`, `net.url`, `net.http` | addresses, TCP, UDP; URLs; an HTTP server, router and client | |
+| `concurrency` | `Channel`, `Mutex`, `parallel_map`, `join_all`, semaphores, timers, atomics | [concurrency](docs/concurrency.md) |
+| `spec` | `describe`, `it` and `expect` for `able test` | [testing](docs/testing.md) |
 
 ## License
 

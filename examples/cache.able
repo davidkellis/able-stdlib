@@ -1,0 +1,48 @@
+package cache
+
+## A function that remembers its last results (an LRU cache).
+
+import able.collections.hash_map.{HashMap}
+
+struct Cache K V {
+  compute: K -> V,
+  limit: i64,
+  values: HashMap K V
+}
+
+methods Cache K V where K: Hash + Eq {
+  fn new(limit: i64, compute: K -> V) -> Cache K V { Cache { compute, limit, values: HashMap.new() } }
+
+  ## The value for `key`: remembered, or computed now. The key least
+  ## recently asked for makes room.
+  fn get(self: Self, key: K) -> V {
+    value := self.values.remove(key) or { (self.compute)(key) }
+    if self.values.len() == self.limit {
+      self.values.keys().next() match {
+        case oldest: K => { self.values.remove(oldest) },
+        case _ => {}
+      }
+    }
+    self.values.set(key, value)
+    value
+  }
+}
+
+fn main() -> void {
+  calls := 0
+  squares := Cache.new(2) { n: i64 =>
+    calls += 1
+    n * n
+  }
+  for n in [3_i64, 4, 3, 5, 3, 4] { print(squares.get(n)) }
+  print(`${calls} computed`)
+}
+
+## Prints:
+##   9
+##   16
+##   9
+##   25
+##   9
+##   16
+##   4 computed

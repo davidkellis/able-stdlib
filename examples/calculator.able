@@ -1,0 +1,104 @@
+package calculator
+
+## A calculator: reads "2 * (3 + 4) - x" into a tree and evaluates it.
+
+import able.collections.array
+import able.collections.hash_map
+import able.numbers.parse
+import able.text.regex.{Regex}
+import able.text.string
+
+struct Number { value: f64 }
+struct Variable { name: String }
+struct Binary { operator: String, left: Expr, right: Expr }
+union Expr = Number | Variable | Binary
+
+struct ParseError { message: String }
+impl Error for ParseError {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+struct Parser { tokens: Array String, position: i64 }
+
+methods Parser {
+  fn new(text: String) -> Parser {
+    pattern := Regex.compile("\\d+(\\.\\d+)?|[a-z]+|[-+*/()]")!!
+    Parser { tokens: pattern.find_all(text).map { found => found.matched }.to_array(), position: 0 }
+  }
+
+  fn #peek() -> ?String { #tokens.get(#position) }
+
+  fn #next() -> ?String {
+    token := self.peek()
+    #position += 1
+    token
+  }
+
+  ## Operands of `operators`, left to right.
+  fn #chain(operators: Array String, operand: () -> !Expr) -> !Expr {
+    left := operand()!
+    while operators.contains(self.peek() or { "" }) {
+      operator := self.next()!!
+      left = Binary { operator, left, right: operand()! }
+    }
+    left
+  }
+
+  fn #sum() -> !Expr { self.chain(["+", "-"], { => self.product() }) }
+  fn #product() -> !Expr { self.chain(["*", "/"], { => self.atom() }) }
+
+  fn #atom() -> !Expr {
+    self.next() match {
+      case nil => ParseError { message: "unexpected end" },
+      case "(" => {
+        inner := self.sum()!
+        if self.next() != ")" { return ParseError { message: "missing )" } }
+        inner
+      },
+      case token: String => {
+        f64.parse(token) match {
+          case value: f64 => Number { value },
+          case _: Error => if token.chars().all { c => c.is_alphabetic() } { Variable { name: token } } else { ParseError { message: `unexpected ${token}` } }
+        }
+      }
+    }
+  }
+}
+
+fn evaluate(expr: Expr, variables: HashMap String f64) -> !f64 {
+  expr match {
+    case Number { value } => value,
+    case Variable { name } => variables.get(name) or { return ParseError { message: `${name} has no value` } },
+    case Binary { operator, left, right } => {
+      a := evaluate(left, variables)!
+      b := evaluate(right, variables)!
+      operator match {
+        case "+" => a + b,
+        case "-" => a - b,
+        case "*" => a * b,
+        case _ => a / b
+      }
+    }
+  }
+}
+
+fn calculate(text: String) -> !f64 {
+  parser := Parser.new(text)
+  tree := parser.sum()!
+  if parser.peek() != nil { return ParseError { message: `unexpected ${parser.peek()}` } }
+  evaluate(tree, #{ "x": 10.0 })
+}
+
+fn main() -> void {
+  for text in ["2 * (3 + 4) - x", "8 / 4 / 2", "1 + y", "(1 + 2", "3 3"] {
+    print(`${text} = ${calculate(text) or { error => error.message() }}`)
+  }
+}
+
+## Prints:
+##   2 * (3 + 4) - x = 4.0
+##   8 / 4 / 2 = 1.0
+##   1 + y = y has no value
+##   (1 + 2 = missing )
+##   3 3 = unexpected 3

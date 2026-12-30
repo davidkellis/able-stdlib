@@ -1,0 +1,87 @@
+package path_specs
+
+import able.collections.array
+import able.collections.hash_map
+import able.io.path.{Path}
+import able.spec.*
+import able.text.string
+
+fn text(path: Path | String) -> String { Path.new(path).to_string() }
+
+describe("Path") { suite =>
+  suite.it("reads a path in parts") { _ctx =>
+    path := Path.new("/usr/local/lib/able.tar.gz")
+    expect(path.basename()).to(eq("able.tar.gz"))
+    expect(path.stem()).to(eq("able.tar"))
+    expect(path.extension()).to(eq("gz"))
+    expect(path.segments()).to(eq(["usr", "local", "lib", "able.tar.gz"]))
+    expect(text(path.parent())).to(eq("/usr/local/lib"))
+    expect(path.is_absolute()).to(be_truthy())
+    expect(Path.new("lib/a").is_absolute()).to(be_false())
+  }
+
+  suite.it("drops redundant parts") { _ctx =>
+    cases := #{
+      "": ".", ".": ".", "./a": "a", "foo//bar/": "foo/bar", "foo\\bar/../baz": "foo/baz",
+      "/var/./log/../tmp": "/var/tmp", "/": "/", "//": "/", "///a": "/a", "/../a": "/a", "../a/..": "..",
+      "a/../../b": "../b", "a/..": "."
+    }
+    for { key, value } in cases { expect(text(key)).to(eq(value)) }
+  }
+
+  suite.it("knows Windows drives and network shares") { _ctx =>
+    drive := Path.new("C:\\Users\\Admin")
+    expect(drive.prefix).to(eq("C:"))
+    expect(text(drive)).to(eq("C:/Users/Admin"))
+    expect(drive.is_absolute()).to(be_truthy())
+    share := Path.new("//server/share/dir")
+    expect(share.prefix).to(eq("//server"))
+    expect(text(share)).to(eq("//server/share/dir"))
+    expect(text(share.parent().parent())).to(eq("//server"))
+    expect(Path.new("ab:/x").is_absolute()).to(be_false())
+  }
+
+  suite.it("joins, with / as well") { _ctx =>
+    home := Path.new("/home/ann")
+    expect(text(home.join("src/able"))).to(eq("/home/ann/src/able"))
+    expect(text(home / "src" / "able")).to(eq("/home/ann/src/able"))
+    expect(text(home / "../bob")).to(eq("/home/bob"))
+    expect(text(home.join(Path.new("/etc")))).to(eq("/etc"))
+    expect(text(Path.new("..") / "..")).to(eq("../.."))
+  }
+
+  suite.it("goes up no further than the root") { _ctx =>
+    expect(text(Path.new("/a").parent())).to(eq("/"))
+    expect(text(Path.new("/").parent())).to(eq("/"))
+    expect(text(Path.new("a").parent())).to(eq("."))
+    expect(Path.new("/").basename()).to(eq("/"))
+  }
+
+  suite.it("finds and replaces extensions") { _ctx =>
+    for name in [".profile", "Makefile", "/", "..", "a.d/file"] { expect(Path.new(name).extension()).to(be_nil()) }
+    expect(Path.new("a.").extension()).to(eq(""))
+    expect(Path.new("a.").stem()).to(eq("a"))
+    expect(Path.new(".profile").stem()).to(eq(".profile"))
+    expect(text(Path.new("/tmp/a.tar.gz").with_extension("zip"))).to(eq("/tmp/a.tar.zip"))
+    expect(text(Path.new("notes").with_extension("md"))).to(eq("notes.md"))
+    expect(text(Path.new("notes.md").with_extension(""))).to(eq("notes"))
+  }
+
+  suite.it("finds the way from one directory to another path") { _ctx =>
+    source := Path.new("/home/ann/app/src")
+    expect(text(source.relative_to("/home/ann"))).to(eq("app/src"))
+    expect(text(source.relative_to("/home/bob/x"))).to(eq("../../ann/app/src"))
+    expect(text(source.relative_to(source))).to(eq("."))
+    expect(text(Path.new("C:/data").relative_to("/var"))).to(eq("C:/data"))
+  }
+
+  suite.it("compares, sorts and hashes by name") { _ctx =>
+    expect(Path.new("a//b") == Path.new("a/b/")).to(be_truthy())
+    expect(Path.new("/a") == Path.new("a")).to(be_false())
+    paths := ["a-b", "a/z", "b", "a", "a/b/c"].map { name => Path.new(name) }
+    paths.sort()
+    expect(paths.map { path => `${path}` }).to(eq(["a", "a/b/c", "a/z", "a-b", "b"]))
+    sizes := #{ Path.new("src/a"): 3 }
+    expect(sizes.get(Path.new("src/./a"))).to(eq(3))
+  }
+}

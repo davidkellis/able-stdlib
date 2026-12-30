@@ -40,7 +40,7 @@ fn line(reader: BufferedReader) -> String {
   }
 }
 
-fn joined(lines: Array String) -> String { fs.join_lines(lines, "|") }
+fn joined(lines: Array String) -> String { lines.join("|") }
 
 fn collect_lines(reader: BufferedReader) -> Array String {
   out: Array String := Array.new()
@@ -145,7 +145,7 @@ describe("able.io streams") { suite =>
 
   suite.it("streams files through handles") { _ctx =>
     dir := temp.dir("able-io-stream-")!
-    target := `${dir.path}/data.txt`
+    target := `${dir}/data.txt`
     do {
       out := File.create(target)!
       writer := BufferedWriter.wrap(out, nil)
@@ -156,27 +156,27 @@ describe("able.io streams") { suite =>
       }
       writer.flush()!
       out.close()!
-      handle := fs.open(target, fs.read_only(), nil)!
+      handle := fs.open(target, fs.read_only())!
       lines := collect_lines(BufferedReader.new(handle, 7))
       io.close(handle)!!
       expect(lines.len()).to(eq(1000))
       expect(lines.read_slot(999)).to(eq("line 999"))
-      stream := Stream.new(fs.open(target, fs.read_only(), nil)!)
+      stream := Stream.new(fs.open(target, fs.read_only())!)
       expect(stream.read_to_string()!.len_bytes()).to(eq(fs.stat(target)!.size))
       stream.close()!
       closed_again := stream.close() match { case IOError { kind: Closed } => true, case _ => false }
       expect(closed_again).to(be_truthy())
     } ensure {
-      temp.cleanup(dir)!!
+      fs.remove_all(dir)!!
     }
   }
 
   suite.it("reads a file's bytes after line reads on the same buffered reader") { _ctx =>
     dir := temp.dir("able-io-mixed-")!
-    target := `${dir.path}/mixed.txt`
+    target := `${dir}/mixed.txt`
     do {
-      fs.write_text(target, "first\nsecond\nrest", false)!
-      handle := fs.open(target, fs.read_only(), nil)!
+      fs.write_text(target, "first\nsecond\nrest")!
+      handle := fs.open(target, fs.read_only())!
       reader := BufferedReader.new(handle, 4)
       expect(line(reader)).to(eq("first"))
       rest: Array u8 := Array.new()
@@ -186,7 +186,7 @@ describe("able.io streams") { suite =>
       io.close(handle)!!
       expect(io.decode_utf8(rest)!!).to(eq("second\nrest"))
     } ensure {
-      temp.cleanup(dir)!!
+      fs.remove_all(dir)!!
     }
   }
 }

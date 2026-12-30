@@ -1,0 +1,46 @@
+package deadlines
+
+## Date arithmetic: deadlines, working days and ages.
+
+import able.collections.array
+import able.text.format
+import able.time
+import able.time.{DateTime, Duration}
+
+DAYS := ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+fn is_working_day(date: DateTime) -> bool { date.weekday() <= 5 }
+
+fn working_days_after(start: DateTime, count: i64) -> DateTime {
+  date := start
+  left := count
+  while left > 0 {
+    date = date + Duration.from_days(1)
+    if is_working_day(date) { left -= 1 }
+  }
+  date
+}
+
+fn age_on(born: DateTime, today: DateTime) -> i32 {
+  had_birthday := today.month.cmp(born.month).then(today.day.cmp(born.day)) != Less
+  today.year - born.year - (if had_birthday { 0 } else { 1 })
+}
+
+fn main() -> !void {
+  ordered := time.parse_iso8601("2026-12-23T16:30:00Z")!
+  due := working_days_after(ordered, 5)
+  print(`ordered ${DAYS[ordered.weekday() - 1]!} ${ordered}`)
+  print(`due     ${DAYS[due.weekday() - 1]!} ${due}`)
+  print(`that is ${due.duration_since(ordered)} later`)
+  print(age_on(DateTime.date(1990, 2, 28)!, DateTime.date(2026, 2, 27)!))
+  for month in 1..3 { print(`2028-${month.format("%02d")} has ${time.days_in_month(2028, month)} days`) }
+}
+
+## Prints:
+##   ordered Wed 2026-12-23T16:30:00Z
+##   due     Wed 2026-12-30T16:30:00Z
+##   that is 168h0m0s later
+##   35
+##   2028-01 has 31 days
+##   2028-02 has 29 days
+##   2028-03 has 31 days

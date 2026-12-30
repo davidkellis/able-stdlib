@@ -6,31 +6,30 @@ import able.core.interfaces.{Error}
 import able.fs
 import able.io
 import able.io.{AlreadyExists, IOError, NotFound, PermissionDenied}
-import able.io.path
 import able.io.path.{Path}
 import able.os
 import able.text.string
 
 FS_TEMP_SEQ := 0
 
-fn next_temp_path(label: String) -> String {
+fn next_temp_path(label: String) -> Path {
   FS_TEMP_SEQ = FS_TEMP_SEQ + 1
-  base := path.parse(os.temp_dir())
+  base := os.temp_dir()
   temp_path := base.join(`able-${label}-${FS_TEMP_SEQ}`)
   if fs.exists(temp_path) { fs.remove_all(temp_path)!! }
-  temp_path.to_string()
+  temp_path
 }
 
-fn cleanup_path(path: String) -> void {
+fn cleanup_path(path: Path) -> void {
   fs.remove_all(path)!!
 }
 
 describe("able.fs") { suite =>
   suite.it("writes and reads text with metadata") { _ctx =>
     root := next_temp_path("fs-text")
-    file := path.parse(root).join("nested/hello.txt").to_string()
+    file := root / "nested/hello.txt"
     do {
-      fs.write_text(file, "hello", true)!
+      fs.write_text(file, "hello", fs.WriteOptions { create_dirs: true })!
       expect(fs.read_text(file)!).to(eq("hello"))
       expect(fs.exists(file)).to(be_truthy())
       meta := fs.stat(file)!
@@ -45,10 +44,10 @@ describe("able.fs") { suite =>
 
   suite.it("writes and reads bytes") { _ctx =>
     root := next_temp_path("fs-bytes")
-    file := path.parse(root).join("data.bin").to_string()
+    file := root / "data.bin"
     payload := [65_u8, 66_u8, 67_u8]
     do {
-      fs.write_bytes(file, payload, true)!
+      fs.write_bytes(file, payload, fs.WriteOptions { create_dirs: true })!
       bytes := fs.read_bytes(file)!
       expect(bytes.len()).to(eq(3))
       bytes.get(0) match {
@@ -63,13 +62,13 @@ describe("able.fs") { suite =>
 
   suite.it("supports append with open flags") { _ctx =>
     root := next_temp_path("fs-open")
-    file := path.parse(root).join("log.txt").to_string()
+    file := root / "log.txt"
     do {
-      fs.mkdir(root, true)!
-      handle := fs.open(file, fs.write_only(true, true), nil)!
+      fs.create_dir_all(root)!
+      handle := fs.open(file, fs.write_only())!
       io.write_all(handle, io.string_to_bytes("first"))!!
       io.close(handle)!!
-      handle = fs.open(file, fs.append_only(true), nil)!
+      handle = fs.open(file, fs.append_only())!
       io.write_all(handle, io.string_to_bytes("-second"))!!
       io.close(handle)!!
       expect(fs.read_text(file)!).to(eq("first-second"))
@@ -80,19 +79,19 @@ describe("able.fs") { suite =>
 
   suite.it("lists directory entries") { _ctx =>
     root := next_temp_path("fs-read-dir")
-    file := path.parse(root).join("alpha.txt").to_string()
-    subdir := path.parse(root).join("nested").to_string()
+    file := root / "alpha.txt"
+    subdir := root / "nested"
     do {
-      fs.mkdir(root, true)!
-      fs.write_text(file, "data", false)!
-      fs.mkdir(subdir, true)!
+      fs.create_dir_all(root)!
+      fs.write_text(file, "data")!
+      fs.create_dir_all(subdir)!
       entries := fs.read_dir(root)!
       found_file := false
       found_dir := false
       for entry in entries {
         if entry.name == "alpha.txt" {
           found_file = entry.is_file && !entry.is_dir
-          expect(entry.path.ends_with("alpha.txt")).to(be_truthy())
+          expect(entry.path).to(eq(root / "alpha.txt"))
         }
         if entry.name == "nested" {
           found_dir = entry.is_dir
@@ -107,18 +106,18 @@ describe("able.fs") { suite =>
 
   suite.it("renames and removes paths") { _ctx =>
     root := next_temp_path("fs-rename")
-    old_path := path.parse(root).join("old.txt").to_string()
-    new_path := path.parse(root).join("new.txt").to_string()
+    old_path := root / "old.txt"
+    new_path := root / "new.txt"
     do {
-      fs.write_text(old_path, "data", true)!
+      fs.write_text(old_path, "data", fs.WriteOptions { create_dirs: true })!
       fs.rename(old_path, new_path)!
       expect(fs.exists(old_path)).to(be_false())
       expect(fs.exists(new_path)).to(be_truthy())
-      fs.remove(new_path, false)!
+      fs.remove(new_path)!
       expect(fs.exists(new_path)).to(be_false())
-      fs.mkdir(path.parse(root).join("nested").to_string(), true)!
-      fs.write_text(path.parse(root).join("nested/file.txt").to_string(), "x", false)!
-      fs.remove(root, true)!
+      fs.create_dir_all(root / "nested")!
+      fs.write_text(root / "nested/file.txt", "x")!
+      fs.remove_all(root)!
       expect(fs.exists(root)).to(be_false())
     } ensure {
       cleanup_path(root)
@@ -127,9 +126,9 @@ describe("able.fs") { suite =>
 
   suite.it("reads and writes line content") { _ctx =>
     root := next_temp_path("fs-lines")
-    file := path.parse(root).join("lines.txt").to_string()
+    file := root / "lines.txt"
     do {
-      fs.mkdir(root, true)!
+      fs.create_dir_all(root)!
       fs.write_lines(file, ["alpha", "beta", "gamma"], nil)!
       expect(fs.read_text(file)!).to(eq("alpha\nbeta\ngamma"))
       lines := fs.read_lines(file)!
@@ -143,7 +142,7 @@ describe("able.fs") { suite =>
         case nil => expect(false).to(be_truthy())
       }
 
-      fs.write_text(file, "one\r\ntwo\r\n", false)!
+      fs.write_text(file, "one\r\ntwo\r\n")!
       lines = fs.read_lines(file)!
       expect(lines.len()).to(eq(2))
       lines.get(1) match {
@@ -151,7 +150,7 @@ describe("able.fs") { suite =>
         case nil => expect(false).to(be_truthy())
       }
 
-      fs.write_text(file, "first\r\nsecond\rthird\nfourth", false)!
+      fs.write_text(file, "first\r\nsecond\rthird\nfourth")!
       prefix := fs.read_lines_prefix(file, 3)
       expect(prefix.len()).to(eq(3))
       prefix.get(0) match {
@@ -178,19 +177,19 @@ describe("able.fs") { suite =>
 
   suite.it("copies files with overwrite control") { _ctx =>
     root := next_temp_path("fs-copy-file")
-    src := path.parse(root).join("src.txt").to_string()
-    dst := path.parse(root).join("nested/dst.txt").to_string()
+    src := root / "src.txt"
+    dst := root / "nested/dst.txt"
     do {
-      fs.write_text(src, "data", true)!
-      fs.copy_file(src, dst, nil)!
+      fs.write_text(src, "data", fs.WriteOptions { create_dirs: true })!
+      fs.copy_file(src, dst)!
       expect(fs.read_text(dst)!).to(eq("data"))
-      saw_exists := fs.copy_file(src, dst, nil) match {
+      saw_exists := fs.copy_file(src, dst) match {
         case IOError { kind: AlreadyExists } => true,
         case _ => false
       }
       expect(saw_exists).to(be_truthy())
-      fs.write_text(src, "updated", false)!
-      fs.copy_file(src, dst, true)!
+      fs.write_text(src, "updated")!
+      fs.copy_file(src, dst, fs.CopyOptions { overwrite: true })!
       expect(fs.read_text(dst)!).to(eq("updated"))
     } ensure {
       cleanup_path(root)
@@ -199,22 +198,22 @@ describe("able.fs") { suite =>
 
   suite.it("copies directory trees with overwrite control") { _ctx =>
     root := next_temp_path("fs-copy-dir")
-    src := path.parse(root).join("src").to_string()
-    dst := path.parse(root).join("dst").to_string()
+    src := root / "src"
+    dst := root / "dst"
     do {
-      fs.write_text(path.parse(src).join("alpha.txt").to_string(), "alpha", true)!
-      fs.write_text(path.parse(src).join("nested/beta.txt").to_string(), "beta", true)!
-      fs.copy_dir(src, dst, nil)!
-      expect(fs.read_text(path.parse(dst).join("alpha.txt").to_string())!).to(eq("alpha"))
-      expect(fs.read_text(path.parse(dst).join("nested/beta.txt").to_string())!).to(eq("beta"))
-      extra := path.parse(dst).join("extra.txt").to_string()
-      fs.write_text(extra, "extra", false)!
-      saw_exists := fs.copy_dir(src, dst, nil) match {
+      fs.write_text(src / "alpha.txt", "alpha", fs.WriteOptions { create_dirs: true })!
+      fs.write_text(src / "nested/beta.txt", "beta", fs.WriteOptions { create_dirs: true })!
+      fs.copy_dir(src, dst)!
+      expect(fs.read_text(dst / "alpha.txt")!).to(eq("alpha"))
+      expect(fs.read_text(dst / "nested/beta.txt")!).to(eq("beta"))
+      extra := dst / "extra.txt"
+      fs.write_text(extra, "extra")!
+      saw_exists := fs.copy_dir(src, dst) match {
         case IOError { kind: AlreadyExists } => true,
         case _ => false
       }
       expect(saw_exists).to(be_truthy())
-      fs.copy_dir(src, dst, true)!
+      fs.copy_dir(src, dst, fs.CopyOptions { overwrite: true })!
       expect(fs.exists(extra)).to(be_false())
     } ensure {
       cleanup_path(root)
@@ -223,10 +222,10 @@ describe("able.fs") { suite =>
 
   suite.it("touches files and removes paths explicitly") { _ctx =>
     root := next_temp_path("fs-touch")
-    file := path.parse(root).join("touch.txt").to_string()
-    dir := path.parse(root).join("dir").to_string()
+    file := root / "touch.txt"
+    dir := root / "dir"
     do {
-      fs.mkdir(root, true)!
+      fs.create_dir_all(root)!
       fs.touch(file)!
       expect(fs.exists(file)).to(be_truthy())
       meta_before := fs.stat(file)!
@@ -242,11 +241,11 @@ describe("able.fs") { suite =>
         case nil => expect(false).to(be_truthy())
       }
 
-      fs.mkdir(dir, true)!
-      fs.write_text(path.parse(dir).join("nested/file.txt").to_string(), "x", true)!
-      fs.remove_file(file)!
+      fs.create_dir_all(dir)!
+      fs.write_text(dir / "nested/file.txt", "x", fs.WriteOptions { create_dirs: true })!
+      fs.remove(file)!
       expect(fs.exists(file)).to(be_false())
-      fs.remove_dir(dir, true)!
+      fs.remove_all(dir)!
       expect(fs.exists(dir)).to(be_false())
     } ensure {
       cleanup_path(root)
@@ -255,9 +254,9 @@ describe("able.fs") { suite =>
 
   suite.it("reports missing paths as NotFound") { _ctx =>
     root := next_temp_path("fs-missing")
-    missing := path.parse(root).join("missing.txt").to_string()
+    missing := root / "missing.txt"
     do {
-      fs.mkdir(root, true)!
+      fs.create_dir_all(root)!
       expect(fs.exists(missing)).to(be_false())
       saw_not_found := fs.read_text(missing) match {
         case IOError { kind: NotFound } => true,
@@ -284,10 +283,10 @@ describe("able.fs") { suite =>
 
   suite.it("reports NotFound when removing missing paths") { _ctx =>
     root := next_temp_path("fs-remove-missing")
-    missing := path.parse(root).join("missing.txt").to_string()
+    missing := root / "missing.txt"
     do {
-      fs.mkdir(root, true)!
-      saw_not_found := fs.remove(missing, false) match {
+      fs.create_dir_all(root)!
+      saw_not_found := fs.remove(missing) match {
         case IOError { kind: NotFound } => true,
         case _ => false
       }
@@ -299,16 +298,16 @@ describe("able.fs") { suite =>
 
   suite.it("reports PermissionDenied for read-only files when possible") { _ctx =>
     root := next_temp_path("fs-permission")
-    file := path.parse(root).join("ro.txt").to_string()
+    file := root / "ro.txt"
     do {
-      fs.mkdir(root, true)!
-      handle := fs.open(file, fs.write_only(true, true), fs.mode(0o444))!
+      fs.create_dir_all(root)!
+      handle := fs.open(file, fs.write_only(), fs.mode(0o444))!
       io.write_all(handle, io.string_to_bytes("data"))!!
       io.close(handle)!!
       expect(fs.exists(file)).to(be_truthy())
       saw_permission := false
       opened := false
-      fs.open(file, fs.write_only(false, false), nil) match {
+      fs.open(file, fs.FsOpenFlags { ...fs.write_only(), create: false, truncate: false }) match {
         case IOError { kind: PermissionDenied } => { saw_permission = true },
         case err: Error => { return err },
         case reopened: IoHandle => {
@@ -324,10 +323,10 @@ describe("able.fs") { suite =>
 
   suite.it("reads empty files as zero lines") { _ctx =>
     root := next_temp_path("fs-lines-empty")
-    file := path.parse(root).join("empty.txt").to_string()
+    file := root / "empty.txt"
     do {
-      fs.mkdir(root, true)!
-      fs.write_text(file, "", false)!
+      fs.create_dir_all(root)!
+      fs.write_text(file, "")!
       lines := fs.read_lines(file)!
       expect(lines.len()).to(eq(0))
     } ensure {

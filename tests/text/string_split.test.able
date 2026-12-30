@@ -22,21 +22,4 @@ describe("String split/join") { suite =>
     expect(parts.get(2)!!).to(eq(""))
     expect(parts.get(3)!!).to(eq("c"))
   }
-
-  suite.it("joins and concats strings") { _ctx =>
-    arr: Array String := (Array).new()
-    arr.push(s("x"))
-    arr.push(s("y"))
-    joined := String.join(arr, s("-"))
-    joined.to_builtin() match {
-      case err: Error => { raise err },
-      case text: String => expect(text).to(eq("x-y"))
-    }
-
-    concat := String.concat(arr)
-    concat.to_builtin() match {
-      case err: Error => { raise err },
-      case text: String => expect(text).to(eq("xy"))
-    }
-  }
 }

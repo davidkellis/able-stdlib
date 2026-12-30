@@ -1,5 +1,6 @@
 package process
 
+import able.io.path.{Path}
 import able.kernel.{Array}
 import able.io.{IOError, io_error_from_host, io_java_error, io_java_decode_error}
 
@@ -302,7 +303,7 @@ struct ProcessEnv {
 struct ProcessSpec {
   command: String,
   args: Array String,
-  cwd: ?String,
+  cwd: ?Path,
   env: ?Array ProcessEnv,
   stdin: ?IoHandle,
   stdout: ?IoHandle,
@@ -338,8 +339,8 @@ methods ProcessSpec {
     }
   }
 
-  fn with_cwd(self: Self, cwd: String) -> ProcessSpec {
-    ProcessSpec { ...self, cwd }
+  fn with_cwd(self: Self, cwd: Path | String) -> ProcessSpec {
+    ProcessSpec { ...self, cwd: Path.new(cwd) }
   }
 
   fn with_env(self: Self, env: Array ProcessEnv) -> ProcessSpec {
@@ -664,7 +665,8 @@ fn process_spawn(spec: ProcessSpec) -> IOError | ProcHandle {
       pairs
     }
   }
-  process_java_spawn(spec.command, spec.args, spec.cwd, environment, spec.stdin, spec.stdout, spec.stderr) match {
+  cwd: ?String := spec.cwd match { case path: Path => `${path}`, case nil => nil }
+  process_java_spawn(spec.command, spec.args, cwd, environment, spec.stdin, spec.stdout, spec.stderr) match {
     case error: Error => {
       status := io_java_decode_error(error.message())
       path := if spec.command == "" { nil } else { spec.command }

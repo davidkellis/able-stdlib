@@ -2,6 +2,7 @@ package process_smoke_tests
 
 import able.io
 import able.io.{IOError, NotFound}
+import able.io.path.{Path}
 import able.os
 import able.process
 import able.process.{with_cwd, with_env}
@@ -18,7 +19,7 @@ fn main() -> void {
   spec := with_cwd_spec.with_env(env)
   saw_cwd := false
   spec.cwd match {
-    case value: String => {
+    case value: Path => {
       saw_cwd = true
       assert(value == os.cwd()!!, "with_cwd should set cwd field")
     },

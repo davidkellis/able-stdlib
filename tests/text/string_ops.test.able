@@ -173,4 +173,11 @@ describe("String splitting") { suite =>
     expect("".lines().len()).to(eq(0))
     expect("\n".lines().len()).to(eq(1))
   }
+
+  suite.it("wraps text at whitespace") { _ctx =>
+    expect(joined("one two  three\nfour".wrap(8))).to(eq_string("[one two|three|four]"))
+    expect(joined("a incomprehensible b".wrap(5))).to(eq_string("[a|incomprehensible|b]"))
+    expect(joined("h\u{e9}h\u{e9} \u{e9}".wrap(6))).to(eq_string("[h\u{e9}h\u{e9} \u{e9}]"))
+    expect(" \n ".wrap(10).len()).to(eq(0))
+  }
 }

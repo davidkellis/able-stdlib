@@ -6,7 +6,6 @@ import able.core.interfaces.{Error}
 import able.fs
 import able.io
 import able.io.{BufferedReader, BufferedWriter, Closed, IOError, NotFound}
-import able.io.path
 import able.io.path.{Path}
 import able.io.temp
 import able.kernel.{Array}
@@ -24,7 +23,7 @@ fn is_closed<T>(result: T) -> bool {
 
 fn next_temp_path(label: String) -> String {
   IO_TEMP_SEQ = IO_TEMP_SEQ + 1
-  base := path.parse(os.temp_dir())
+  base := os.temp_dir()
   temp_path := base.join(`able-${label}-${IO_TEMP_SEQ}`)
   if fs.exists(temp_path) { fs.remove_all(temp_path)!! }
   temp_path.to_string()
@@ -58,14 +57,14 @@ describe("able.io") { suite =>
       io.write_all(file.handle, bytes)!!
       io.close(file.handle)!!
       for size in [1, 7, 4096, 0, -3] {
-        reader := fs.open(file.path, fs.read_only(), nil)!
+        reader := fs.open(file.path, fs.read_only())!
         actual := io.read_all(reader, size)! ensure { io.close(reader)!! }
         expect(actual.len()).to(eq(513))
         for index in 0...513 {
           expect(actual.get(index)).to(eq(bytes.get(index)))
         }
       }
-    } ensure { temp.cleanup(file)! }
+    } ensure { fs.remove(file.path)! }
   }
 
   suite.it("converts strings to bytes and back") { _ctx =>
@@ -76,15 +75,15 @@ describe("able.io") { suite =>
 
   suite.it("reads and writes using io handles") { _ctx =>
     root := next_temp_path("io-basic")
-    file := path.parse(root).join("data.txt").to_string()
+    file := Path.new(root).join("data.txt").to_string()
     do {
-      fs.mkdir(root, true)!
-      handle := fs.open(file, fs.write_only(true, true), nil)!
+      fs.create_dir_all(root)!
+      handle := fs.open(file, fs.write_only())!
       expect(io.write(handle, io.string_to_bytes("abcdef"))!!).to(eq(6))
       io.flush(handle)!!
       io.close(handle)!!
 
-      handle = fs.open(file, fs.read_only(), nil)!
+      handle = fs.open(file, fs.read_only())!
       io.read(handle, 0) match {
         case err: Error => { raise err },
         case data: Array u8 => expect(data.len()).to(eq(0)),
@@ -114,10 +113,10 @@ describe("able.io") { suite =>
 
   suite.it("reads with non-positive sizes without consuming data") { _ctx =>
     root := next_temp_path("io-read-size")
-    file := path.parse(root).join("data.txt").to_string()
+    file := Path.new(root).join("data.txt").to_string()
     do {
-      fs.write_text(file, "abc", true)!
-      handle := fs.open(file, fs.read_only(), nil)!
+      fs.write_text(file, "abc", fs.WriteOptions { create_dirs: true })!
+      handle := fs.open(file, fs.read_only())!
       io.read(handle, -5) match {
         case err: Error => { raise err },
         case data: Array u8 => expect(data.len()).to(eq(0)),
@@ -153,13 +152,13 @@ describe("able.io") { suite =>
 
   suite.it("reads and writes all bytes") { _ctx =>
     root := next_temp_path("io-all")
-    file := path.parse(root).join("bytes.bin").to_string()
+    file := Path.new(root).join("bytes.bin").to_string()
     do {
-      fs.mkdir(root, true)!
-      handle := fs.open(file, fs.write_only(true, true), nil)!
+      fs.create_dir_all(root)!
+      handle := fs.open(file, fs.write_only())!
       io.write_all(handle, io.string_to_bytes("stream"))!!
       io.close(handle)!!
-      handle = fs.open(file, fs.read_only(), nil)!
+      handle = fs.open(file, fs.read_only())!
       bytes := io.read_all(handle, 2)!
       io.close(handle)!!
       expect(io.decode_utf8(bytes)!!).to(eq("stream"))
@@ -170,14 +169,14 @@ describe("able.io") { suite =>
 
   suite.it("writes and reads lines") { _ctx =>
     root := next_temp_path("io-lines")
-    file := path.parse(root).join("lines.txt").to_string()
+    file := Path.new(root).join("lines.txt").to_string()
     do {
-      fs.mkdir(root, true)!
-      handle := fs.open(file, fs.write_only(true, true), nil)!
+      fs.create_dir_all(root)!
+      handle := fs.open(file, fs.write_only())!
       io.write_line(handle, "first")!
       io.write_line(handle, "second")!
       io.close(handle)!!
-      handle = fs.open(file, fs.read_only(), nil)!
+      handle = fs.open(file, fs.read_only())!
       line1 := io.read_line(handle)
       line2 := io.read_line(handle)
       line3 := io.read_line(handle)
@@ -199,37 +198,37 @@ describe("able.io") { suite =>
   suite.it("returns the error of reading or writing a closed handle") { _ctx =>
     dir := temp.dir("able-io-closed-")!
     do {
-      handle := fs.open(`${dir.path}/file.txt`, fs.write_only(true, true), nil)!
+      handle := fs.open(`${dir}/file.txt`, fs.write_only())!
       io.close(handle)!
       expect(is_closed(io.write_line(handle, "late"))).to(be_truthy())
-      handle = fs.open(`${dir.path}/file.txt`, fs.read_only(), nil)!
+      handle = fs.open(`${dir}/file.txt`, fs.read_only())!
       io.close(handle)!
       expect(is_closed(io.read_line(handle))).to(be_truthy())
       expect(is_closed(io.read_all(handle, nil))).to(be_truthy())
       expect(is_closed(term.read_line_from(handle, io.stdout()))).to(be_truthy())
-    } ensure { temp.cleanup(dir)!! }
+    } ensure { fs.remove_all(dir)!! }
   }
 
   suite.it("reads a line that is not from a terminal") { _ctx =>
     dir := temp.dir("able-io-line-")!
     do {
-      place := `${dir.path}/file.txt`
-      fs.write_text(place, "only\n", false)!
-      handle := fs.open(place, fs.read_only(), nil)!
+      place := `${dir}/file.txt`
+      fs.write_text(place, "only\n")!
+      handle := fs.open(place, fs.read_only())!
       first := term.read_line_from(handle, io.stdout())
       second := term.read_line_from(handle, io.stdout())
       io.close(handle)!
       first match { case line: String => expect(line).to(eq("only")), case _ => expect(false).to(be_truthy()) }
       second match { case nil => {}, case _ => expect(false).to(be_truthy()) }
-    } ensure { temp.cleanup(dir)!! }
+    } ensure { fs.remove_all(dir)!! }
   }
 
   suite.it("buffered reader handles mixed newlines") { _ctx =>
     root := next_temp_path("io-buffered-reader")
-    file := path.parse(root).join("mixed.txt").to_string()
+    file := Path.new(root).join("mixed.txt").to_string()
     do {
-      fs.write_text(file, "alpha\r\nbeta\nfinal", true)!
-      handle := fs.open(file, fs.read_only(), nil)!
+      fs.write_text(file, "alpha\r\nbeta\nfinal", fs.WriteOptions { create_dirs: true })!
+      handle := fs.open(file, fs.read_only())!
       reader := io.BufferedReader.new(handle, 4)
       line1 := read_line_checked(reader)
       line2 := read_line_checked(reader)
@@ -256,10 +255,10 @@ describe("able.io") { suite =>
 
   suite.it("buffered writer flushes data") { _ctx =>
     root := next_temp_path("io-buffered-writer")
-    file := path.parse(root).join("out.txt").to_string()
+    file := Path.new(root).join("out.txt").to_string()
     do {
-      fs.mkdir(root, true)!
-      handle := fs.open(file, fs.write_only(true, true), nil)!
+      fs.create_dir_all(root)!
+      handle := fs.open(file, fs.write_only())!
       writer := io.BufferedWriter.new(handle, 3)
       writer.write_bytes(io.string_to_bytes("abcd"))!
       writer.flush()!
@@ -272,9 +271,9 @@ describe("able.io") { suite =>
 
   suite.it("creates temp directories") { _ctx =>
     dir := temp.dir("able-io-temp-dir-")!
-    expect(fs.exists(dir.path)).to(be_truthy())
-    temp.cleanup(dir)!
-    expect(fs.exists(dir.path)).to(be_false())
+    expect(fs.exists(dir)).to(be_truthy())
+    fs.remove_all(dir)!
+    expect(fs.exists(dir)).to(be_false())
   }
 
   suite.it("creates temp files") { _ctx =>
@@ -282,7 +281,7 @@ describe("able.io") { suite =>
     io.write_all(temp_file.handle, io.string_to_bytes("temp data"))!!
     io.close(temp_file.handle)!!
     expect(fs.read_text(temp_file.path)!).to(eq("temp data"))
-    temp.cleanup(temp_file)!
+    fs.remove(temp_file.path)!
     expect(fs.exists(temp_file.path)).to(be_false())
   }
 }

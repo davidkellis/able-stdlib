@@ -4,7 +4,6 @@ import able.core.interfaces.{Error}
 import able.fs
 import able.io.{IOError, NotFound}
 import able.io.temp
-import able.io.path
 import able.io.path.{Path}
 import able.os
 
@@ -31,15 +30,13 @@ fn main() -> void {
   }
 
   original := os.cwd()!!
-  root := temp.dir("able-os-smoke-")!!.path
+  root := temp.dir("able-os-smoke-")!!
   do {
     os.chdir(root)!!
-    current_path: Path := path.parse(os.cwd()!!)
-    root_path: Path := path.parse(root)
-    assert(current_path.basename() == root_path.basename(), "chdir should change cwd")
+    assert(os.cwd()!!.basename() == root.basename(), "chdir should change cwd")
   } ensure {
     os.chdir(original)!!
-    cleanup_path(root)
+    fs.remove_all(root)!!
   }
 
   missing := `${root}-missing`

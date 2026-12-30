@@ -10,6 +10,7 @@ package format
 ##                | ' '  print a space where a '+' would go
 ##                | '0'  pad with zeros after the sign and prefix (ignored
 ##                       with '-', with an integer precision, and for NaN/inf)
+##                | ','  group the digits in threes: 1,234,567 (d, f, F)
 ##                | '#'  integers: 0x / 0X / 0o / 0b prefix;
 ##                       %g / %G: keep trailing zeros
 ##     verb      := d | x | X | o | b    integers (decimal, hex, octal, binary)
@@ -21,7 +22,8 @@ package format
 ## (f, e) or significant digits (g), default 6. A malformed spec, a second
 ## directive or a verb that does not fit the value raises FormatError.
 ## Examples: `255.format("0x%04X")` is "0x00FF", `-3.14159.format("%+8.2f")`
-## is "   -3.14", `42.format("[%-5d]")` is "[42   ]".
+## is "   -3.14", `42.format("[%-5d]")` is "[42   ]" and
+## `1234567.5.format("%,.2f")` is "1,234,567.50".
 
 import able.kernel.{Array, __able_String_from_builtin, __able_String_to_builtin}
 import able.collections.array
@@ -34,6 +36,7 @@ private struct FormatSpec {
   space: bool,
   zero: bool,
   alt: bool,
+  group: bool,
   width: i32,
   precision: i32,
   verb: u8
@@ -54,6 +57,7 @@ private fn parse_format_spec(spec: String) -> FormatSpec {
   space := false
   zero := false
   alt := false
+  group := false
   width := 0
   precision := -1
   verb := 0_u8
@@ -80,6 +84,7 @@ private fn parse_format_spec(spec: String) -> FormatSpec {
       elsif flag == 32_u8 { space = true }
       elsif flag == 48_u8 { zero = true }
       elsif flag == 35_u8 { alt = true }
+      elsif flag == 44_u8 { group = true }
       else { flags_done = true }
       if !flags_done { idx = idx + 1 }
     }
@@ -96,7 +101,10 @@ private fn parse_format_spec(spec: String) -> FormatSpec {
     idx = idx + 1
   }
   if !found { format_error(`format spec has no directive: "${spec}"`) }
-  FormatSpec { prefix, suffix, left, plus, space, zero, alt, width, precision, verb }
+  if group && !groups_digits(verb) {
+    format_error(`format flag ',' does not apply to verb '${verb_text(verb)}'`)
+  }
+  FormatSpec { prefix, suffix, left, plus, space, zero, alt, group, width, precision, verb }
 }
 
 private fn scan_digits(bytes: Array u8, start: i64) -> i64 {
@@ -114,6 +122,19 @@ private fn digits_value(bytes: Array u8, start: i64, end: i64, spec: String) -> 
     idx = idx + 1
   }
   value
+}
+
+private fn groups_digits(verb: u8) -> bool { verb == 100_u8 || verb == 102_u8 || verb == 70_u8 }
+
+## `number` with a comma between each three digits before the point.
+private fn with_commas(number: Array u8) -> Array u8 {
+  whole := scan_digits(number, 0)
+  out: Array u8 := Array.with_capacity(number.len() + whole // 3)
+  for { index, value } in number.lazy().enumerate() {
+    if index > 0 && index < whole && (whole - index) % 3 == 0 { out.push(44_u8) }
+    out.push(value)
+  }
+  out
 }
 
 private fn verb_text(verb: u8) -> String {
@@ -152,6 +173,7 @@ private fn render_integer(spec: FormatSpec, negative: bool, digits: Array u8) ->
     missing = missing - 1
   }
   body.push_all(digits)
+  if spec.group { body = with_commas(body) }
   render_padded(spec, sign_byte(spec, negative), body, prefix_len, spec.precision < 0)
 }
 
@@ -179,7 +201,8 @@ private fn format_float(value: f64, spec: String) -> String {
     check_float_verb(verb)
     ""
   }
-  render_padded(directive, sign_byte(directive, negative), __able_String_from_builtin(text), 0, true)
+  number := __able_String_from_builtin(text)
+  render_padded(directive, sign_byte(directive, negative), if directive.group { with_commas(number) } else { number }, 0, true)
 }
 
 private fn check_float_verb(verb: u8) -> void {
