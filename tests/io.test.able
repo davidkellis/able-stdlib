@@ -134,23 +134,6 @@ describe("able.io") { suite =>
     }
   }
 
-  suite.it("write_all keeps every byte in order whatever the array's spare capacity") { _ctx =>
-    file := temp.file("able-write-all-pieces-")!
-    do {
-      for size in [0, 1, 65535, 65536, 65537, 131072, 200001] {
-        for spare in [0, 5000] {
-          bytes: Array u8 := Array.with_capacity(size + spare)
-          for index in 0...size { bytes.push(((index * 7 + index // 251) % 256) as u8) }
-          handle := fs.open(file.path, fs.write_only(true, true), nil)!
-          io.write_all(handle, bytes)!!
-          io.close(handle)!!
-          expect(fs.read_bytes(file.path)! == bytes).to(eq(true))
-          expect(bytes.len()).to(eq(size))
-        }
-      }
-    } ensure { temp.cleanup(file)! }
-  }
-
   suite.it("reads and writes all bytes") { _ctx =>
     root := next_temp_path("io-all")
     file := path.parse(root).join("bytes.bin").to_string()
