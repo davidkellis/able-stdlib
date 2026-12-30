@@ -1,0 +1,69 @@
+package process_command_specs
+
+import able.spec.*
+import able.collections.array
+import able.core.interfaces.{Error}
+import able.io.{IOError, NotFound}
+import able.concurrency.{TimeoutError}
+import able.process.{Command, CommandFailed}
+import able.time.{Duration}
+
+fn shell(script: String) -> Command { Command.new("sh", ["-c", script]) }
+
+describe("Command") { suite =>
+  suite.it("gives what a program printed, as text and as lines") { _ctx =>
+    expect(shell("echo one; echo two").text()!!).to(eq("one\ntwo"))
+    expect(shell("echo one; echo; echo two").lines()!!).to(eq(["one", "", "two"]))
+    expect(Command.new("true").text()!!).to(eq(""))
+    expect(Command.new("true").lines()!!.len()).to(eq(0))
+  }
+
+  suite.it("passes input, arguments, a directory and variables") { _ctx =>
+    expect(Command.new("sort").with_input("b\na\n").text()!!).to(eq("a\nb"))
+    expect(Command.new("cat").with_input([104_u8, 105]).text()!!).to(eq("hi"))
+    expect(Command.new("printf", ["%s", "$HOME; *"]).text()!!).to(eq("$HOME; *"))
+    expect(shell("pwd").in_dir("/").text()!!).to(eq("/"))
+    greeting := shell("echo $A$B").with_env("A", "x").with_env("B", "y").with_env("A", "z")
+    expect(greeting.text()!!).to(eq("zy"))
+  }
+
+  suite.it("runs the same command again") { _ctx =>
+    count := Command.new("wc", ["-c"]).with_input("1234")
+    expect(count.text()!!.trim()).to(eq("4"))
+    expect(count.text()!!.trim()).to(eq("4"))
+  }
+
+  suite.it("reports a failure with the program's own words") { _ctx =>
+    failing := shell("echo no luck >&2; exit 3")
+    expect(failing.run()!!.status.code).to(eq(3))
+    failing.text() match {
+      case failure: CommandFailed => {
+        expect(failure.status.code).to(eq(3))
+        expect(failure.message()).to(eq("sh -c 'echo no luck >&2; exit 3' exited with 3: no luck"))
+      },
+      case _ => fail("expected a CommandFailed")
+    }
+    expect(shell("kill -9 $$").text() match { case error: Error => error.message(), case _ => "" })
+      .to(eq("sh -c 'kill -9 $$' was ended by signal KILL"))
+  }
+
+  suite.it("is an IOError when there is no such program") { _ctx =>
+    missing := Command.new("able-no-such-program").text() match { case IOError { kind: NotFound } => true, case _ => false }
+    expect(missing).to(eq(true))
+  }
+
+  suite.it("ends a program that takes too long, whatever it has started") { _ctx =>
+    slow := shell("sleep 30; echo late").with_timeout(Duration.from_millis(100))
+    expect(slow.run() match { case _: TimeoutError => true, case _ => false }).to(eq(true))
+    expect(shell("echo quick").with_timeout(Duration.from_secs(30)).text()!!).to(eq("quick"))
+  }
+
+  suite.it("reports how a program on the terminal ended") { _ctx =>
+    expect(Command.new("true").run_attached() match { case _: Error => false, case _ => true }).to(eq(true))
+    expect(Command.new("false").run_attached() match { case _: CommandFailed => true, case _ => false }).to(eq(true))
+  }
+
+  suite.it("prints as one would type it") { _ctx =>
+    expect(`${Command.new("git", ["commit", "-m", "it's done", ""])}`).to(eq("git commit -m 'it'\\''s done' ''"))
+  }
+}

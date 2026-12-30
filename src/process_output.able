@@ -42,7 +42,11 @@ fn output(spec: ProcessSpec, input: ?Array u8) -> !Output {
   bytes: Array u8 := input match { case nil => Array.new(), case data: Array u8 => data }
   stdin_handle: ?IoHandle := if owns_stdin { nil } else { spec.stdin }
   handle := process_spawn(ProcessSpec { ...spec, stdin: stdin_handle, stdout: nil, stderr: nil })!
-  collected := process_collect(handle, bytes, owns_stdin)
+  collect(handle, bytes, owns_stdin)
+}
+
+private fn collect(handle: ProcHandle, input: Array u8, owns_stdin: bool) -> !Output {
+  collected := process_collect(handle, input, owns_stdin)
   ## Always reap the child, even when collecting failed.
   status := process_wait(handle)!
   streams := collected!

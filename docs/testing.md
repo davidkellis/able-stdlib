@@ -48,6 +48,8 @@ An example's block may use `!`: an error that leaves it fails the example.
 | `expect(call()).to(fail_with<OutOfStock>())` | a `!T` that is an error of this type |
 | `expect({ => call() }).to(raise_error())` | a block that raises; `raise_error_with_message("...")` |
 
+`fail("message")` fails the example, for a branch that must not be reached.
+
 A matcher of one's own takes both messages and a condition:
 
 ```able
