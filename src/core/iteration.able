@@ -1,5 +1,5 @@
 package iteration
-import able.kernel.{Range::KernelRange, RangeFactory, IteratorEnd, Indexed, Pair, Partition, Iterator}
+import able.kernel.{RangeFactory, IteratorEnd, Indexed, Pair, Partition, Iterator}
 
 ## The iteration protocol is kernel-resident (spec 6.12.0): it is in scope
 ## everywhere, and this package re-exports it so imports name the same types.
@@ -21,11 +21,6 @@ interface Range Start End Out {
 }
 
 impl Range i32 i32 i32 for RangeFactory {
-  fn inclusive_range(start: i32, finish: i32) -> Iterable i32 {
-    KernelRange { start: start, end: finish, inclusive: true }
-  }
-
-  fn exclusive_range(start: i32, finish: i32) -> Iterable i32 {
-    KernelRange { start: start, end: finish, inclusive: false }
-  }
+  fn inclusive_range(start: i32, finish: i32) -> Iterable i32 { start..finish }
+  fn exclusive_range(start: i32, finish: i32) -> Iterable i32 { start...finish }
 }

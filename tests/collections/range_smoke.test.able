@@ -29,18 +29,23 @@ fn check_inclusive_increasing() -> void {
   }
 }
 
-fn check_exclusive_decreasing() -> void {
-  iter := RangeFactory.exclusive_range(3, 0).iterator()
+fn check_reversed_is_empty() -> void {
+  assert(RangeFactory.exclusive_range(3, 0).is_empty(), "a range that ends below its start is empty")
+  assert(RangeFactory.inclusive_range(3, 0).to_array().len() == 0, "a range that ends below its start visits nothing")
+}
+
+fn check_decreasing() -> void {
+  iter := 3.down_to(1).iterator()
   iter.next() match {
-    case value: i32 => assert(value == 3, "exclusive range should start at the first value"),
+    case value: i32 => assert(value == 3, "a descending range should start at the first value"),
     case IteratorEnd {} => { raise RaisedText { message: "unexpected end of iterator" } }
   }
   iter.next() match {
-    case value: i32 => assert(value == 2, "exclusive descending range steps backward"),
+    case value: i32 => assert(value == 2, "a descending range steps backward"),
     case IteratorEnd {} => { raise RaisedText { message: "unexpected end of iterator" } }
   }
   iter.next() match {
-    case value: i32 => assert(value == 1, "exclusive descending range stops before the end bound"),
+    case value: i32 => assert(value == 1, "a descending range includes the end bound"),
     case IteratorEnd {} => { raise RaisedText { message: "unexpected end of iterator" } }
   }
   iter.next() match {
@@ -51,7 +56,8 @@ fn check_exclusive_decreasing() -> void {
 
 fn main() -> void {
   check_inclusive_increasing()
-  check_exclusive_decreasing()
+  check_reversed_is_empty()
+  check_decreasing()
 }
 
 main()
