@@ -5,11 +5,12 @@ package net_http_app_test
 import able.collections.array
 import able.compress.gzip
 import able.concurrency.{Channel}
+import able.core.iteration.{Pair}
 import able.fs
 import able.kernel.{Array}
 import able.net.{ShutdownWrite, SocketAddr, TcpStream}
 import able.net.http.{
-  AnySite, BadRequest, Client, ClientOptions, Cookie, Event, Handler, HttpError, Request, Response, Router, Server, ServerOptions, TimedOut, compressed, files_in, http_date,
+  AnySite, BadRequest, Client, ClientOptions, Cookie, Event, FromForm, Handler, HttpError, Request, Response, Router, Server, ServerOptions, TimedOut, compressed, files_in, http_date,
   send_file
 }
 import able.spec.*
@@ -112,6 +113,34 @@ describe("cookies") { suite =>
     expect(request.cookie("q")).to(eq("x"))
     expect(request.cookie("rate")).to(eq("100%"))
     expect(request.cookie("b")).to(be_nil())
+  }
+}
+
+struct Order { tea: String, grams: i64, gift: bool, note: ?String, extras: Array String }
+derive FromForm for Order
+
+fn order_text(order: Order) -> String {
+  `${order.tea} ${order.grams} ${order.gift} ${order.note or { "-" }} ${order.extras}`
+}
+
+describe("structs from forms and queries") { suite =>
+  suite.it("read each field from what was sent under its name") { _ =>
+    app := Router.new()
+      .post("/") { request => Response.text(200, order_text(request.form_as<Order>()!)) }
+      .get("/") { request => Response.text(200, order_text(request.query_as<Order>()!)) }
+    for { first::sent, second::wanted } in [
+      Pair { first: "tea=mint&grams=5&gift=on&note=hi+you&extras=a&extras=b", second: "mint 5 true hi you [a, b]" },
+      Pair { first: "tea=&grams=5&note=&more=1", second: " 5 false - []" },
+      Pair { first: "tea=mint", second: "\"grams\" is missing" },
+      Pair { first: "tea=mint&grams=x", second: "\"grams\": invalid digit in i64 literal: \"x\"" },
+      Pair { first: "tea=mint&grams=5&gift=maybe", second: "\"gift\": expected true or false" }
+    ] {
+      posted := app.handle(Request.post("/", sent.bytes().to_array(), "application/x-www-form-urlencoded"))
+      expect(posted.body_text()!).to(eq(wanted))
+      expect(posted.status).to(eq(if wanted.starts_with("\"") { 400 } else { 200 }))
+      expect(app.handle(Request.get(`/?${sent}`)).body_text()!).to(eq(wanted))
+    }
+    expect(app.handle(Request.get("/")).body_text()!).to(eq("\"tea\" is missing"))
   }
 }
 

@@ -60,15 +60,25 @@ fn message<T>(result: !T) -> String {
 }
 
 struct Size { width: i64, height: i64 }
+derive ToToml, FromToml for Size
 
-impl ToToml for Size {
-  fn to_toml(self: Self) -> TomlValue {
-    TomlTable.new().with("width", self.width).with("height", self.height)
+struct Server { host: String, port: ?i64, sizes: Array Size }
+derive ToToml, FromToml for Server
+
+describe("derived TOML") { suite =>
+  suite.it("leaves out the key of a field that is nil") { _ctx =>
+    server := Server { host: "a", port: nil, sizes: [Size { width: 1, height: 2 }] }
+    text := toml.encode(server)!
+    expect(text).to(eq("host = \"a\"\n\n[[sizes]]\nwidth = 1\nheight = 2\n"))
+    expect(toml.decode<Server>(text)!.port == nil).to(be_truthy())
+    server.port = 80
+    expect(toml.decode<Server>(toml.encode(server)!)!.port).to(eq(80_i64))
   }
-}
 
-impl FromToml for Size {
-  fn from_toml(toml: TomlValue) -> !Size { Size { width: toml.integer("width")!, height: toml.integer("height")! } }
+  suite.it("says where a value is wrong") { _ctx =>
+    expect(toml.decode<Server>("host = \"a\"\nport = \"x\"\nsizes = []")).to(fail_with("$.port: expected an integer, got a string"))
+    expect(toml.decode<Server>("host = \"a\"\nsizes = [{ width = 1 }]")).to(fail_with("$.sizes[0].height: missing"))
+  }
 }
 
 describe("able.encoding.toml parsing") { suite =>
