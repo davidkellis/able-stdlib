@@ -1,0 +1,94 @@
+package fs_watch_test
+
+import able.collections.array
+import able.concurrency.{Await, Channel}
+import able.fs
+import able.fs.watch
+import able.fs.watch.{Change, ChangeKind, Created, Modified, Removed, WatchOptions, Watcher}
+import able.io.path.{Path}
+import able.spec.*
+
+## Reads changes until `path` had one of this kind; false after ten seconds.
+fn comes(changes: Channel Change, path: Path, kind: ChangeKind) -> bool {
+  loop {
+    seen := await [
+      changes.try_recv { change => change.path == path && change.kind == kind },
+      Await.sleep_ms(10000) { => nil }
+    ]
+    seen match {
+      case nil => { return false },
+      case true => { return true },
+      case _ => {}
+    }
+  }
+}
+
+describe("able.fs.watch") { suite =>
+  suite.it("reports what happens to files") { t =>
+    dir := t.temp_dir()
+    file := dir / "a.txt"
+    watch.with_changes(dir) { changes =>
+      fs.write_text(file, "1")!
+      expect(comes(changes, file, Created)).to(be_truthy())
+      fs.write_text(file, "2")!
+      expect(comes(changes, file, Modified)).to(be_truthy())
+      fs.remove(file)!
+      expect(comes(changes, file, Removed)).to(be_truthy())
+      void
+    }
+  }
+
+  suite.it("follows new directories") { t =>
+    dir := t.temp_dir()
+    watch.with_changes(dir) { changes =>
+      file := dir / "x" / "y" / "a.txt"
+      fs.write_text(file, "1", fs.WriteOptions { create_dirs: true })!
+      expect(comes(changes, file, Created)).to(be_truthy())
+      fs.remove(file)!
+      expect(comes(changes, file, Removed)).to(be_truthy())
+      void
+    }
+  }
+
+  suite.it("can keep to the directory itself") { t =>
+    dir := t.temp_dir()
+    fs.create_dir(dir / "sub")!
+    watch.with_changes(dir, WatchOptions { recursive: false }) { changes =>
+      fs.write_text(dir / "sub" / "hidden.txt", "1")!
+      fs.write_text(dir / "last.txt", "1")!
+      first := changes.receive()!!
+      expect(first.path == dir / "last.txt").to(be_truthy())
+      void
+    }
+  }
+
+  suite.it("watches one file") { t =>
+    dir := t.temp_dir()
+    file := dir / "settings.toml"
+    fs.write_text(file, "1")!
+    watch.with_changes(file) { changes =>
+      fs.write_text(dir / "other.txt", "1")!
+      fs.write_text(file, "2")!
+      expect(`${changes.receive()!!.path}`).to(eq(`${file}`))
+      void
+    }
+  }
+
+  suite.it("ends when the directory is removed or the watcher closed") { t =>
+    dir := t.temp_dir() / "gone"
+    fs.create_dir(dir)!
+    watch.with_changes(dir) { changes =>
+      fs.remove(dir)!
+      for _ in changes {}
+      void
+    }!
+    watcher := Watcher.open(t.temp_dir())!
+    watcher.close()
+    watcher.close()
+    expect(watcher.changes.receive() == nil).to(be_truthy())
+  }
+
+  suite.it("needs something to watch") { t =>
+    expect(Watcher.open(t.temp_dir() / "missing")).to(fail_with<Error>())
+  }
+}

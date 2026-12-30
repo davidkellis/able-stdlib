@@ -1,0 +1,35 @@
+package os
+
+import able.io.path.{Path}
+
+## Where the program called `app` keeps the user's settings: `~/.config/app` on
+## Linux ($XDG_CONFIG_HOME), `~/Library/Application Support/app` on macOS,
+## `%APPDATA%\app` on Windows. nil without a home directory. This and the two
+## below only name the place; make it with `fs.create_dir_all`.
+fn config_dir(app: String) -> ?Path { user_dir("XDG_CONFIG_HOME", ".config", "Library/Application Support", "APPDATA", app) }
+
+## Where `app` keeps data that the user would miss: `~/.local/share/app` on
+## Linux ($XDG_DATA_HOME), otherwise beside the settings.
+fn data_dir(app: String) -> ?Path { user_dir("XDG_DATA_HOME", ".local/share", "Library/Application Support", "APPDATA", app) }
+
+## Where `app` keeps what it can make again: `~/.cache/app` on Linux
+## ($XDG_CACHE_HOME), `~/Library/Caches/app` on macOS, `%LOCALAPPDATA%\app` on
+## Windows.
+fn cache_dir(app: String) -> ?Path { user_dir("XDG_CACHE_HOME", ".cache", "Library/Caches", "LOCALAPPDATA", app) }
+
+private fn user_dir(xdg: String, linux: String, mac: String, windows: String, app: String) -> ?Path {
+  system := system_name()
+  if system.starts_with("Windows") { return place_in(windows) match { case nil => nil, case place: Path => place / app } }
+  if system.starts_with("Mac") { return home_dir()! / mac / app }
+  base := place_in(xdg) or { home_dir()! / linux }
+  base / app
+}
+
+## The directory in the environment variable `name`. A relative one is
+## ignored, as the XDG specification asks.
+private fn place_in(name: String) -> ?Path {
+  place := Path.new(env(name)!)
+  if place.is_absolute() { place } else { nil }
+}
+
+private extern java fn system_name() -> String { return System.getProperty("os.name"); }

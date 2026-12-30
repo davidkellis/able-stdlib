@@ -1,0 +1,30 @@
+package os_signals_test
+
+import able.concurrency.{Await, Channel}
+import able.os.signals
+import able.os.signals.{Signal}
+import able.process.{Command}
+import able.spec.*
+
+fn send_to_self(name: String) -> !void {
+  Command.new("sh", ["-c", `kill -${name} $PPID`]).run()!
+  void
+}
+
+fn next(heard: Channel Signal) -> String {
+  await [heard.try_recv { signal => `${signal}` }, Await.sleep_ms(10000) { => "nothing" }]
+}
+
+describe("able.os.signals") { suite =>
+  suite.it("gives every listener every signal") { _ =>
+    one := signals.listen()
+    other := signals.listen()
+    send_to_self("TERM")!
+    expect(next(one)).to(eq("terminate"))
+    expect(next(other)).to(eq("terminate"))
+    one.close()
+    send_to_self("INT")!
+    expect(next(other)).to(eq("interrupt"))
+    void
+  }
+}

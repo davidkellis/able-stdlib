@@ -57,3 +57,27 @@ true
 For output while the program still runs, start it with `process.spawn` and a
 `ProcessSpec`; `stdout(handle)` is then an `IoHandle` to read from, and `wait`
 gives the status.
+
+## Being asked to end (`able.os.signals`)
+
+Ctrl-C and `kill` end a program at once. To finish something first, wait for
+the signal:
+
+```able
+import able.os.signals
+import able.process.{Command}
+
+fn main() -> !void {
+  heard := signals.listen()
+  Command.new("sh", ["-c", "kill -TERM $PPID"]).run()!
+
+  print(`${heard.receive()!!}: saving`)
+  heard.close()
+}
+```
+
+prints `terminate: saving`. `listen` gives a `Channel` of `Interrupt` (Ctrl-C)
+and `Terminate` (`kill`, a service manager, a container that stops), so `await`
+can wait for it together with other work. While it is open, signals no longer
+end the program; close it before a long clean-up, so that a second Ctrl-C does.
+A program that has nothing else to wait for calls `signals.wait()`.

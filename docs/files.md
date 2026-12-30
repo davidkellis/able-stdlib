@@ -98,6 +98,57 @@ unless told `fs.CopyOptions { overwrite: true }`. `fs.rename` moves.
 `fs.read_dir` lists one directory; `fs.walk` goes down the tree and skips
 directories on request.
 
+## Changes while the program runs
+
+```able
+import able.fs
+import able.fs.watch
+import able.io.temp
+
+fn main() -> !void {
+  temp.with_dir { dir =>
+    watch.with_changes(dir) { changes =>
+      fs.write_text(dir / "notes.txt", "tea")!
+      for { path, kind } in changes {
+        print(`${path.basename()} ${kind}`)
+        break
+      }
+      void
+    }
+  }
+}
+```
+
+prints `notes.txt created`. `changes` is a `Channel`, so `await` can wait for it
+together with other things. The kinds are `Created`, `Modified`, `Removed` and
+`Missed`, which means that more happened than the system could report: look at
+everything again. New directories are watched too. A single file can be watched
+as well. A save may arrive as several changes, so when you rebuild something,
+read what else is there with `changes.try_receive()` first. On macOS changes
+arrive with a delay of some seconds, as the JVM looks for them itself there.
+
+## The user's directories
+
+`os.config_dir("tea")` is where a program called tea keeps settings
+(`~/.config/tea` on Linux), `os.data_dir("tea")` where it keeps data, and
+`os.cache_dir("tea")` what it can make again. They follow the environment and
+the custom of the system, only name a place, and are nil without a home
+directory.
+
+```able
+import able.fs
+import able.io.path.{Path}
+import able.os
+
+fn main() -> void {
+  place := os.config_dir("tea") or { fail_without_home() }
+  settings := fs.read_text(place / "settings.toml") or { "" }
+  print(settings.len_bytes())
+}
+
+fn fail_without_home() -> Path { raise RangeError { message: "there is no home directory" } }
+```
+
 ## Errors
 
 ```able

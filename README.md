@@ -96,9 +96,9 @@ needs no import. [docs/collections.md](docs/collections.md) says which is which.
 | `numbers.*` | exact decimals for money (`decimal`), `bigint`, `biguint`, `rational`; `parse`, `float`, `bounds` | [numbers](docs/numbers.md) |
 | `math.stats` | mean, median, quantiles, deviation, correlation, linear fit, histogram | [numbers](docs/numbers.md) |
 | `math`, `random` | functions and constants; a seedable generator with `int_in`, `shuffle`, `choose` | |
-| `fs`, `io.path`, `io.temp`, `io.glob` | files, directories, paths, temporary files, patterns | [files](docs/files.md), [glob](docs/glob.md) |
+| `fs`, `fs.watch`, `io.path`, `io.temp`, `io.glob` | files, directories, their changes, paths, temporary files, patterns | [files](docs/files.md), [glob](docs/glob.md) |
 | `io` | `Reader`, `Writer`, buffering, the standard streams | |
-| `os`, `process`, `term` | arguments, environment and directories; other programs; the terminal | [process](docs/process.md) |
+| `os`, `os.signals`, `process`, `term` | arguments, environment and directories; Ctrl-C and `kill`; other programs; the terminal | [process](docs/process.md) |
 | `cli`, `log` | options and subcommands with help; structured logging | [cli](docs/cli.md), [log](docs/log.md) |
 | `time`, `time.zone` | `Date`, `DateTime`, `Duration`, `Instant`, `SystemTime`, ISO 8601, patterns such as `%d/%m/%Y`, `sleep`; time zones | [time](docs/time.md) |
 | `json` | JSON values, your own types, streams, JSON Lines | [json](docs/json.md) |
