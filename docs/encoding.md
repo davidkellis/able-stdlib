@@ -99,22 +99,16 @@ TOML line 2, column 5: invalid value "tru"
 written offset), `TomlLocalDateTime`, `TomlLocalDate` and `TomlLocalTime`.
 
 `toml.encode` writes a table, and `toml.decode<T>` reads a document as a T.
-Your own types take part with `ToToml` and `FromToml`:
+Your own types take part with `ToToml` and `FromToml`. A derived one is a table
+with a key for each field. TOML has no null, so the key of a `?T` that is nil is
+left out, and may be missing. [JSON](json.md) shows when to write them by hand.
 
 ```able
 import able.encoding.toml
-import able.encoding.toml.{FromToml, ToToml, TomlLocalDate, TomlTable, TomlValue}
+import able.encoding.toml.{FromToml, ToToml, TomlLocalDate, TomlTable}
 
 struct Person { name: String, born: TomlLocalDate }
-
-impl ToToml for Person {
-  fn to_toml(self: Self) -> TomlValue { TomlTable.new().with("name", #name).with("born", #born) }
-}
-impl FromToml for Person {
-  fn from_toml(toml: TomlValue) -> !Person {
-    Person { name: toml.string("name")!, born: toml.read<TomlLocalDate>("born")! }
-  }
-}
+derive ToToml, FromToml for Person
 
 fn main() -> !void {
   ada := Person { name: "Ada", born: TomlLocalDate { year: 1815, month: 12, day: 10 } }

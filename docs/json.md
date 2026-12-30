@@ -7,46 +7,17 @@ whole program; what it prints follows it.
 ## Your own types
 
 Numbers (`Decimal` as well), `bool`, `String`, `char`, `?T`, arrays, maps, `Pair`, `Date`,
-`DateTime` and `Uuid` have a JSON form. A struct gets one by saying what its fields are
-called:
+`DateTime` and `Uuid` have a JSON form. A struct gets one with `derive`: an
+object with a key for each field.
 
 ```able
 import able.json
-import able.json.{FromJson, JsonObject, JsonValue, ToJson}
+import able.json.{FromJson, ToJson}
 
 struct Address { street: String, city: String }
 struct User { id: i64, name: String, active: bool, email: ?String, address: Address, tags: Array String }
-
-impl ToJson for Address {
-  fn to_json(self: Self) -> JsonValue { JsonObject.new().with("street", #street).with("city", #city) }
-}
-impl FromJson for Address {
-  fn from_json(json: JsonValue) -> !Address { Address { street: json.string("street")!, city: json.string("city")! } }
-}
-
-impl ToJson for User {
-  fn to_json(self: Self) -> JsonValue {
-    JsonObject.new()
-      .with("id", #id)
-      .with("name", #name)
-      .with("active", #active)
-      .with("email", #email)
-      .with("address", #address)
-      .with("tags", #tags)
-  }
-}
-impl FromJson for User {
-  fn from_json(json: JsonValue) -> !User {
-    User {
-      id: json.integer("id")!,
-      name: json.string("name")!,
-      active: json.bool("active")!,
-      email: json.optional<String>("email")!.value,
-      address: json.read<Address>("address")!,
-      tags: json.read<Array String>("tags")!
-    }
-  }
-}
+derive ToJson, FromJson for Address
+derive ToJson, FromJson for User
 
 fn main() -> !void {
   home := Address { street: "12 St James's Square", city: "London" }
@@ -58,6 +29,8 @@ fn main() -> !void {
 
   broken := text.replace("\"London\"", "7")
   print(json.decode<Array User>(broken) match { case error: Error => error.message(), case _ => "ok" })
+  short := "{\"id\": 2, \"name\": \"Bob\", \"active\": false, \"address\": {\"street\": \"1 Main\", \"city\": \"Oslo\"}, \"tags\": []}"
+  print(json.decode<User>(short)!.email == nil)
 }
 ```
 
@@ -65,6 +38,64 @@ fn main() -> !void {
 [{"id":1,"name":"Ada","active":true,"email":null,"address":{"street":"12 St James's Square","city":"London"},"tags":["math"]}]
 London
 $[0].address.city: expected a string, got an integer
+true
+```
+
+A key that is missing or `null` is nil for a field of type `?T`, and an error
+for any other. Keys without a field are ignored.
+
+Write the two implementations by hand when the document looks different from
+the struct, for example because its keys have other names, or for a union:
+
+```able
+import able.json
+import able.json.{FromJson, JsonObject, JsonValue, ToJson, mismatch}
+
+struct Point { x: f64, y: f64 }
+
+impl ToJson for Point {
+  fn to_json(self: Self) -> JsonValue { JsonObject.new().with("lon", #x).with("lat", #y) }
+}
+impl FromJson for Point {
+  fn from_json(json: JsonValue) -> !Point { Point { x: json.number("lon")!, y: json.number("lat")! } }
+}
+
+struct Circle { center: Point, radius: f64 }
+struct Path { points: Array Point }
+derive ToJson, FromJson for Circle
+derive ToJson, FromJson for Path
+
+union Shape = Circle | Path
+
+impl ToJson for Shape {
+  fn to_json(self: Self) -> JsonValue {
+    self match {
+      case circle: Circle => JsonObject.new().with("kind", "circle").with("shape", circle),
+      case path: Path => JsonObject.new().with("kind", "path").with("shape", path)
+    }
+  }
+}
+impl FromJson for Shape {
+  fn from_json(json: JsonValue) -> !Shape {
+    json.string("kind")! match {
+      case "circle" => json.read<Circle>("shape")!,
+      case "path" => json.read<Path>("shape")!,
+      case _ => mismatch("a circle or a path", json)
+    }
+  }
+}
+
+fn main() -> !void {
+  shapes: Array Shape := [Circle { center: Point { x: 1.0, y: 2.0 }, radius: 0.5 }, Path { points: [] }]
+  text := json.encode(shapes)!
+  print(text)
+  print(json.decode<Array Shape>(text)!.len())
+}
+```
+
+```
+[{"kind":"circle","shape":{"center":{"lon":1.0,"lat":2.0},"radius":0.5}},{"kind":"path","shape":{"points":[]}}]
+2
 ```
 
 A `from_json` names only its own fields; the path in an error is completed on

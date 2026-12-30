@@ -101,6 +101,7 @@ needs no import. [docs/collections.md](docs/collections.md) says which is which.
 | `os`, `os.signals`, `process`, `term` | arguments, environment and directories; Ctrl-C and `kill`; other programs; the terminal | [process](docs/process.md) |
 | `cli`, `log` | options and subcommands with help; structured logging | [cli](docs/cli.md), [log](docs/log.md) |
 | `time`, `time.zone` | `Date`, `DateTime`, `Duration`, `Instant`, `SystemTime`, ISO 8601, patterns such as `%d/%m/%Y`, `sleep`; time zones | [time](docs/time.md) |
+| | `derive` for the types of the library, and rules of your own | [deriving](docs/deriving.md) |
 | `json` | JSON values, your own types, streams, JSON Lines | [json](docs/json.md) |
 | `encoding.*` | `csv`, `toml`, `binary`, `base32`, `base64`, `hex`, `url` | [encoding](docs/encoding.md) |
 | `encoding.xml`, `net.mime` | XML trees and streams with namespaces; media types by extension | [xml](docs/xml.md) |

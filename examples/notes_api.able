@@ -5,23 +5,17 @@ package notes_api
 import able.collections.hash_map
 import able.concurrency.{Mutex, with_lock}
 import able.json
-import able.json.{FromJson, JsonObject, JsonValue, ToJson}
+import able.json.{FromJson, JsonObject, ToJson}
 import able.net.{SocketAddr}
 import able.net.http.{Client, Response, Router, Server}
 import able.text.string
 
 struct Note { id: i64, text: String }
-
-impl ToJson for Note {
-  fn to_json(self: Self) -> JsonValue { JsonObject.new().with("id", #id).with("text", #text) }
-}
+derive ToJson for Note
 
 ## What a client sends to make a note.
 struct NewNote { text: String }
-
-impl FromJson for NewNote {
-  fn from_json(value: JsonValue) -> !NewNote { NewNote { text: value.string("text")! } }
-}
+derive FromJson for NewNote
 
 struct Notes { lock: Mutex, notes: HashMap i64 Note }
 
