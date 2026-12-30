@@ -6,6 +6,7 @@ package hmac
 ## in the key and message length. Compare received codes with `equal`, not
 ## `==`, so the comparison time does not leak where they differ.
 
+import able.crypto.{Data, bytes_of}
 import able.kernel.{Array}
 
 prelude go {
@@ -91,12 +92,15 @@ extern java fn sha512(key: Array u8, message: Array u8) -> Array u8 {
   return AbleHmac.mac("SHA-512", 128, key, message);
 }
 
-## True when `a` and `b` hold the same bytes. Takes time that depends only
-## on the lengths, not on where the contents differ. O(n).
-extern go fn equal(a: Array u8, b: Array u8) -> bool {
+## True when `a` and `b` hold the same bytes; a String counts as its UTF-8. Use
+## it for every secret that comes from outside: codes, tokens, API keys. It takes
+## time that depends only on the lengths, not on where the contents differ. O(n).
+fn equal(a: Data, b: Data) -> bool { equal_bytes(bytes_of(a), bytes_of(b)) }
+
+private extern go fn equal_bytes(a: Array u8, b: Array u8) -> bool {
   return gosubtle.ConstantTimeCompare(a, b) == 1
 }
 
-extern java fn equal(a: Array u8, b: Array u8) -> bool {
+private extern java fn equal_bytes(a: Array u8, b: Array u8) -> bool {
   return java.security.MessageDigest.isEqual(a, b);
 }

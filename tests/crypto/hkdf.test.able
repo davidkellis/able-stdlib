@@ -1,0 +1,35 @@
+package hkdf_specs
+
+import able.collections.array
+import able.crypto.hkdf
+import able.encoding.hex
+import able.spec.*
+
+fn bytes(text: String) -> Array u8 { hex.decode(text)!! }
+
+fn counted(from: i64, to: i64) -> Array u8 { (from..to).lazy().map { n => n as u8 }.to_array() }
+
+describe("able.crypto.hkdf") { suite =>
+  suite.it("agrees with RFC 5869, tests 1 to 3") { _ =>
+    basic := hkdf.derive_key(Array.filled(22, 11_u8), bytes("f0f1f2f3f4f5f6f7f8f9"), 42, counted(0, 12))
+    expect(hex.encode(basic)).to(eq("3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"))
+
+    long := hkdf.derive_key(counted(0, 79), counted(176, 255), 82, counted(96, 175))
+    expect(hex.encode(long)).to(eq("b11e398dc80327a1c8e7f78c596a49344f012eda2d4efad8a050cc4c19afa97c59045a99cac7827271cb41c65e590e09da3275600c2f09b8367793a9aca3db71cc30c58179ec3e87c14c01d5c1f3434f1d87"))
+
+    bare := hkdf.derive_key(Array.filled(22, 11_u8), "", 42)
+    expect(hex.encode(bare)).to(eq("8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8"))
+  }
+
+  suite.it("gives unrelated keys for other purposes") { _ =>
+    secret := counted(1, 32)
+    expect(hkdf.derive_key(secret, "cookies", 32) == hkdf.derive_key(secret, "links", 32)).to(be_false())
+  }
+
+  suite.it("limits the length") { _ =>
+    expect(hkdf.derive_key([1], "x", 0)).to(be_empty_array())
+    expect(hkdf.derive_key([1], "x", 8160).len()).to(eq(8160))
+    expect({ => hkdf.derive_key([1], "x", 8161) }).to(raise_error())
+    expect({ => hkdf.derive_key([1], "x", -1) }).to(raise_error())
+  }
+}

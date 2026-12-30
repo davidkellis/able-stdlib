@@ -1,0 +1,83 @@
+package cipher_specs
+
+import able.collections.array
+import able.crypto.{CryptoError}
+import able.crypto.cipher
+import able.crypto.cipher.{Cipher}
+import able.encoding.hex
+import able.spec.*
+
+fn bytes(text: String) -> Array u8 { hex.decode(text)!! }
+
+## Each vector is nonce, encrypted data and tag in one piece, as `decrypt` takes it.
+describe("able.crypto.cipher") { suite =>
+  suite.it("decrypts the AES-GCM example of McGrew and Viega, test cases 4 and 16") { _ =>
+    plain := "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39"
+    context := bytes("feedfacedeadbeeffeedfacedeadbeefabaddad2")
+
+    aes128 := Cipher.aes_gcm(bytes("feffe9928665731c6d6a8f9467308308"))!
+    sealed128 := bytes("cafebabefacedbaddecaf88842831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e0915bc94fbc3221a5db94fae95ae7121a47")
+    expect(hex.encode(aes128.decrypt(sealed128, context)!)).to(eq(plain))
+
+    aes256 := Cipher.aes_gcm(bytes("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308"))!
+    sealed256 := bytes("cafebabefacedbaddecaf888522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f66276fc6ece0f4e1768cddf8853bb2d551b")
+    expect(hex.encode(aes256.decrypt(sealed256, context)!)).to(eq(plain))
+  }
+
+  suite.it("decrypts the ChaCha20-Poly1305 example of RFC 8439") { _ =>
+    box := Cipher.chacha20_poly1305(bytes("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"))!
+    sealed := bytes("070000004041424344454647d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b61161ae10b594f09e26a7e902ecbd0600691")
+    expect(box.decrypt_text(sealed, bytes("50515253c0c1c2c3c4c5c6c7"))!).to(eq(
+      "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+    ))
+  }
+
+  suite.it("decrypts what it encrypted") { _ =>
+    for box in [Cipher.aes_gcm(cipher.new_key())!, Cipher.chacha20_poly1305(cipher.new_key())!] {
+      for text in ["", "x", "blåbær".repeat(1000)] {
+        sealed := box.encrypt(text, "row 1")
+        expect(sealed.len()).to(eq(text.len_bytes() + 28))
+        expect(box.decrypt_text(sealed, "row 1")!).to(eq(text))
+      }
+    }
+  }
+
+  suite.it("never encrypts twice alike") { _ =>
+    box := Cipher.aes_gcm(cipher.new_key())!
+    nonces := (0...50).lazy().map { _ => hex.encode(box.encrypt("same")).substring_bytes(0, 24)!! }.to_array()
+    nonces.sort()
+    nonces.dedup()
+    expect(nonces.len()).to(eq(50))
+  }
+
+  suite.it("refuses changed data, another context and another key") { _ =>
+    for box in [Cipher.aes_gcm(cipher.new_key())!, Cipher.chacha20_poly1305(cipher.new_key())!] {
+      sealed := box.encrypt("pay 10", "row 1")
+      for index in 0...sealed.len() {
+        changed := sealed.clone_shallow()
+        changed.write_slot(index, changed.read_slot(index) .^ 1)
+        expect(box.decrypt(changed, "row 1")).to(fail_with<CryptoError>())
+      }
+      expect(box.decrypt(sealed, "row 2")).to(fail_with<CryptoError>())
+      expect(box.decrypt(sealed)).to(fail_with<CryptoError>())
+      expect(box.decrypt(sealed.slice(0, 27)!, "row 1")).to(fail_with<CryptoError>())
+      expect(box.decrypt([])).to(fail_with<CryptoError>())
+    }
+    sealed := Cipher.aes_gcm(cipher.new_key())!.encrypt("x")
+    expect(Cipher.aes_gcm(cipher.new_key())!.decrypt(sealed)).to(fail_with<CryptoError>())
+  }
+
+  suite.it("checks the length of a key and does not show it") { _ =>
+    expect(Cipher.aes_gcm([1, 2, 3])).to(fail_with("the key must have 16, 24 or 32 bytes, not 3"))
+    expect(Cipher.chacha20_poly1305([])).to(fail_with("the key must have 32 bytes, not 0"))
+    expect(`${Cipher.aes_gcm(cipher.new_key())!}`).to(eq("Cipher(AES-GCM)"))
+  }
+
+  suite.it("keeps its own copy of the key") { _ =>
+    key := cipher.new_key()
+    box := Cipher.aes_gcm(key)!
+    sealed := box.encrypt("x")
+    key.write_slot(0, key.read_slot(0) .^ 1)
+    expect(box.decrypt_text(sealed)!).to(eq("x"))
+  }
+}

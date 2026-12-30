@@ -1,0 +1,151 @@
+package ed25519
+
+## Ed25519 signatures (RFC 8032), from the host library: whoever has the
+## `SigningKey` signs, and everybody with its `PublicKey` can check that the
+## message is unchanged and came from there.
+
+import able.core.interfaces.{Display}
+import able.crypto.{Data, CryptoError, InvalidKey, bytes_of}
+import able.crypto.random
+import able.encoding.hex
+import able.kernel.{Array}
+
+prelude java {
+final class AbleEd25519 {
+  // What comes before the 32 bytes of a key in its standard encoding.
+  private static final byte[] PRIVATE = java.util.HexFormat.of().parseHex("302e020100300506032b657004220420");
+  private static final byte[] PUBLIC = java.util.HexFormat.of().parseHex("302a300506032b6570032100");
+
+  private static byte[] encoded(byte[] prefix, byte[] key) {
+    byte[] bytes = java.util.Arrays.copyOf(prefix, prefix.length + key.length);
+    System.arraycopy(key, 0, bytes, prefix.length, key.length);
+    return bytes;
+  }
+
+  private static java.security.PublicKey publicKey(byte[] key) throws java.security.GeneralSecurityException {
+    return java.security.KeyFactory.getInstance("Ed25519")
+      .generatePublic(new java.security.spec.X509EncodedKeySpec(encoded(PUBLIC, key)));
+  }
+
+  /** The library derives a public key only while it generates a pair, from the 32 random bytes it asks for. */
+  static byte[] publicOf(byte[] seed) {
+    try {
+      java.security.KeyPairGenerator generator = java.security.KeyPairGenerator.getInstance("Ed25519");
+      generator.initialize(java.security.spec.NamedParameterSpec.ED25519, new java.security.SecureRandom() {
+        @Override public void nextBytes(byte[] bytes) {
+          if (bytes.length != seed.length) throw new IllegalStateException("unexpected request for " + bytes.length + " bytes");
+          System.arraycopy(seed, 0, bytes, 0, seed.length);
+        }
+      });
+      byte[] all = generator.generateKeyPair().getPublic().getEncoded();
+      return java.util.Arrays.copyOfRange(all, all.length - 32, all.length);
+    } catch (java.security.GeneralSecurityException error) {
+      throw new IllegalStateException(error);
+    }
+  }
+
+  static byte[] sign(byte[] seed, byte[] message) {
+    try {
+      java.security.Signature signer = java.security.Signature.getInstance("Ed25519");
+      signer.initSign(java.security.KeyFactory.getInstance("Ed25519")
+        .generatePrivate(new java.security.spec.PKCS8EncodedKeySpec(encoded(PRIVATE, seed))));
+      signer.update(message);
+      return signer.sign();
+    } catch (java.security.GeneralSecurityException error) {
+      throw new IllegalStateException(error);
+    }
+  }
+
+  static boolean verify(byte[] key, byte[] message, byte[] signature) {
+    try {
+      java.security.Signature verifier = java.security.Signature.getInstance("Ed25519");
+      verifier.initVerify(publicKey(key));
+      verifier.update(message);
+      return verifier.verify(signature);
+    } catch (java.security.InvalidKeyException | java.security.SignatureException error) {
+      return false;
+    } catch (java.security.GeneralSecurityException error) {
+      throw new IllegalStateException(error);
+    }
+  }
+
+  static boolean isPublicKey(byte[] key) {
+    try {
+      java.security.Signature.getInstance("Ed25519").initVerify(publicKey(key));
+      return true;
+    } catch (java.security.GeneralSecurityException error) {
+      return false;
+    }
+  }
+}
+}
+
+private extern java fn public_of(seed: Array u8) -> Array u8 { return AbleEd25519.publicOf(seed); }
+
+private extern java fn sign_bytes(seed: Array u8, message: Array u8) -> Array u8 { return AbleEd25519.sign(seed, message); }
+
+private extern java fn verify_bytes(key: Array u8, message: Array u8, signature: Array u8) -> bool {
+  return AbleEd25519.verify(key, message, signature);
+}
+
+private extern java fn is_public_key(key: Array u8) -> bool { return AbleEd25519.isPublicKey(key); }
+
+## Signs. Keep it secret; it is the 32 bytes that RFC 8032 calls the private key.
+struct SigningKey { seed: Array u8 }
+
+## Checks signatures. May be given to anybody.
+struct PublicKey { bytes: Array u8 }
+
+methods SigningKey {
+  ## A new random key.
+  fn generate() -> SigningKey { SigningKey { seed: random.bytes(32) } }
+
+  ## The key that `to_bytes` gave. A CryptoError unless there are 32 bytes.
+  fn from_bytes(bytes: Array u8) -> !SigningKey {
+    if bytes.len() != 32 { return wrong_length("a signing key", bytes) }
+    SigningKey { seed: bytes.clone_shallow() }
+  }
+
+  ## The 32 secret bytes, to store.
+  fn to_bytes(self: Self) -> Array u8 { self.seed.clone_shallow() }
+
+  ## The key that checks what this one signs.
+  fn public_key(self: Self) -> PublicKey { PublicKey { bytes: public_of(self.seed) } }
+
+  ## The signature of `message`, 64 bytes. The same message always has the
+  ## same one. O(n).
+  fn sign(self: Self, message: Data) -> Array u8 { sign_bytes(self.seed, bytes_of(message)) }
+}
+
+methods PublicKey {
+  ## The key that `to_bytes` gave. A CryptoError for bytes that are not a key.
+  fn from_bytes(bytes: Array u8) -> !PublicKey {
+    if bytes.len() != 32 { return wrong_length("a public key", bytes) }
+    if !is_public_key(bytes) { return CryptoError { kind: InvalidKey, message: "these bytes are not a public key" } }
+    PublicKey { bytes: bytes.clone_shallow() }
+  }
+
+  ## The 32 bytes, to store or send.
+  fn to_bytes(self: Self) -> Array u8 { self.bytes.clone_shallow() }
+
+  ## True when `signature` is that of `message` under this key. O(n).
+  fn verify(self: Self, message: Data, signature: Array u8) -> bool {
+    verify_bytes(self.bytes, bytes_of(message), signature)
+  }
+}
+
+derive Eq, Hash for PublicKey
+
+## Without the secret, so that it does not end up in a log.
+impl Display for SigningKey {
+  fn to_string(self: Self) -> String { "SigningKey(...)" }
+}
+
+## The bytes in hexadecimal.
+impl Display for PublicKey {
+  fn to_string(self: Self) -> String { hex.encode(self.bytes) }
+}
+
+private fn wrong_length(what: String, bytes: Array u8) -> CryptoError {
+  CryptoError { kind: InvalidKey, message: `${what} has 32 bytes, not ${bytes.len()}` }
+}
