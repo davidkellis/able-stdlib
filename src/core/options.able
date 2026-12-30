@@ -5,6 +5,12 @@ import able.core.interfaces.{Error, Clone}
 union Option T = nil | T
 union Result T = Error | T
 
+## A `?T` as the success of a `!` result. `!` returns early for nil as well as
+## for an error, so on a `!(?T)` it gives a T; on a `!(Optional T)` only an
+## error returns, and `.value` is the `?T`:
+## `email: json.optional<String>("email")!.value`.
+struct Optional T { value: ?T }
+
 struct OptionUnwrapError {}
 
 impl Error for OptionUnwrapError {

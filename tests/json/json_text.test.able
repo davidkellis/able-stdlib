@@ -1,0 +1,233 @@
+package json_text_specs
+
+import able.spec.*
+import able.collections.array
+import able.core.interfaces.{Error}
+import able.io
+import able.io.{BytesReader, BytesWriter, Reader}
+import able.json
+import able.json.{FromJson, JsonArray, JsonNull, JsonObject, JsonReader, JsonValue}
+import able.text.string
+
+## The rules are those of RFC 8259; the cases follow the names of
+## JSONTestSuite ("n_" for text to refuse, "y_" for text to accept).
+
+fn outcome(text: String) -> String {
+  json.parse(text) match { case error: Error => error.message(), case value: JsonValue => json.encode(value)!! }
+}
+
+fn refused(text: String) -> bool { json.parse(text) match { case _: Error => true, case _ => false } }
+
+fn nested(depth: i64) -> String { `${"[".repeat(depth)}${"]".repeat(depth)}` }
+
+## Gives out its bytes `step` at a time.
+struct SlowReader { bytes: Array u8, at: i64, step: i64 }
+impl Reader for SlowReader {
+  fn read(self: Self, into: Array u8, max: i64) -> !i64 {
+    end := self.at + self.step
+    if end > self.bytes.len() { end = self.bytes.len() }
+    count := end - self.at
+    into.push_all(self.bytes.slice(self.at, end)!)
+    self.at = end
+    count
+  }
+}
+fn slowly(text: String, step: i64) -> SlowReader { SlowReader { bytes: io.string_to_bytes(text), at: 0, step } }
+
+struct BrokenPipe {}
+impl Error for BrokenPipe {
+  fn message(self: Self) -> String { "broken pipe" }
+  fn cause(self: Self) -> ?Error { nil }
+}
+struct BrokenReader { left: i64 }
+impl Reader for BrokenReader {
+  fn read(self: Self, into: Array u8, max: i64) -> !i64 {
+    if self.left == 0 { return BrokenPipe {} }
+    self.left = self.left - 1
+    into.push_all(io.string_to_bytes("[1,2,"))
+    5
+  }
+}
+
+## Every value a reader gives, with errors as text, up to `limit` of them.
+fn drained(reader: JsonReader, limit: i64) -> Array String {
+  out: Array String := []
+  while out.len() < limit {
+    reader.read_value() match {
+      case nil => { break },
+      case error: Error => out.push(error.message()),
+      case value: JsonValue => out.push(json.encode(value)!!)
+    }
+  }
+  out
+}
+
+describe("able.json parsing") { suite =>
+  suite.it("accepts every form of value") { _ctx =>
+    for text in ["null", "true", "false", "0", "-1", "\"\"", "[]", "{}", "[[]]", "[1,[2,{\"a\":[]}]]", "{\"\":0}"] {
+      expect(outcome(text)).to(eq(text))
+    }
+    expect(outcome(" \t\r\n[ 1 , 2 ]\n ")).to(eq("[1,2]"))
+    expect(outcome("{ \"a\" : 1 , \"b\" : { } }")).to(eq("{\"a\":1,\"b\":{}}"))
+    expect(outcome("\u{feff}[1]")).to(eq("[1]"))
+    expect(outcome("\"\u{7f}\u{2028}é😀\"")).to(eq("\"\u{7f}\u{2028}é😀\""))
+  }
+
+  suite.it("keeps the order of keys and the last of repeated ones") { _ctx =>
+    expect(outcome("{\"z\":1,\"a\":2,\"m\":3}")).to(eq("{\"z\":1,\"a\":2,\"m\":3}"))
+    expect(outcome("{\"z\":1,\"a\":2,\"z\":3}")).to(eq("{\"z\":3,\"a\":2}"))
+  }
+
+  suite.it("refuses what RFC 8259 does not allow") { _ctx =>
+    texts := [
+      "", " ", "[", "]", "{", "}", "[1", "[1,", "[1,]", "[,1]", "[1,,2]", "[1 2]", "[1}", "{\"a\":1]", "{\"a\"}", "{\"a\":}",
+      "{\"a\":1,}", "{,}", "{a:1}", "{'a':1}", "{1:1}", "{\"a\" 1}", "{\"a\"::1}", "{\"a\":1 \"b\":2}", "{\"a\":1,,\"b\":2}",
+      "1 2", "[] []", "[1]x", "nul", "nulll", "True", "tru", "falsE", "NaN", "Infinity", "-Infinity", "undefined",
+      "01", "-01", "00", "+1", "-", "--1", "1.", ".5", "-.5", "1.e3", "1e", "1e+", "1E-", "1.5.2", "0x10", "1_000", "1e5.5", "- 1", "1a",
+      "\"", "\"a", "\"\\\"", "\"\\", "\"\\x\"", "\"\\a\"", "\"\\u\"", "\"\\u12\"", "\"\\u12g4\"", "\"\\U0041\"", "'a'",
+      "\"a\nb\"", "\"a\tb\"", "\"\u{0}\"", "\"\u{1f}\"",
+      "\"\\ud800\"", "\"\\udc00\"", "\"\\ud800x\"", "\"\\ud800\\n\"", "\"\\ud800\\u0041\"", "\"\\ud800\\ud800\"", "\"\\ud83d\\u\"",
+      "[1] // comment", "/* */ 1", "#1", "\u{a0}1", "\u{b}1", "\u{c}1", "[\"a\",\n4\n,1,"
+    ]
+    accepted := texts.filter { text => !refused(text) }
+    expect(accepted).to(be_empty_array())
+  }
+
+  suite.it("reads escapes and surrogate pairs") { _ctx =>
+    expect(json.decode<String>("\"\\\"\\\\\\/\\b\\f\\n\\r\\t\"")!).to(eq("\"\\/\u{8}\u{c}\n\r\t"))
+    expect(json.decode<String>("\"a\\u0041\\u00e9\\u20AC\\ud83d\\uDE00z\"")!).to(eq("aAé€😀z"))
+    expect(json.decode<String>("\"\\u0000\"")!).to(eq("\u{0}"))
+    expect(json.decode<String>("\"\\ud800\\udc00\\udbff\\udfff\"")!).to(eq("\u{10000}\u{10ffff}"))
+  }
+
+  suite.it("keeps integers exact and rounds other numbers once") { _ctx =>
+    for text in ["9007199254740993", "999999999999999999", "9223372036854775807", "-9223372036854775808", "9223372036854775808", "-9223372036854775809", "123456789012345678901234567890"] {
+      expect(outcome(text)).to(eq(text))
+    }
+    expect(outcome("-0")).to(eq("0"))
+    expect(outcome("-0.0")).to(eq("-0.0"))
+    ## From Python's float().
+    numbers := ["1.0", "1E5", "1e+2", "0.1", "1.7976931348623157e308", "5e-324", "2.2250738585072014e-308", "123456789012345678.5", "0.30000000000000004", "9007199254740993.0", "8.41e21", "1e23", "0e999", "1e-400", "2.5e-5"]
+    floats := [1.0, 100000.0, 100.0, 0.1, 1.7976931348623157e308, 5e-324, 2.2250738585072014e-308, 1.2345678901234568e17, 0.30000000000000004, 9007199254740992.0, 8.41e21, 1e23, 0.0, 0.0, 0.000025]
+    for index in 0...numbers.len() {
+      expect(json.decode<f64>(numbers[index]!)!).to(eq(floats[index]!))
+    }
+    expect(outcome("1e400")).to(eq("JSON line 1, column 1: the number is too large for an f64"))
+    expect(outcome("[-1e99999999999999999999]")).to(eq("JSON line 1, column 2: the number is too large for an f64"))
+  }
+
+  suite.it("says where the text is malformed") { _ctx =>
+    expect(outcome("{\n  \"é\": tru\n}")).to(eq("JSON line 2, column 8: expected a value, got \"t\""))
+    expect(outcome("[1,\n2,]")).to(eq("JSON line 2, column 3: expected a value, got \"]\""))
+    expect(outcome("[1 2]")).to(eq("JSON line 1, column 4: expected \",\" or \"]\", got \"2\""))
+    expect(outcome("{\"a\":1 2}")).to(eq("JSON line 1, column 8: expected \",\" or \"}\", got \"2\""))
+    expect(outcome("{\"a\" 2}")).to(eq("JSON line 1, column 6: expected \":\", got \"2\""))
+    expect(outcome("{a: 2}")).to(eq("JSON line 1, column 2: expected a key in quotes, got \"a\""))
+    expect(outcome("[1] é")).to(eq("JSON line 1, column 5: expected the end of the text, got \"é\""))
+    expect(outcome("[1")).to(eq("JSON line 1, column 3: expected \",\" or \"]\", got the end of the text"))
+    expect(outcome("[012]")).to(eq("JSON line 1, column 2: a number cannot have a leading zero"))
+    expect(outcome("-x")).to(eq("JSON line 1, column 2: expected a digit, got \"x\""))
+    expect(outcome("\"é\\q\"")).to(eq("JSON line 1, column 3: an unknown escape in a string"))
+    expect(outcome("\"\\ud800\"")).to(eq("JSON line 1, column 2: half of a surrogate pair"))
+    expect(outcome("\"a\nb\"")).to(eq("JSON line 1, column 3: a control character in a string must be written as an escape"))
+    expect(outcome("\"abc")).to(eq("JSON line 1, column 5: expected a closing quote, got the end of the text"))
+  }
+
+  suite.it("limits the depth") { _ctx =>
+    expect(outcome(nested(512))).to(eq(nested(512)))
+    expect(outcome(nested(513))).to(eq("JSON line 1, column 513: more than 512 arrays and objects inside each other"))
+    expect(refused("[".repeat(100000))).to(eq(true))
+  }
+}
+
+describe("able.json writing") { suite =>
+  suite.it("writes compact and indented text") { _ctx =>
+    text := "{\"flag\":false,\"items\":[-3,2.5,\"tab\\there\",null],\"nested\":{\"empty\":[],\"none\":{}}}"
+    doc := json.parse(text)!
+    expect(json.encode(doc)!).to(eq(text))
+    pretty := "{\n  \"flag\": false,\n  \"items\": [\n    -3,\n    2.5,\n    \"tab\\there\",\n    null\n  ],\n  \"nested\": {\n    \"empty\": [],\n    \"none\": {}\n  }\n}"
+    expect(json.encode_pretty(doc)!).to(eq(pretty))
+    expect(json.parse(pretty)! == doc).to(eq(true))
+  }
+
+  suite.it("escapes only what must be") { _ctx =>
+    text := "q\"b\\s/\n\r\t\u{8}\u{c}\u{1}\u{1f}\u{7f}é😀"
+    expect(json.encode(text)!).to(eq("\"q\\\"b\\\\s/\\n\\r\\t\\b\\f\\u0001\\u001f\u{7f}é😀\""))
+    expect(json.decode<String>(json.encode(text)!)!).to(eq(text))
+    expect(json.encode("\n")!).to(eq("\"\\n\""))
+    expect(json.encode("")!).to(eq("\"\""))
+  }
+
+  suite.it("writes floats so that they read back the same") { _ctx =>
+    value := 1.0
+    for _ in 0...300 {
+      for number in [value, -value / 3.0, 1.0 / value] {
+        json.parse(json.encode(number)!)! match {
+          case back: f64 => expect(back == number).to(eq(true)),
+          case _ => expect(json.encode(number)!).to(eq("a float"))
+        }
+      }
+      value = value * 7.3
+    }
+    expect(json.encode([100.0, -0.0, 0.1 + 0.2])!).to(eq("[100.0,-0.0,0.30000000000000004]"))
+  }
+
+  suite.it("refuses what JSON cannot hold") { _ctx =>
+    expect(json.encode(0.0 / 0.0) match { case _: Error => "error", case _ => "" }).to(eq("error"))
+    expect(json.encode(JsonObject.new().with("a", [1.0, 1.0 / 0.0]))).to(fail_with("$.a[1]: JSON has no way to write inf"))
+    circle := JsonArray { items: [] }
+    circle.items.push(circle)
+    expect(json.encode(circle) match { case _: Error => "error", case _ => "" }).to(eq("error"))
+  }
+}
+
+describe("able.json streams") { suite =>
+  suite.it("reads the elements of an array") { _ctx =>
+    text := " [ {\"a\": \"é\\n\"} , [1,2] ,\n-12.5e1, \"\\ud83d\\ude00\", null ] rest"
+    whole := ["{\"a\":\"é\\n\"}", "[1,2]", "-125.0", "\"😀\"", "null"]
+    for step in [1_i64, 2, 3, 7, 1000] {
+      expect(drained(JsonReader.of_array(slowly(text, step)), 10)).to(eq(whole))
+    }
+    expect(drained(JsonReader.of_array(slowly("[]", 1)), 10)).to(be_empty_array())
+    many := BytesWriter.new()
+    many.write_string("[0")!
+    for n in 1..50000 { many.write_string(`, ${n}`)! }
+    many.write_string("]")!
+    expect(JsonReader.of_array(BytesReader.new(many.bytes)).values<i64>().sum()).to(eq(1250025000_i64))
+  }
+
+  suite.it("finds an array inside a document") { _ctx =>
+    text := "{\"info\": {\"features\": [9]}, \"data\": [[0], {\"features\": [1, 2]}], \"features\": 3}"
+    expect(drained(JsonReader.of_array(slowly(text, 5), ["data", 1, "features"]), 10)).to(eq(["1", "2"]))
+    expect(drained(JsonReader.of_array(slowly(text, 5), "nope"), 10)).to(eq(["$.nope: missing"]))
+    expect(drained(JsonReader.of_array(slowly(text, 5), ["data", 2]), 10)).to(eq(["$.data[2]: missing"]))
+    expect(drained(JsonReader.of_array(slowly(text, 5), "features"), 10)).to(eq(["JSON line 1, column 78: expected an array, got \"3\""]))
+  }
+
+  suite.it("reports errors of streams") { _ctx =>
+    expect(drained(JsonReader.of_array(slowly("[1,\n2,,3]", 2)), 10)).to(eq(["1", "2", "JSON line 2, column 3: expected a value, got \",\""]))
+    expect(drained(JsonReader.of_array(slowly("[1,2", 2)), 10)).to(eq(["1", "2", "JSON line 1, column 5: expected \",\" or \"]\", got the end of the text"]))
+    expect(drained(JsonReader.of_array(BrokenReader { left: 1 }), 10)).to(eq(["1", "2", "broken pipe"]))
+    bad := BytesReader.new([91_u8, 34_u8, 0xff_u8, 34_u8, 93_u8])
+    expect(drained(JsonReader.of_array(bad), 10)).to(eq(["JSON line 1, column 3: the string is not valid UTF-8"]))
+    reader := JsonReader.of_array(slowly("{\"xs\": [1, \"b\", 3]}", 4), "xs")
+    expect(reader.read<i64>() match { case n: i64 => n, case _ => 0_i64 }).to(eq(1_i64))
+    expect(reader.read<i64>() match { case error: Error => error.message(), case _ => "" }).to(eq("$.xs[1]: expected an integer, got a string"))
+    expect(reader.read<i64>() match { case n: i64 => n, case _ => 0_i64 }).to(eq(3_i64))
+    expect(reader.read<i64>() == nil).to(eq(true))
+  }
+
+  suite.it("reads and writes JSON Lines") { _ctx =>
+    sink := BytesWriter.new()
+    rows: Array (Array i64) := [[1], [2, 3], []]
+    json.write_lines(sink, rows)!
+    expect(sink.text()!).to(eq("[1]\n[2,3]\n[]\n"))
+    expect(drained(JsonReader.of_lines(slowly("[1]\r\n\n {\"a\":2}\n3", 2)), 10)).to(eq(["[1]", "{\"a\":2}", "3"]))
+    ## A bad line does not end the reading.
+    expect(drained(JsonReader.of_lines(slowly("1\n[2,\n3 4\n5\n", 3)), 10))
+      .to(eq(["1", "JSON line 2, column 4: expected a value, got the end of the text", "JSON line 3, column 3: expected the end of the text, got \"4\"", "5"]))
+    reader := JsonReader.of_lines(BytesReader.from_string("1\n\n[\"x\"]\n"))
+    expect(reader.values<i64>().next() match { case n: i64 => n, case _ => 0_i64 }).to(eq(1_i64))
+    expect({ => reader.values<i64>().next() }).to(raise_error_with_message("JSON line 3, column 1: $: expected an integer, got an array"))
+  }
+}

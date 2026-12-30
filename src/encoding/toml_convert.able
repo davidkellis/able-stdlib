@@ -1,0 +1,190 @@
+package toml
+
+import able.collections.array
+import able.collections.hash_map
+import able.collections.map.{MapEntry}
+import able.collections.persistent_map.{PersistentMap}
+import able.collections.persistent_sorted_map.{PersistentSortedMap}
+import able.collections.tree_map.{TreeMap}
+import able.core.interfaces.{Eq, Error, Hash, Ord}
+import able.core.iteration.{Iterable}
+import able.encoding.data_path.{DataKey}
+import able.kernel.{Array, HashMap}
+import able.text.string.{String}
+import able.time.{DateTime}
+
+## What has a TOML form. For a struct of your own this is usually a table:
+##
+##     impl ToToml for Point {
+##       fn to_toml(self: Self) -> TomlValue { TomlTable.new().with("x", #x).with("y", #y) }
+##     }
+##
+## TOML has no null: leave out the key of a field that is nil.
+interface ToToml for T {
+  fn to_toml(self: Self) -> TomlValue
+}
+
+## What can be read from TOML:
+##
+##     impl FromToml for Point {
+##       fn from_toml(toml: TomlValue) -> !Point {
+##         Point { x: toml.number("x")!, y: toml.number("y")! }
+##       }
+##     }
+##
+## The path in an error is completed on the way out, so an implementation
+## only names its own fields. It may return errors of any type. For a field
+## of any shape take the value as it is: `toml.get("extra")`.
+interface FromToml for T {
+  fn from_toml(toml: TomlValue) -> !Self
+}
+
+## Reads a document as a T: `toml.decode<Config>(text)!`. Returns TomlError
+## for malformed text or a document that is not a T.
+fn decode<T: FromToml>(text: String) -> !T {
+  T.from_toml(parse(text)!) match { case error: Error => inside([], error), case value: T => value }
+}
+
+## ---- TOML itself ----
+
+impl ToToml for TomlValue { fn to_toml(self: Self) -> TomlValue { self } }
+impl ToToml for TomlOffsetDateTime { fn to_toml(self: Self) -> TomlValue { self } }
+impl ToToml for TomlLocalDateTime { fn to_toml(self: Self) -> TomlValue { self } }
+impl ToToml for TomlLocalDate { fn to_toml(self: Self) -> TomlValue { self } }
+impl ToToml for TomlLocalTime { fn to_toml(self: Self) -> TomlValue { self } }
+impl ToToml for TomlArray { fn to_toml(self: Self) -> TomlValue { self } }
+impl ToToml for TomlTable { fn to_toml(self: Self) -> TomlValue { self } }
+
+impl FromToml for TomlOffsetDateTime {
+  fn from_toml(toml: TomlValue) -> !TomlOffsetDateTime {
+    toml match { case found: TomlOffsetDateTime => found, case _ => mismatch("a date-time with an offset", toml) }
+  }
+}
+impl FromToml for TomlLocalDateTime {
+  fn from_toml(toml: TomlValue) -> !TomlLocalDateTime {
+    toml match { case found: TomlLocalDateTime => found, case _ => mismatch("a local date-time", toml) }
+  }
+}
+impl FromToml for TomlLocalDate {
+  fn from_toml(toml: TomlValue) -> !TomlLocalDate { toml match { case found: TomlLocalDate => found, case _ => mismatch("a local date", toml) } }
+}
+impl FromToml for TomlLocalTime {
+  fn from_toml(toml: TomlValue) -> !TomlLocalTime { toml match { case found: TomlLocalTime => found, case _ => mismatch("a local time", toml) } }
+}
+impl FromToml for TomlArray {
+  fn from_toml(toml: TomlValue) -> !TomlArray { toml match { case found: TomlArray => found, case _ => mismatch("an array", toml) } }
+}
+impl FromToml for TomlTable {
+  fn from_toml(toml: TomlValue) -> !TomlTable { toml match { case found: TomlTable => found, case _ => mismatch("a table", toml) } }
+}
+
+## ---- Text, bool and numbers ----
+
+impl ToToml for String { fn to_toml(self: Self) -> TomlValue { self } }
+impl ToToml for bool { fn to_toml(self: Self) -> TomlValue { self } }
+impl ToToml for i8 { fn to_toml(self: Self) -> TomlValue { self as i64 } }
+impl ToToml for i16 { fn to_toml(self: Self) -> TomlValue { self as i64 } }
+impl ToToml for i32 { fn to_toml(self: Self) -> TomlValue { self as i64 } }
+impl ToToml for i64 { fn to_toml(self: Self) -> TomlValue { self } }
+impl ToToml for u8 { fn to_toml(self: Self) -> TomlValue { self as i64 } }
+impl ToToml for u16 { fn to_toml(self: Self) -> TomlValue { self as i64 } }
+impl ToToml for u32 { fn to_toml(self: Self) -> TomlValue { self as i64 } }
+impl ToToml for f32 { fn to_toml(self: Self) -> TomlValue { self as f64 } }
+impl ToToml for f64 { fn to_toml(self: Self) -> TomlValue { self } }
+
+impl FromToml for String {
+  fn from_toml(toml: TomlValue) -> !String { toml match { case text: String => text, case _ => mismatch("a string", toml) } }
+}
+impl FromToml for bool {
+  fn from_toml(toml: TomlValue) -> !bool { toml match { case found: bool => found, case _ => mismatch("a bool", toml) } }
+}
+impl FromToml for i8 { fn from_toml(toml: TomlValue) -> !i8 { integer_between(toml, -128, 127)! as i8 } }
+impl FromToml for i16 { fn from_toml(toml: TomlValue) -> !i16 { integer_between(toml, -32768, 32767)! as i16 } }
+impl FromToml for i32 { fn from_toml(toml: TomlValue) -> !i32 { integer_between(toml, -2147483648, 2147483647)! as i32 } }
+impl FromToml for i64 {
+  fn from_toml(toml: TomlValue) -> !i64 { toml match { case found: i64 => found, case _ => mismatch("an integer", toml) } }
+}
+impl FromToml for u8 { fn from_toml(toml: TomlValue) -> !u8 { integer_between(toml, 0, 255)! as u8 } }
+impl FromToml for u16 { fn from_toml(toml: TomlValue) -> !u16 { integer_between(toml, 0, 65535)! as u16 } }
+impl FromToml for u32 { fn from_toml(toml: TomlValue) -> !u32 { integer_between(toml, 0, 4294967295)! as u32 } }
+impl FromToml for f32 { fn from_toml(toml: TomlValue) -> !f32 { f64.from_toml(toml)! as f32 } }
+impl FromToml for f64 {
+  fn from_toml(toml: TomlValue) -> !f64 {
+    toml match { case number: f64 => number, case number: i64 => number as f64, case _ => mismatch("a number", toml) }
+  }
+}
+
+private fn integer_between(toml: TomlValue, low: i64, high: i64) -> !i64 {
+  number := i64.from_toml(toml)!
+  if number < low || number > high { return value_error(`expected an integer from ${low} to ${high}, got ${number}`) }
+  number
+}
+
+impl ToToml for DateTime {
+  fn to_toml(self: Self) -> TomlValue { TomlOffsetDateTime { instant: self, offset_minutes: 0 } }
+}
+impl FromToml for DateTime {
+  fn from_toml(toml: TomlValue) -> !DateTime { TomlOffsetDateTime.from_toml(toml)!.instant }
+}
+
+## ---- Collections ----
+
+impl ToToml for Array T where T: ToToml { fn to_toml(self: Self) -> TomlValue { TomlArray.from(self) } }
+impl FromToml for Array T where T: FromToml {
+  fn from_toml(toml: TomlValue) -> !Array T {
+    out: Array T := []
+    for item in TomlArray.from_toml(toml)!.items {
+      T.from_toml(item) match {
+        case error: Error => { return inside([out.len()], error) },
+        case value: T => out.push(value)
+      }
+    }
+    out
+  }
+}
+
+impl ToToml for HashMap K T where K: Hash + Eq + DataKey, T: ToToml {
+  fn to_toml(self: Self) -> TomlValue { entries_to_toml(self) }
+}
+impl FromToml for HashMap K T where K: Hash + Eq + DataKey, T: FromToml {
+  fn from_toml(toml: TomlValue) -> !HashMap K T { HashMap.from(entries_from_toml<K, T>(toml)!) }
+}
+
+impl ToToml for PersistentMap K T where K: Hash + Eq + DataKey, T: ToToml {
+  fn to_toml(self: Self) -> TomlValue { entries_to_toml(self) }
+}
+impl FromToml for PersistentMap K T where K: Hash + Eq + DataKey, T: FromToml {
+  fn from_toml(toml: TomlValue) -> !PersistentMap K T { PersistentMap.from(entries_from_toml<K, T>(toml)!) }
+}
+
+impl ToToml for TreeMap K T where K: Ord + DataKey, T: ToToml {
+  fn to_toml(self: Self) -> TomlValue { entries_to_toml(self) }
+}
+impl FromToml for TreeMap K T where K: Ord + DataKey, T: FromToml {
+  fn from_toml(toml: TomlValue) -> !TreeMap K T { TreeMap.from(entries_from_toml<K, T>(toml)!) }
+}
+
+impl ToToml for PersistentSortedMap K T where K: Ord + DataKey, T: ToToml {
+  fn to_toml(self: Self) -> TomlValue { entries_to_toml(self) }
+}
+impl FromToml for PersistentSortedMap K T where K: Ord + DataKey, T: FromToml {
+  fn from_toml(toml: TomlValue) -> !PersistentSortedMap K T { PersistentSortedMap.from(entries_from_toml<K, T>(toml)!) }
+}
+
+private fn entries_to_toml<K: DataKey, T: ToToml>(entries: Iterable (MapEntry K T)) -> TomlValue {
+  table := TomlTable.new()
+  for entry: MapEntry K T in entries { table.set(entry.key.to_key(), entry.value) }
+  table
+}
+
+private fn entries_from_toml<K: DataKey, T: FromToml>(toml: TomlValue) -> !Array (MapEntry K T) {
+  out: Array (MapEntry K T) := []
+  for entry in TomlTable.from_toml(toml)!.entries {
+    key := K.from_key(entry.key) match { case error: Error => { return inside([entry.key], error) }, case found: K => found }
+    T.from_toml(entry.value) match {
+      case error: Error => { return inside([entry.key], error) },
+      case value: T => out.push(MapEntry { key, value })
+    }
+  }
+  out
+}

@@ -1,0 +1,249 @@
+package json
+
+import able.collections.array
+import able.collections.hash_map
+import able.collections.persistent_map.{PersistentMap}
+import able.collections.persistent_sorted_map.{PersistentSortedMap}
+import able.collections.map.{MapEntry}
+import able.collections.tree_map.{TreeMap}
+import able.core.interfaces.{Eq, Error, Hash, Ord}
+import able.core.iteration.{Iterable, Pair}
+import able.encoding.data_path.{DataKey}
+import able.kernel.{Array, HashMap}
+import able.numbers.bigint.{BigInt}
+import able.numbers.biguint.{BigUint}
+import able.numbers.parse
+import able.text.string.{String}
+import able.time.{DateTime, parse_iso8601}
+import able.uuid.{Uuid}
+
+## What has a JSON form. For a struct of your own this is usually an object:
+##
+##     impl ToJson for Point {
+##       fn to_json(self: Self) -> JsonValue { JsonObject.new().with("x", #x).with("y", #y) }
+##     }
+interface ToJson for T {
+  fn to_json(self: Self) -> JsonValue
+}
+
+## What can be read from JSON:
+##
+##     impl FromJson for Point {
+##       fn from_json(json: JsonValue) -> !Point {
+##         Point { x: json.number("x")!, y: json.number("y")! }
+##       }
+##     }
+##
+## The path in an error is completed on the way out, so an implementation
+## only names its own fields. It may return errors of any type. For a field
+## of any shape take the value as it is: `json.get("extra")`.
+interface FromJson for T {
+  fn from_json(json: JsonValue) -> !Self
+}
+
+## ---- JSON itself ----
+
+impl ToJson for JsonValue { fn to_json(self: Self) -> JsonValue { self } }
+impl ToJson for JsonNull { fn to_json(self: Self) -> JsonValue { self } }
+impl ToJson for JsonArray { fn to_json(self: Self) -> JsonValue { self } }
+impl ToJson for JsonObject { fn to_json(self: Self) -> JsonValue { self } }
+
+impl FromJson for JsonArray {
+  fn from_json(json: JsonValue) -> !JsonArray { json match { case found: JsonArray => found, case _ => mismatch("an array", json) } }
+}
+impl FromJson for JsonObject {
+  fn from_json(json: JsonValue) -> !JsonObject { json match { case found: JsonObject => found, case _ => mismatch("an object", json) } }
+}
+
+## ---- Text and bool ----
+
+impl ToJson for String { fn to_json(self: Self) -> JsonValue { self } }
+impl ToJson for char { fn to_json(self: Self) -> JsonValue { `${self}` } }
+impl ToJson for bool { fn to_json(self: Self) -> JsonValue { self } }
+
+impl FromJson for String {
+  fn from_json(json: JsonValue) -> !String { json match { case text: String => text, case _ => mismatch("a string", json) } }
+}
+impl FromJson for char {
+  fn from_json(json: JsonValue) -> !char {
+    json match {
+      case text: String => {
+        chars: Array char := text.chars().to_array()
+        if chars.len() == 1 { chars.read_slot(0) } else { value_error(`expected a single char, got ${string_text(text)}`) }
+      },
+      case _ => mismatch("a single char", json)
+    }
+  }
+}
+impl FromJson for bool {
+  fn from_json(json: JsonValue) -> !bool { json match { case found: bool => found, case _ => mismatch("a bool", json) } }
+}
+
+## ---- Numbers ----
+
+impl ToJson for i8 { fn to_json(self: Self) -> JsonValue { self as i64 } }
+impl ToJson for i16 { fn to_json(self: Self) -> JsonValue { self as i64 } }
+impl ToJson for i32 { fn to_json(self: Self) -> JsonValue { self as i64 } }
+impl ToJson for i64 { fn to_json(self: Self) -> JsonValue { self } }
+impl ToJson for i128 { fn to_json(self: Self) -> JsonValue { integer_value(`${self}`) } }
+impl ToJson for u8 { fn to_json(self: Self) -> JsonValue { self as i64 } }
+impl ToJson for u16 { fn to_json(self: Self) -> JsonValue { self as i64 } }
+impl ToJson for u32 { fn to_json(self: Self) -> JsonValue { self as i64 } }
+impl ToJson for u64 { fn to_json(self: Self) -> JsonValue { integer_value(`${self}`) } }
+impl ToJson for u128 { fn to_json(self: Self) -> JsonValue { integer_value(`${self}`) } }
+impl ToJson for BigInt { fn to_json(self: Self) -> JsonValue { integer_value(`${self}`) } }
+impl ToJson for BigUint { fn to_json(self: Self) -> JsonValue { integer_value(`${self}`) } }
+impl ToJson for f32 { fn to_json(self: Self) -> JsonValue { self as f64 } }
+impl ToJson for f64 { fn to_json(self: Self) -> JsonValue { self } }
+
+## An i64 if it fits, so that equal integers are equal JSON.
+private fn integer_value(digits: String) -> JsonValue {
+  i64.parse(digits) match { case small: i64 => small, case _: Error => BigInt.parse(digits)!! }
+}
+
+impl FromJson for i8 { fn from_json(json: JsonValue) -> !i8 { integer_between(json, -128, 127)! as i8 } }
+impl FromJson for i16 { fn from_json(json: JsonValue) -> !i16 { integer_between(json, -32768, 32767)! as i16 } }
+impl FromJson for i32 { fn from_json(json: JsonValue) -> !i32 { integer_between(json, -2147483648, 2147483647)! as i32 } }
+impl FromJson for i64 {
+  fn from_json(json: JsonValue) -> !i64 { integer_between(json, -9223372036854775808, 9223372036854775807) }
+}
+impl FromJson for i128 { fn from_json(json: JsonValue) -> !i128 { i128.parse(integer_text(json)!) } }
+impl FromJson for u8 { fn from_json(json: JsonValue) -> !u8 { integer_between(json, 0, 255)! as u8 } }
+impl FromJson for u16 { fn from_json(json: JsonValue) -> !u16 { integer_between(json, 0, 65535)! as u16 } }
+impl FromJson for u32 { fn from_json(json: JsonValue) -> !u32 { integer_between(json, 0, 4294967295)! as u32 } }
+impl FromJson for u64 { fn from_json(json: JsonValue) -> !u64 { u64.parse(integer_text(json)!) } }
+impl FromJson for u128 { fn from_json(json: JsonValue) -> !u128 { u128.parse(integer_text(json)!) } }
+impl FromJson for BigInt { fn from_json(json: JsonValue) -> !BigInt { BigInt.parse(integer_text(json)!) } }
+impl FromJson for BigUint { fn from_json(json: JsonValue) -> !BigUint { BigUint.parse(integer_text(json)!) } }
+impl FromJson for f32 { fn from_json(json: JsonValue) -> !f32 { f64.from_json(json)! as f32 } }
+impl FromJson for f64 {
+  fn from_json(json: JsonValue) -> !f64 {
+    json match {
+      case number: f64 => number,
+      case number: i64 => number as f64,
+      case number: BigInt => number.to_f64(),
+      case _ => mismatch("a number", json)
+    }
+  }
+}
+
+## The integer that `json` is, also when it is written as `3.0` or `1e3`: up
+## to 2^53 an f64 holds every integer exactly.
+private fn whole_number(json: JsonValue) -> !JsonValue {
+  json match {
+    case _: i64 => json,
+    case _: BigInt => json,
+    case number: f64 => {
+      if number >= -9007199254740992.0 && number <= 9007199254740992.0 && (number as i64) as f64 == number { number as i64 } else { mismatch("an integer", json) }
+    },
+    case _ => mismatch("an integer", json)
+  }
+}
+
+private fn integer_between(json: JsonValue, low: i64, high: i64) -> !i64 {
+  if exact: i64 = json { if exact >= low && exact <= high { return exact } }
+  whole := whole_number(json)!
+  if exact: i64 = whole { if exact >= low && exact <= high { return exact } }
+  value_error(`expected an integer from ${low} to ${high}, got ${whole}`)
+}
+
+private fn integer_text(json: JsonValue) -> !String { `${whole_number(json)!}` }
+
+## ---- What may be absent, and collections ----
+
+impl ToJson for ?T where T: ToJson {
+  fn to_json(self: Self) -> JsonValue { self match { case nil => JsonNull, case value: T => value.to_json() } }
+}
+impl FromJson for ?T where T: FromJson {
+  fn from_json(json: JsonValue) -> !(?T) { json match { case JsonNull => nil, case _ => T.from_json(json) } }
+}
+
+impl ToJson for Array T where T: ToJson { fn to_json(self: Self) -> JsonValue { JsonArray.from(self) } }
+impl FromJson for Array T where T: FromJson {
+  fn from_json(json: JsonValue) -> !Array T {
+    items := JsonArray.from_json(json)!.items
+    values: Array T := Array.with_capacity(items.len())
+    index := 0_i64
+    for item in items {
+      T.from_json(item) match {
+        case error: Error => { return inside([index], error) },
+        case value: T => values.push(value)
+      }
+      index = index + 1
+    }
+    values
+  }
+}
+
+## A pair is an array of two.
+impl ToJson for Pair A B where A: ToJson, B: ToJson {
+  fn to_json(self: Self) -> JsonValue { JsonArray { items: [self.first.to_json(), self.second.to_json()] } }
+}
+impl FromJson for Pair A B where A: FromJson, B: FromJson {
+  fn from_json(json: JsonValue) -> !Pair A B {
+    items := JsonArray.from_json(json)!.items
+    if items.len() != 2 { return value_error(`expected an array of 2, got one of ${items.len()}`) }
+    A.from_json(items.read_slot(0)) match {
+      case error: Error => inside([0], error),
+      case first: A => B.from_json(items.read_slot(1)) match {
+        case error: Error => inside([1], error),
+        case second: B => Pair { first, second }
+      }
+    }
+  }
+}
+
+impl ToJson for HashMap K T where K: Hash + Eq + DataKey, T: ToJson {
+  fn to_json(self: Self) -> JsonValue { entries_to_json(self) }
+}
+impl FromJson for HashMap K T where K: Hash + Eq + DataKey, T: FromJson {
+  fn from_json(json: JsonValue) -> !HashMap K T { HashMap.from(entries_from_json<K, T>(json)!) }
+}
+
+impl ToJson for PersistentMap K T where K: Hash + Eq + DataKey, T: ToJson {
+  fn to_json(self: Self) -> JsonValue { entries_to_json(self) }
+}
+impl FromJson for PersistentMap K T where K: Hash + Eq + DataKey, T: FromJson {
+  fn from_json(json: JsonValue) -> !PersistentMap K T { PersistentMap.from(entries_from_json<K, T>(json)!) }
+}
+
+impl ToJson for TreeMap K T where K: Ord + DataKey, T: ToJson {
+  fn to_json(self: Self) -> JsonValue { entries_to_json(self) }
+}
+impl FromJson for TreeMap K T where K: Ord + DataKey, T: FromJson {
+  fn from_json(json: JsonValue) -> !TreeMap K T { TreeMap.from(entries_from_json<K, T>(json)!) }
+}
+
+impl ToJson for PersistentSortedMap K T where K: Ord + DataKey, T: ToJson {
+  fn to_json(self: Self) -> JsonValue { entries_to_json(self) }
+}
+impl FromJson for PersistentSortedMap K T where K: Ord + DataKey, T: FromJson {
+  fn from_json(json: JsonValue) -> !PersistentSortedMap K T { PersistentSortedMap.from(entries_from_json<K, T>(json)!) }
+}
+
+private fn entries_to_json<K: DataKey, T: ToJson>(entries: Iterable (MapEntry K T)) -> JsonValue {
+  object := JsonObject.new()
+  for entry: MapEntry K T in entries { object.set(entry.key.to_key(), entry.value) }
+  object
+}
+
+private fn entries_from_json<K: DataKey, T: FromJson>(json: JsonValue) -> !Array (MapEntry K T) {
+  out: Array (MapEntry K T) := []
+  for entry in JsonObject.from_json(json)!.entries {
+    key := K.from_key(entry.key) match { case error: Error => { return inside([entry.key], error) }, case found: K => found }
+    T.from_json(entry.value) match {
+      case error: Error => { return inside([entry.key], error) },
+      case value: T => out.push(MapEntry { key, value })
+    }
+  }
+  out
+}
+
+## ---- Library types that are strings in JSON ----
+
+## In ISO 8601, `"2026-12-30T09:00:00Z"`.
+impl ToJson for DateTime { fn to_json(self: Self) -> JsonValue { self.to_iso8601() } }
+impl FromJson for DateTime { fn from_json(json: JsonValue) -> !DateTime { parse_iso8601(String.from_json(json)!) } }
+
+impl ToJson for Uuid { fn to_json(self: Self) -> JsonValue { `${self}` } }
+impl FromJson for Uuid { fn from_json(json: JsonValue) -> !Uuid { Uuid.parse(String.from_json(json)!) } }

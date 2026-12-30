@@ -116,3 +116,28 @@ describe("able.encoding.base64 URL alphabet") { suite =>
     expect(url_shown(base64.decode_url("Y!Ia"))).to(eq("error: illegal base64 data at input byte 1"))
   }
 }
+
+fn error_of<T>(result: !T) -> String { result match { case error: Error => error.message(), case _ => "no error" } }
+
+describe("able.encoding.base64 malformed text") { suite =>
+  suite.it("reads the vectors of RFC 4648 and skips line ends") { _ctx =>
+    plain := ["", "f", "fo", "foo", "foob", "fooba", "foobar"]
+    coded := ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy"]
+    for index in 0...plain.len() {
+      expect(base64.encode_string(plain[index]!)).to(eq(coded[index]!))
+      expect(base64.decode_string(coded[index]!)!).to(eq(plain[index]!))
+    }
+    expect(base64.decode_string("Zm9v\r\nYm\nE\n=\n")!).to(eq("fooba"))
+  }
+
+  suite.it("says where the text is wrong") { _ctx =>
+    ## The offsets are those of Go's encoding/base64.
+    expect(error_of(base64.decode("Zm9v!m9v"))).to(eq("illegal base64 data at input byte 4"))
+    expect(error_of(base64.decode("Zg="))).to(eq("illegal base64 data at input byte 3"))
+    expect(error_of(base64.decode("Zg"))).to(eq("illegal base64 data at input byte 0"))
+    expect(error_of(base64.decode("Z==="))).to(eq("illegal base64 data at input byte 1"))
+    expect(error_of(base64.decode("Zg==Zg=="))).to(eq("illegal base64 data at input byte 4"))
+    expect(error_of(base64.decode("Zm-v"))).to(eq("illegal base64 data at input byte 2"))
+    expect(error_of(base64.decode_string("/w=="))).to(eq("decoded bytes are not valid UTF-8"))
+  }
+}

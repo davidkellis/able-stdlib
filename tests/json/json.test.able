@@ -1,0 +1,215 @@
+package json_specs
+
+import able.spec.*
+import able.collections.array
+import able.collections.hash_map
+import able.collections.persistent_map.{PersistentMap}
+import able.collections.persistent_sorted_map.{PersistentSortedMap}
+import able.collections.tree_map.{TreeMap}
+import able.core.interfaces.{Error}
+import able.core.iteration.{Pair}
+import able.json
+import able.json.{FromJson, JsonArray, JsonNull, JsonObject, JsonValue, ToJson, mismatch}
+import able.numbers.bigint.{BigInt}
+import able.numbers.biguint.{BigUint}
+import able.numbers.parse
+import able.text.string
+import able.time.{DateTime}
+import able.uuid.{Uuid}
+
+struct Address { street: String, city: String }
+
+impl ToJson for Address {
+  fn to_json(self: Self) -> JsonValue { JsonObject.new().with("street", #street).with("city", #city) }
+}
+impl FromJson for Address {
+  fn from_json(json: JsonValue) -> !Address { Address { street: json.string("street")!, city: json.string("city")! } }
+}
+
+struct User { id: i64, name: String, score: f64, email: ?String, address: Address, tags: Array String }
+
+impl ToJson for User {
+  fn to_json(self: Self) -> JsonValue {
+    JsonObject.new()
+      .with("id", #id)
+      .with("name", #name)
+      .with("score", #score)
+      .with("email", #email)
+      .with("address", #address)
+      .with("tags", #tags)
+  }
+}
+impl FromJson for User {
+  fn from_json(json: JsonValue) -> !User {
+    User {
+      id: json.integer("id")!,
+      name: json.string("name")!,
+      score: json.number("score")!,
+      email: json.optional<String>("email")!.value,
+      address: json.read<Address>("address")!,
+      tags: json.read<Array String>("tags")!
+    }
+  }
+}
+
+ADA := "{\"id\":7,\"name\":\"Ada\",\"score\":2.5,\"email\":null,\"address\":{\"street\":\"1 Main\",\"city\":\"Oslo\"},\"tags\":[\"x\",\"y\"]}"
+
+struct Even { n: i64 }
+struct OddError { n: i64 }
+impl Error for OddError {
+  fn message(self: Self) -> String { `${self.n} is odd` }
+  fn cause(self: Self) -> ?Error { nil }
+}
+impl FromJson for Even {
+  fn from_json(json: JsonValue) -> !Even {
+    n := i64.from_json(json)!
+    if n % 2 == 0 { Even { n } } else { OddError { n } }
+  }
+}
+
+## Decodes `text` as a T and encodes that again.
+fn again<T: ToJson + FromJson>(text: String) -> !String { json.encode(json.decode<T>(text)!) }
+
+fn document() -> JsonValue {
+  json.parse("{\"users\":[{\"name\":\"Ada\",\"age\":36},{\"name\":\"Bob\",\"age\":\"old\"}],\"a b\":{\"c.d\":[1.5,true]},\"none\":null}")!!
+}
+
+describe("able.json values") { suite =>
+  suite.it("reads by key, index and path") { _ctx =>
+    doc := document()
+    expect(doc.string(["users", 0, "name"])!).to(eq("Ada"))
+    expect(doc.integer(["users", 0, "age"])!).to(eq(36_i64))
+    expect(doc.array("users")!.len()).to(eq(2_i64))
+    expect(doc.array("users")!.object(1)!.string("name")!).to(eq("Bob"))
+    expect(doc.object("a b")!.number(["c.d", 0])!).to(eq(1.5))
+    expect(doc.bool(["a b", "c.d", 1])!).to(eq(true))
+    index: i64 := 1
+    expect(doc.string(["users", index, "name"])!).to(eq("Bob"))
+    expect(doc.get("users") match { case JsonArray { items } => items.len(), case _ => 0_i64 }).to(eq(2_i64))
+    expect(doc.get(["users", 2]) == nil).to(eq(true))
+    expect(doc.get(["users", "name"]) == nil).to(eq(true))
+    expect(doc.get("none") match { case _: JsonNull => "null", case nil => "missing", case _ => "other" }).to(eq("null"))
+    expect(doc.get("nope") match { case _: JsonNull => "null", case nil => "missing", case _ => "other" }).to(eq("missing"))
+  }
+
+  suite.it("says what was expected and where") { _ctx =>
+    doc := document()
+    expect(doc.integer(["users", 1, "age"])).to(fail_with("$.users[1].age: expected an integer, got a string"))
+    expect(doc.string(["users", 5, "name"])).to(fail_with("$.users[5].name: missing"))
+    expect(doc.string(["users", "name"])).to(fail_with("$.users: expected an object, got an array"))
+    expect({ => doc.get([1.5]) }).to(raise_error_with_message("a path is made of keys and indexes"))
+    expect(doc.string([0, "name"])).to(fail_with("$: expected an array, got an object"))
+    expect(doc.integer(["a b", "c.d", 0])).to(fail_with("$[\"a b\"][\"c.d\"][0]: expected an integer, got 1.5"))
+    expect(doc.bool("none")).to(fail_with("$.none: expected a bool, got null"))
+    expect(doc.read<Array Address>("users")).to(fail_with("$.users[0].street: missing"))
+  }
+
+  suite.it("reads what may be missing") { _ctx =>
+    doc := document()
+    expect(doc.integer_or("port", 8080)!).to(eq(8080_i64))
+    expect(doc.string_or("none", "x")!).to(eq("x"))
+    expect(doc.number_or(["a b", "c.d", 0], 0.0)!).to(eq(1.5))
+    expect(doc.bool_or(["a b", "c.d", 1], false)!).to(eq(true))
+    expect(doc.bool_or(["a b", "c.d", 2], false)!).to(eq(false))
+    expect(doc.integer_or(["users", 0, "age"], 1)!).to(eq(36_i64))
+    expect(doc.integer_or(["users", 1, "age"], 1)).to(fail_with("$.users[1].age: expected an integer, got a string"))
+    expect(doc.optional<String>("nope")!.value == nil).to(eq(true))
+    expect(doc.optional<String>(["none", "deeper"])!.value == nil).to(eq(true))
+    expect(doc.optional<String>(["users", 0, "name"])!.value).to(eq("Ada"))
+    expect(doc.optional<String>(["users", 0, "age"]) match { case error: Error => error.message(), case _ => "" })
+      .to(eq("$.users[0].age: expected a string, got an integer"))
+  }
+
+  suite.it("builds and compares values") { _ctx =>
+    items: Array JsonValue := ["a", 1, 2.5, true, JsonNull, JsonArray { items: [] }]
+    made := JsonObject.new().with("items", JsonArray { items }).with("n", 1_u8)
+    expect(`${made}`).to(eq("{\"items\":[\"a\",1,2.5,true,null,[]],\"n\":1}"))
+    made.set("items", ["b"])
+    expect(`${made}`).to(eq("{\"items\":[\"b\"],\"n\":1}"))
+    expect(json.parse("{\"n\": 1, \"items\": [\"b\"]}")!! == (made as JsonValue)).to(eq(true))
+    expect(json.parse("[1,2]")!! == json.parse("[2,1]")!!).to(eq(false))
+    expect(json.parse("{\"a\":1}")!! == json.parse("{\"b\":1}")!!).to(eq(false))
+    keys: Array String := []
+    for { key } in made { keys.push(key) }
+    expect(keys).to(eq(["items", "n"]))
+    text: JsonValue := "plain"
+    expect(`${text} ${JsonNull} ${JsonArray.from([1.0 / 0.0])}`).to(eq("plain null [inf]"))
+  }
+}
+
+describe("able.json conversion") { suite =>
+  suite.it("converts structs both ways") { _ctx =>
+    ada := json.decode<User>(ADA)!
+    expect(ada.name).to(eq("Ada"))
+    expect(ada.email == nil).to(eq(true))
+    expect(ada.address.city).to(eq("Oslo"))
+    expect(json.encode(ada)!).to(eq(ADA))
+    expect(again<Array User>(`[${ADA},${ADA}]`)!).to(eq(`[${ADA},${ADA}]`))
+    expect(json.decode<User>(ADA.replace("null", "\"a@b\""))!.email).to(eq("a@b"))
+    expect(json.decode<User>(ADA.replace("\"email\":null,", ""))!.email == nil).to(eq(true))
+  }
+
+  suite.it("completes the path of an error on the way out") { _ctx =>
+    fn failure<T: FromJson>(text: String) -> String { json.decode<T>(text) match { case error: Error => error.message(), case _ => "" } }
+    expect(failure<Array User>(`[${ADA},${ADA.replace("\"Oslo\"", "4")}]`)).to(eq("$[1].address.city: expected a string, got an integer"))
+    expect(failure<Array User>(`[${ADA.replace("\"y\"", "{}")}]`)).to(eq("$[0].tags[1]: expected a string, got an object"))
+    expect(failure<User>("3")).to(eq("$: expected an object, got an integer"))
+    expect(failure<HashMap String i32>("{\"a\":1,\"b c\":null}")).to(eq("$[\"b c\"]: expected an integer, got null"))
+    expect(failure<Pair String i32>("[\"a\",\"b\"]")).to(eq("$[1]: expected an integer, got a string"))
+    expect(failure<Pair String i32>("[\"a\"]")).to(eq("$: expected an array of 2, got one of 1"))
+    ## An error of another type keeps itself as the cause.
+    json.decode<Array Even>("[2,3]") match {
+      case error: Error => {
+        expect(error.message()).to(eq("$[1]: 3 is odd"))
+        expect(error.cause() match { case _: OddError => true, case _ => false }).to(eq(true))
+      },
+      case _ => expect("an error").to(eq("no error"))
+    }
+    expect(failure<User>("{")).to(eq("JSON line 1, column 2: expected a key in quotes, got the end of the text"))
+  }
+
+  suite.it("converts integers within their range") { _ctx =>
+    expect(again<Array i8>("[-128,127]")!).to(eq("[-128,127]"))
+    expect(again<Array u16>("[0,65535]")!).to(eq("[0,65535]"))
+    expect(again<Array i64>("[-9223372036854775808,9223372036854775807]")!).to(eq("[-9223372036854775808,9223372036854775807]"))
+    expect(again<Array u64>("[0,18446744073709551615]")!).to(eq("[0,18446744073709551615]"))
+    expect(again<Array i128>("[-170141183460469231731687303715884105728]")!).to(eq("[-170141183460469231731687303715884105728]"))
+    expect(again<Array BigInt>("[-1,123456789012345678901234567890123456789012345]")!).to(eq("[-1,123456789012345678901234567890123456789012345]"))
+    expect(again<Array BigUint>("[1000000000000000000000]")!).to(eq("[1000000000000000000000]"))
+    expect(json.decode<i8>("128")).to(fail_with("$: expected an integer from -128 to 127, got 128"))
+    expect(json.decode<u8>("-1")).to(fail_with("$: expected an integer from 0 to 255, got -1"))
+    expect(json.decode<i64>("9223372036854775808")).to(fail_with("$: expected an integer from -9223372036854775808 to 9223372036854775807, got 9223372036854775808"))
+    expect(json.decode<u64>("-1") match { case _: Error => "error", case _ => "" }).to(eq("error"))
+    ## Written with a fraction or exponent, but whole.
+    expect(json.decode<i32>("3.0")!).to(eq(3))
+    expect(json.decode<i32>("1e3")!).to(eq(1000))
+    expect(json.decode<i32>("1.5")).to(fail_with("$: expected an integer, got 1.5"))
+    expect(json.decode<i64>("1e300")).to(fail_with("$: expected an integer, got 1e300"))
+  }
+
+  suite.it("converts the other types") { _ctx =>
+    expect(again<Array f64>("[1,2.5,123456789012345678901234567890]")!).to(eq("[1.0,2.5,1.2345678901234568e29]"))
+    expect(again<Array f32>("[0.5]")!).to(eq("[0.5]"))
+    expect(again<Array bool>("[true,false]")!).to(eq("[true,false]"))
+    expect(again<Array char>("[\"a\",\"é\"]")!).to(eq("[\"a\",\"é\"]"))
+    expect(json.decode<char>("\"ab\"")).to(fail_with("$: expected a single char, got \"ab\""))
+    expect(again<Array ?i64>("[1,null,3]")!).to(eq("[1,null,3]"))
+    expect(again<Array (Array i64)>("[[1],[],[2,3]]")!).to(eq("[[1],[],[2,3]]"))
+    expect(again<Pair String i64>("[\"a\",1]")!).to(eq("[\"a\",1]"))
+    expect(again<HashMap String i64>("{\"b\":1,\"a\":2}")!).to(eq("{\"b\":1,\"a\":2}"))
+    expect(again<HashMap i64 bool>("{\"7\":true,\"-2\":false}")!).to(eq("{\"7\":true,\"-2\":false}"))
+    expect(json.decode<HashMap i64 bool>("{\"x\":true}") match { case error: Error => error.message(), case _ => "" }).to(eq("$.x: invalid digit in i64 literal: \"x\""))
+    expect(again<HashMap String (Array i64)>("{\"b\":[1]}")!).to(eq("{\"b\":[1]}"))
+    expect(again<TreeMap String i64>("{\"b\":1,\"a\":2}")!).to(eq("{\"a\":2,\"b\":1}"))
+    expect(again<PersistentSortedMap String i64>("{\"b\":1,\"a\":2}")!).to(eq("{\"a\":2,\"b\":1}"))
+    expect(again<PersistentMap String i64>("{\"b\":1}")!).to(eq("{\"b\":1}"))
+    expect(again<HashMap String JsonArray>("{\"a\":[1,null]}")!).to(eq("{\"a\":[1,null]}"))
+    expect(again<JsonObject>("{}")!).to(eq("{}"))
+    expect(json.encode(DateTime.new(2026, 12, 30, 9, 5, 0, 0)!)!).to(eq("\"2026-12-30T09:05:00Z\""))
+    expect(again<DateTime>("\"2026-12-30T10:05:00+01:00\"")!).to(eq("\"2026-12-30T09:05:00Z\""))
+    expect(json.decode<DateTime>("\"x\"") match { case _: Error => "error", case _ => "" }).to(eq("error"))
+    expect(again<Uuid>("\"F81D4FAE-7dec-11d0-a765-00a0c91e6bf6\"")!).to(eq("\"f81d4fae-7dec-11d0-a765-00a0c91e6bf6\""))
+    expect(json.decode<i64>("\"5\"")).to(fail_with("$: expected an integer, got a string"))
+    expect(mismatch("a color", JsonNull).message()).to(eq("$: expected a color, got null"))
+  }
+}

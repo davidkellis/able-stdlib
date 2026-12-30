@@ -4,51 +4,45 @@ package log
 
 import able.kernel.{Array}
 import able.collections.array
-import able.json.{JsonArray, JsonObject, JsonObjectEntry, JsonString, JsonValue, stringify}
+import able.json.{JsonObject, JsonValue, encode}
 import able.text.string.{String}
 import able.time.{SystemTime, zero_pad}
 
-private fn format_record(format: LogFormat, time: ?SystemTime, level: LogLevel, message: String, fields: Array JsonObjectEntry) -> String {
+private fn format_record(format: LogFormat, time: ?SystemTime, level: LogLevel, message: String, fields: JsonObject) -> String {
   format match {
     case LogText => text_record(time, level, message, fields),
     case LogJson => json_record(time, level, message, fields)
   }
 }
 
-private fn text_record(time: ?SystemTime, level: LogLevel, message: String, fields: Array JsonObjectEntry) -> String {
+private fn text_record(time: ?SystemTime, level: LogLevel, message: String, fields: JsonObject) -> String {
   parts: Array String := Array.with_capacity(fields.len() + 3)
   if moment: SystemTime := time { parts.push(timestamp(moment)) }
   parts.push(level.name().to_upper().pad_end_chars(5, ' '))
   parts.push(if message.chars().any { c => c.is_control() } { quoted(message) } else { message })
-  for field in fields { parts.push(`${bare_or_quoted(field.key)}=${text_value(field.entry_value)}`) }
+  for { key, value } in fields { parts.push(`${bare_or_quoted(key)}=${text_value(value)}`) }
   parts.join(" ")
 }
 
-private fn json_record(time: ?SystemTime, level: LogLevel, message: String, fields: Array JsonObjectEntry) -> String {
-  entries: Array JsonObjectEntry := Array.with_capacity(fields.len() + 3)
-  if moment: SystemTime := time { entries.push(text_entry("time", timestamp(moment))) }
-  entries.push(text_entry("level", level.name()))
-  entries.push(text_entry("message", message))
-  for field in fields { entries.push(field) }
-  stringify(JsonObject { object_entries: entries }) match {
-    case line: String => line,
-    case _: Error => {
-      ## Some field holds a NaN or infinity inside an array or object. Log
-      ## what is wrong with it rather than lose the record.
-      safe := entries.map { entry => JsonObjectEntry { key: entry.key, entry_value: writable(entry.entry_value) } }
-      stringify(JsonObject { object_entries: safe })!!
-    }
+private fn json_record(time: ?SystemTime, level: LogLevel, message: String, fields: JsonObject) -> String {
+  record := JsonObject.new()
+  if moment: SystemTime := time { record.set("time", timestamp(moment)) }
+  record.set("level", level.name())
+  record.set("message", message)
+  for { key, value } in fields { record.set(key, value) }
+  encode(record) or {
+    ## Some field holds a NaN or infinity. Log that rather than lose the
+    ## record.
+    for { key, value } in fields { record.set(key, writable(value)) }
+    encode(record)!!
   }
 }
 
-private fn text_entry(key: String, value: String) -> JsonObjectEntry {
-  JsonObjectEntry { key, entry_value: JsonString { string_value: value } }
-}
-
+## `value`, or text in its place when JSON cannot hold it.
 private fn writable(value: JsonValue) -> JsonValue {
-  stringify(value) match {
-    case problem: Error => JsonString { string_value: problem.message() },
-    case _: String => value
+  encode(value) match {
+    case _: String => value,
+    case problem: Error => value match { case number: f64 => `${number}`, case _ => problem.message() }
   }
 }
 
@@ -61,8 +55,8 @@ private fn timestamp(time: SystemTime) -> String {
 
 private fn text_value(value: JsonValue) -> String {
   value match {
-    case JsonString { string_value } => bare_or_quoted(string_value),
-    case other => stringify(writable(other))!!
+    case text: String => bare_or_quoted(text),
+    case other => encode(other) or { bare_or_quoted(`${writable(other)}`) }
   }
 }
 
@@ -72,4 +66,4 @@ private fn bare_or_quoted(text: String) -> String {
   if special { quoted(text) } else { text }
 }
 
-private fn quoted(text: String) -> String { stringify(JsonString { string_value: text })!! }
+private fn quoted(text: String) -> String { encode(text)!! }

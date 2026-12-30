@@ -1,7 +1,7 @@
 package bigint_specs
 
 import able.numbers.bigint.{BigInt}
-import able.core.interfaces.{Greater, Less}
+import able.core.interfaces.{Error, Greater, Less}
 import able.spec.*
 
 describe("BigInt") { suite =>
@@ -52,5 +52,31 @@ describe("BigInt") { suite =>
     expect(fn() { BigInt.from_i64(-1).to_u64()!! }).to(raise_error())
     expect(BigInt.from_i64(-1).to_u64() or { 7_u64 }).to(eq(7_u64))
     expect(BigInt.from_i64(5000000000_i64).to_i32() or { 7 }).to(eq(7))
+  }
+
+  suite.it("reads and writes decimal digits") { _ctx =>
+    for text in ["0", "-1", "999999999", "1000000000", "-1000000000000000001", "123456789012345678901234567890", "100000000000000000000000000000000000000000000000000"] {
+      expect(BigInt.parse(text)!.to_string()).to(eq(text))
+    }
+    expect(BigInt.parse("+007")!.to_string()).to(eq("7"))
+    expect(BigInt.parse("-0")!.to_string()).to(eq("0"))
+    expect(BigInt.parse("0000000000000000000000012")!.to_string()).to(eq("12"))
+    for text in ["", "-", "1a", "1_0", " 1", "--1", "1.0"] {
+      expect(BigInt.parse(text) match { case error: Error => error.message(), case _ => "" }).to(eq(`invalid BigInt literal: "${text}"`))
+    }
+  }
+
+  suite.it("converts at the limits of the types") { _ctx =>
+    expect(BigInt.parse("9223372036854775807")!.to_i64()!).to(eq(9223372036854775807_i64))
+    expect(BigInt.parse("-9223372036854775808")!.to_i64()!).to(eq(-9223372036854775808_i64))
+    expect(BigInt.parse("18446744073709551615")!.to_u64()!).to(eq(18446744073709551615_u64))
+    for text in ["9223372036854775808", "-9223372036854775809", "123456789012345678901234567890"] {
+      expect(BigInt.parse(text)!.to_i64() or { 7_i64 }).to(eq(7_i64))
+    }
+    expect(BigInt.parse("18446744073709551616")!.to_u64() or { 7_u64 }).to(eq(7_u64))
+    ## Rounded to the nearest f64; the values are those of Python's float(int).
+    expect(BigInt.parse("9007199254740993")!.to_f64()!).to(eq(9007199254740992.0))
+    expect(BigInt.parse("123456789012345678901234567890")!.to_f64()!).to(eq(1.2345678901234568e29))
+    expect(BigInt.parse("-5")!.to_f64()!).to(eq(-5.0))
   }
 }

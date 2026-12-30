@@ -60,7 +60,7 @@ fn main() -> !void {
 - A path parameter takes a `Path` or a `String`; `dir / "name"` joins.
 - `with_...` functions close or remove what they open when their block ends.
 
-[examples](examples) has twenty-one small programs, from a word count to a web
+[examples](examples) has twenty-three small programs, from a word count to a web
 crawler; each ends with what it prints. `able run examples/todo.able` runs one.
 
 ## Imports
@@ -99,7 +99,8 @@ needs no import. [docs/collections.md](docs/collections.md) says which is which.
 | `os`, `process`, `term` | arguments, environment and directories; other programs; the terminal | |
 | `cli`, `log` | options and subcommands with help; structured logging | [cli](docs/cli.md), [log](docs/log.md) |
 | `time` | `Duration`, `Instant`, `SystemTime`, `DateTime`, ISO 8601, `sleep` | |
-| `json`, `encoding.*` | JSON; `csv`, `toml`, `base64`, `hex`, `url` | [encoding](docs/encoding.md) |
+| `json` | JSON values, your own types, streams, JSON Lines | [json](docs/json.md) |
+| `encoding.*` | `csv`, `toml`, `base64`, `hex`, `url` | [encoding](docs/encoding.md) |
 | `compress.*` | `gzip`, `zlib`, `deflate`, `zip` | [compress](docs/compress.md) |
 | `crypto.*`, `hash.crc32`, `uuid` | digests, HMAC, secure random bytes; checksums; UUIDs v4 and v7 | [crypto](docs/crypto.md) |
 | `net`, `net.url`, `net.http` | addresses, TCP, UDP; URLs; an HTTP server, router and client | |

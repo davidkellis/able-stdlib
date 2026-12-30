@@ -5,6 +5,8 @@ import able.core.errors.{OverflowError}
 import able.core.interfaces.{PartialEq, PartialOrd, Eq, Ord, Less, Greater, Equal, Display, Ordering, Error, Add, Sub, Mul}
 import able.core.numeric.{Numeric, Number, NumericConversions, NumericConversionError}
 import able.core.options.{Result}
+import able.numbers.bigint.{BigInt}
+import able.numbers.parse.{NumberParseError, parse_f64}
 import able.text.string.{String, StringBuilder}
 
 BIGUINT_BASE: i64 := 1000000000_i64
@@ -202,13 +204,10 @@ fn biguint_to_i64_with_limit(digits: Array i64, limit: i64, label: String) -> !i
   loop {
     if idx < 0 { break }
     digit := digits.read_slot(idx)
-    if acc > limit // BIGUINT_BASE {
+    if acc > (limit - digit) // BIGUINT_BASE {
       return biguint_conversion_error(`value out of range for ${label}`)
     }
     acc = acc * BIGUINT_BASE + digit
-    if acc > limit {
-      return biguint_conversion_error(`value out of range for ${label}`)
-    }
     idx = idx - 1
   }
   acc
@@ -223,13 +222,10 @@ fn biguint_to_u64_with_limit(digits: Array i64, limit: u64, label: String) -> !u
     digit := digits.read_slot(idx)
     digit.to_u64() match {
       case value: u64 => {
-        if acc > limit // BIGUINT_BASE_U64 {
+        if acc > (limit - value) // BIGUINT_BASE_U64 {
           return biguint_conversion_error(`value out of range for ${label}`)
         }
         acc = acc * BIGUINT_BASE_U64 + value
-        if acc > limit {
-          return biguint_conversion_error(`value out of range for ${label}`)
-        }
       },
       case err: Error => { raise err }
     }
@@ -239,6 +235,14 @@ fn biguint_to_u64_with_limit(digits: Array i64, limit: u64, label: String) -> !u
 }
 
 methods BigUint {
+  ## The value of decimal digits. Returns NumberParseError for anything else.
+  ## O(n).
+  fn parse(text: String) -> !BigUint {
+    value := BigInt.parse(text)!
+    if value.is_negative() { return NumberParseError { message: `value out of range for BigUint: "${text}"` } }
+    BigUint { digits: value.digits }
+  }
+
   fn zero() -> BigUint { BigUint { digits: Array.new() } }
 
   fn one() -> BigUint {
@@ -335,9 +339,8 @@ methods BigUint {
     self.to_u64()!.to_u32()
   }
 
-  fn to_f64(self: Self) -> !f64 {
-    self.to_u64()!.to_f64()
-  }
+  ## The nearest f64, or NumberParseError beyond its range. O(n).
+  fn to_f64(self: Self) -> !f64 { parse_f64(self.to_string()) }
 }
 
 ## Trait implementations -----------------------------------------------------

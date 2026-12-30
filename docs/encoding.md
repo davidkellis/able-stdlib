@@ -1,6 +1,6 @@
 # Data formats (`able.encoding`)
 
-Each example is a whole program.
+Each example is a whole program. JSON has [a page of its own](json.md).
 
 ## CSV (`able.encoding.csv`)
 
@@ -61,11 +61,12 @@ fields that need it and ends rows with CRLF, as RFC 4180 asks; set `newline:
 
 ## TOML (`able.encoding.toml`)
 
-`toml.parse` turns a TOML 1.0 document into a `TomlTable`. The typed
-accessors `string`, `integer`, `number`, `bool`, `datetime`, `array` and
-`table` (and `tables` for `[[name]]` sections) return an error for a missing or mistyped value; arrays have the same
-ones, by index. `string_or`, `integer_or`, `number_or` and `bool_or` take a
-fallback for a missing key and still refuse a mistyped value:
+`toml.parse` turns a TOML 1.0 document into a `TomlTable`. It is read like
+JSON: the accessors `string`, `integer`, `number`, `bool`, `datetime`,
+`array`, `table` and `read<T>` take a key, an index, or an array of them, and
+return an error for a missing or mistyped value. `string_or`, `integer_or`,
+`number_or` and `bool_or` take a fallback for a missing value and still
+refuse a mistyped one:
 
 ```able
 import able.encoding.toml
@@ -73,49 +74,72 @@ import able.encoding.toml
 fn main() -> !void {
   text := "name = \"demo\"\nreleased = 2026-12-23T09:00:00+01:00\n\n[server]\nhost = \"localhost\"\nports = [8000, 8001]\n"
   doc := toml.parse(text)!
-  server := doc.table("server")!
   print(`${doc.string("name")!}, ${doc.datetime("released")!}`)
-  print(`${server.string("host")!}:${server.array("ports")!.integer(0)!}`)
+  print(`${doc.string(["server", "host"])!}:${doc.integer(["server", "ports", 0])!}`)
+  print(doc.read<Array i64>(["server", "ports"])!)
+  print(doc.number_or(["server", "timeout"], 2.5)!)
 
-  timeout := server.number_or("timeout", 2.5)!
-  print(`timeout ${timeout}`)
-
-  print(server.integer("host") match { case error: Error => error.message(), case n: i64 => `${n}` })
+  print(doc.integer(["server", "host"]) match { case error: Error => error.message(), case n: i64 => `${n}` })
   print(toml.parse("a = 1\nb = tru") match { case error: Error => error.message(), case _ => "" })
 }
 ```
 
-The last two lines print `TOML: key "host" is a string, expected an integer`
-and `TOML line 2, column 5: invalid value "tru"`.
+```
+demo, 2026-12-23T08:00:00Z
+localhost:8000
+[8000, 8001]
+2.5
+$.server.host: expected an integer, got a string
+TOML line 2, column 5: invalid value "tru"
+```
 
-`table.get(key)` returns the raw `?TomlValue`, a union to match on. The date
-and time types are `TomlOffsetDateTime` (an instant, as a UTC
-`able.time.DateTime`, plus the written offset), `TomlLocalDateTime`,
-`TomlLocalDate` and `TomlLocalTime`:
+`doc.get(at)` returns the raw `?TomlValue`, a union of `bool`, `i64`, `f64`,
+`String`, `TomlArray`, `TomlTable` and the date and time types to match on:
+`TomlOffsetDateTime` (an instant, as a UTC `able.time.DateTime`, plus the
+written offset), `TomlLocalDateTime`, `TomlLocalDate` and `TomlLocalTime`.
+
+`toml.encode` writes a table, and `toml.decode<T>` reads a document as a T.
+Your own types take part with `ToToml` and `FromToml`:
 
 ```able
 import able.encoding.toml
-import able.encoding.toml.{TomlLocalDate, TomlTable}
+import able.encoding.toml.{FromToml, ToToml, TomlLocalDate, TomlTable, TomlValue}
+
+struct Person { name: String, born: TomlLocalDate }
+
+impl ToToml for Person {
+  fn to_toml(self: Self) -> TomlValue { TomlTable.new().with("name", #name).with("born", #born) }
+}
+impl FromToml for Person {
+  fn from_toml(toml: TomlValue) -> !Person {
+    Person { name: toml.string("name")!, born: toml.read<TomlLocalDate>("born")! }
+  }
+}
 
 fn main() -> !void {
-  owner := TomlTable.new()
-  owner.set("name", "Ada")
-  owner.set("born", TomlLocalDate { year: 1815, month: 12, day: 10 })
-  doc := TomlTable.new()
-  doc.set("owner", owner)
-  doc.set("version", 1)
-  print(toml.stringify(doc)!)
-
-  owner.get("born") match {
-    case TomlLocalDate { year, month, day } => print(`${day}/${month}/${year}`),
-    case _ => print("no birthday")
-  }
+  ada := Person { name: "Ada", born: TomlLocalDate { year: 1815, month: 12, day: 10 } }
+  alan := Person { name: "Alan", born: TomlLocalDate { year: 1912, month: 6, day: 23 } }
+  text := toml.encode(TomlTable.new().with("version", 1).with("people", [ada, alan]))!
+  print(text)
+  for person in toml.parse(text)!.read<Array Person>("people")! { print(`${person.name} ${person.born.year}`) }
 }
 ```
 
-`set` takes strings, numbers, bools, date-times, arrays of them, and any type
-that implements `ToToml`, so an `Array Todo` is written with one
-`doc.set("todo", todos)`.
+```
+version = 1
 
-`stringify` writes plain values before tables, since they would otherwise
-fall into the table above them, and does not keep comments or layout.
+[[people]]
+name = "Ada"
+born = 1815-12-10
+
+[[people]]
+name = "Alan"
+born = 1912-06-23
+
+Ada 1815
+Alan 1912
+```
+
+`encode` writes plain values before tables, since they would otherwise fall
+into the table above them, and does not keep comments or layout. TOML has no
+null: leave out the key of a field that is nil.

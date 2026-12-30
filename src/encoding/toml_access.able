@@ -1,0 +1,143 @@
+package toml
+
+import able.collections.array
+import able.collections.hash_map
+import able.core.interfaces.{Error}
+import able.core.options.{Optional}
+import able.encoding.data_path.{DataPath, path_text}
+import able.kernel.{Array}
+import able.text.string.{String}
+import able.time.{DateTime}
+
+## The value that `at` leads to from `start`; nil when there is none, and
+## TomlError when a key is looked up in something other than a table or an
+## index in something other than an array.
+private fn follow(start: TomlValue, at: DataPath) -> !(?TomlValue) {
+  steps := at.steps()
+  value := start
+  for index in 0...steps.len() {
+    next := steps.read_slot(index) match {
+      case key: String => value match {
+        case TomlTable { entries } => entries.get(key),
+        case _ => { return inside(steps.slice(0, index)!, mismatch("a table", value)) }
+      },
+      case position: i64 => value match {
+        case TomlArray { items } => items.get(position),
+        case _ => { return inside(steps.slice(0, index)!, mismatch("an array", value)) }
+      }
+    }
+    value = next or { return nil }
+  }
+  value
+}
+
+## Reading out of a TomlTable, a TomlArray or a TomlValue. Every `at` is a
+## key, an index, or an array of them (a DataPath). The errors are TomlErrors
+## that say what was expected, what was found, and where:
+## `$.server.port: expected an integer, got a string`.
+interface TomlAccess for Self {
+  fn to_toml_value(self: Self) -> TomlValue
+
+  ## The value at `at`, or nil when there is none: `doc.get("name")`,
+  ## `doc.get(["users", 0])`. A dot in a key is part of the name.
+  fn get(self: Self, at: DataPath) -> ?TomlValue {
+    follow(self.to_toml_value(), at) match { case found: TomlValue => found, case _ => nil }
+  }
+
+  ## The value at `at` as a T: `doc.read<Array String>("tags")!`. Returns
+  ## TomlError when it is missing or not a T.
+  fn read<V>(self: Self, at: DataPath) -> !V where V: FromToml {
+    follow(self.to_toml_value(), at) match {
+      case nil => inside(at.steps(), value_error("missing")),
+      case error: Error => error,
+      case found: TomlValue => V.from_toml(found) match {
+        case error: Error => inside(at.steps(), error),
+        case value: V => value
+      }
+    }
+  }
+
+  ## The value at `at` as a T, or nil when it is missing, in the `value` of
+  ## an Optional: `doc.optional<String>("email")!.value`. Still returns
+  ## TomlError for a value of another type, so that a mistyped setting is not
+  ## silently ignored; so do the `_or` accessors below.
+  fn optional<V>(self: Self, at: DataPath) -> !Optional V where V: FromToml {
+    follow(self.to_toml_value(), at) match {
+      case error: Error => error,
+      case nil => Optional { value: nil },
+      case _ => self.read<V>(at) match { case error: Error => error, case value: V => Optional { value } }
+    }
+  }
+
+  ## The string at `at`.
+  fn string(self: Self, at: DataPath) -> !String { self.read<String>(at) }
+
+  ## The integer at `at`.
+  fn integer(self: Self, at: DataPath) -> !i64 { self.read<i64>(at) }
+
+  ## The number at `at`; an integer converts, with rounding.
+  fn number(self: Self, at: DataPath) -> !f64 { self.read<f64>(at) }
+
+  ## The bool at `at`.
+  fn bool(self: Self, at: DataPath) -> !bool { self.read<bool>(at) }
+
+  ## The instant at `at`, in UTC, from a date-time with an offset. The local
+  ## dates and times are not instants: match on `get`, or
+  ## `read<TomlLocalDate>`.
+  fn datetime(self: Self, at: DataPath) -> !DateTime { self.read<DateTime>(at) }
+
+  ## The string at `at`, or `fallback` when it is missing:
+  ## `doc.string_or("host", "localhost")!`.
+  fn string_or(self: Self, at: DataPath, fallback: String) -> !String { self.optional<String>(at)!.value or { fallback } }
+
+  ## The integer at `at`, or `fallback` when it is missing.
+  fn integer_or(self: Self, at: DataPath, fallback: i64) -> !i64 { self.optional<i64>(at)!.value or { fallback } }
+
+  ## The number at `at`, or `fallback` when it is missing.
+  fn number_or(self: Self, at: DataPath, fallback: f64) -> !f64 { self.optional<f64>(at)!.value or { fallback } }
+
+  ## The bool at `at`, or `fallback` when it is missing.
+  fn bool_or(self: Self, at: DataPath, fallback: bool) -> !bool { self.optional<bool>(at)!.value or { fallback } }
+
+  ## The array at `at`. `read<Array User>` converts the elements as well.
+  fn array(self: Self, at: DataPath) -> !TomlArray { self.read<TomlArray>(at) }
+
+  ## The table at `at`.
+  fn table(self: Self, at: DataPath) -> !TomlTable { self.read<TomlTable>(at) }
+}
+
+impl TomlAccess for TomlValue { fn to_toml_value(self: Self) -> TomlValue { self } }
+impl TomlAccess for TomlTable { fn to_toml_value(self: Self) -> TomlValue { self } }
+impl TomlAccess for TomlArray { fn to_toml_value(self: Self) -> TomlValue { self } }
+
+## The error for a value that is not of the expected kind, for a `from_toml`
+## of your own: `mismatch("a color", value)`.
+fn mismatch(expected: String, found: TomlValue) -> TomlError {
+  got := found match {
+    case _: bool => "a bool",
+    case _: i64 => "an integer",
+    case _: f64 => "a float",
+    case _: String => "a string",
+    case _: TomlOffsetDateTime => "a date-time with an offset",
+    case _: TomlLocalDateTime => "a local date-time",
+    case _: TomlLocalDate => "a local date",
+    case _: TomlLocalTime => "a local time",
+    case _: TomlArray => "an array",
+    case _: TomlTable => "a table"
+  }
+  value_error(`expected ${expected}, got ${got}`)
+}
+
+private fn value_error(reason: String) -> TomlError { TomlError { reason, path: "", line: 0, column: 0, cause: nil } }
+
+## `error`, which came from the value at `steps`, as seen from outside.
+private fn inside(steps: Array (String | i64), error: Error) -> TomlError {
+  path := path_text(steps)
+  error match {
+    case inner: TomlError => {
+      if inner.line == 0 { return TomlError { ...inner, path: `${path}${inner.path}` } }
+    },
+    case _ => {}
+  }
+  TomlError { reason: error.message(), path, line: 0, column: 0, cause: error }
+}

@@ -4,11 +4,12 @@ import able.collections.array.{Array}
 import able.core.interfaces.{PartialEq, PartialOrd, Eq, Ord, Less, Greater, Equal, Display, Ordering, Error, Add, Sub, Mul, Neg}
 import able.core.numeric.{Numeric, Number, Signed, NumericConversions, NumericConversionError}
 import able.core.options.{Result}
+import able.kernel.{__able_String_from_builtin}
+import able.numbers.parse.{NumberParseError, parse_f64}
 import able.text.string.{String, StringBuilder}
 
 BIGINT_BASE: i64 := 1000000000_i64
 BIGINT_BASE_U64: u64 := 1000000000_u64
-BIGINT_GROUP_DIGITS: i32 := 9
 
 I64_MIN: i64 := (-9223372036854775807_i64) - 1
 I64_MAX: i64 := 9223372036854775807_i64
@@ -207,8 +208,8 @@ fn bigint_finish_builder(builder: StringBuilder) -> String {
   }
 }
 
-fn bigint_pad_group_str(value: i64) -> string {
-  ## Pad value to BIGINT_GROUP_DIGITS (9) chars with leading zeros.
+fn bigint_pad_group_str(value: i64) -> String {
+  ## Pad value to 9 chars with leading zeros.
   ## Value is always 0..BIGINT_BASE-1 (0..999_999_999).
   text := `${value}`
   if value >= 100000000_i64 { return text }
@@ -222,24 +223,6 @@ fn bigint_pad_group_str(value: i64) -> string {
   `00000000${text}`
 }
 
-fn bigint_pad_group(value: i64) -> String {
-  text := `${value}`
-  count := text.len_bytes()
-  if count >= BIGINT_GROUP_DIGITS {
-    return text
-  }
-  builder := StringBuilder.with_capacity_bytes(BIGINT_GROUP_DIGITS)
-  zeros := BIGINT_GROUP_DIGITS - count
-  i := 0
-  loop {
-    if i >= zeros { break }
-    builder.push_char('0')
-    i = i + 1
-  }
-  builder.push_string(text)
-  bigint_finish_builder(builder)
-}
-
 fn bigint_to_i64_with_limit(digits: Array i64, limit: i64, label: String) -> !i64 {
   if digits.len() == 0 { return 0 }
   acc: i64 := 0
@@ -247,13 +230,10 @@ fn bigint_to_i64_with_limit(digits: Array i64, limit: i64, label: String) -> !i6
   loop {
     if idx < 0 { break }
     digit := digits.read_slot(idx)
-    if acc > limit // BIGINT_BASE {
+    if acc > (limit - digit) // BIGINT_BASE {
       return bigint_conversion_error(`value out of range for ${label}`)
     }
     acc = acc * BIGINT_BASE + digit
-    if acc > limit {
-      return bigint_conversion_error(`value out of range for ${label}`)
-    }
     idx = idx - 1
   }
   acc
@@ -268,13 +248,10 @@ fn bigint_to_u64_with_limit(digits: Array i64, limit: u64, label: String) -> !u6
     digit := digits.read_slot(idx)
     digit.to_u64() match {
       case value: u64 => {
-        if acc > limit // BIGINT_BASE_U64 {
+        if acc > (limit - value) // BIGINT_BASE_U64 {
           return bigint_conversion_error(`value out of range for ${label}`)
         }
         acc = acc * BIGINT_BASE_U64 + value
-        if acc > limit {
-          return bigint_conversion_error(`value out of range for ${label}`)
-        }
       },
       case err: Error => { raise err }
     }
@@ -380,19 +357,39 @@ methods BigInt {
     self
   }
 
+  ## The value of decimal text: an optional sign and digits, as
+  ## `i64.parse` takes them. Returns NumberParseError for anything else. O(n).
+  fn parse(text: String) -> !BigInt {
+    bytes := __able_String_from_builtin(text)
+    count := bytes.len()
+    signed := count > 0 && (bytes.read_slot(0) == 45_u8 || bytes.read_slot(0) == 43_u8)
+    start := if signed { 1_i64 } else { 0_i64 }
+    if start == count { return NumberParseError { message: `invalid BigInt literal: "${text}"` } }
+    digits: Array i64 := Array.with_capacity(count // 9 + 1)
+    end := count
+    while end > start {
+      from := if end - 9 > start { end - 9 } else { start }
+      group: i64 := 0
+      for index in from...end {
+        byte := bytes.read_slot(index) as i64
+        if byte < 48 || byte > 57 { return NumberParseError { message: `invalid BigInt literal: "${text}"` } }
+        group = group * 10 + (byte - 48)
+      }
+      digits.push(group)
+      end = from
+    }
+    bigint_normalize(if signed && bytes.read_slot(0) == 45_u8 { -1 } else { 1 }, digits)
+  }
+
+  ## The decimal digits, after a "-" when negative. O(n).
   fn to_string(self: Self) -> String {
     if self.sign == 0 { return "0" }
     last := self.digits.len() - 1
-    text := ""
-    if self.sign < 0 { text = "-" }
-    text = `${text}${self.digits.read_slot(last)}`
-    idx := last - 1
-    loop {
-      if idx < 0 { break }
-      text = `${text}${bigint_pad_group_str(self.digits.read_slot(idx))}`
-      idx = idx - 1
-    }
-    text
+    builder := StringBuilder.with_capacity_bytes(self.digits.len() * 9 + 1)
+    if self.sign < 0 { builder.push_string("-") }
+    builder.push_string(`${self.digits.read_slot(last)}`)
+    for index in 0...last { builder.push_string(bigint_pad_group_str(self.digits.read_slot(last - 1 - index))) }
+    bigint_finish_builder(builder)
   }
 
   fn to_i64(self: Self) -> !i64 {
@@ -418,13 +415,8 @@ methods BigInt {
     self.to_u64()!.to_u32()
   }
 
-  fn to_f64(self: Self) -> !f64 {
-    if self.sign < 0 {
-      self.to_i64()!.to_f64()
-    } else {
-      self.to_u64()!.to_f64()
-    }
-  }
+  ## The nearest f64, or NumberParseError beyond its range. O(n).
+  fn to_f64(self: Self) -> !f64 { parse_f64(self.to_string()) }
 }
 
 ## Trait implementations -----------------------------------------------------

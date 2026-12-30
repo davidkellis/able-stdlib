@@ -6,10 +6,10 @@ import able.core.interfaces.{Error}
 import able.io
 import able.io.{BytesWriter, IOError, Other, Writer}
 import able.json
-import able.json.{JsonArray, JsonInteger, JsonNumber, JsonObject, JsonObjectEntry, JsonString, JsonValue}
+import able.json.{JsonArray, JsonObject, JsonValue, ToJson}
 import able.kernel.{Array}
 import able.log
-import able.log.{LogDebug, LogError, LogFields, LogFormat, LogInfo, LogJson, LogLevel, LogOff, LogOptions, LogText, LogValue, LogWarn, Logger}
+import able.log.{LogDebug, LogError, LogFields, LogFormat, LogInfo, LogJson, LogLevel, LogOff, LogOptions, LogText, LogWarn, Logger}
 import able.text.string.{String}
 import able.time
 
@@ -22,8 +22,8 @@ impl Error for Problem {
 
 struct UserId { n: i32 }
 
-impl LogValue for UserId {
-  fn log_value(self: Self) -> JsonValue { JsonString { string_value: `user-${self.n}` } }
+impl ToJson for UserId {
+  fn to_json(self: Self) -> JsonValue { `user-${self.n}` }
 }
 
 fn logger_to(buffer: BytesWriter, format: LogFormat) -> Logger {
@@ -84,11 +84,11 @@ describe("able.log") { suite =>
   }
 
   suite.it("logs nested JSON values and keeps records JSON cannot represent") { _ctx =>
-    good: JsonValue := JsonArray { array_values: [JsonInteger { integer_value: 1 }, JsonString { string_value: "a b" }] }
-    bad: JsonValue := JsonArray { array_values: [JsonNumber { number_value: infinity() }] }
+    good: JsonValue := JsonArray { items: [1, "a b"] }
+    bad: JsonValue := JsonArray.from([infinity()])
     write := { l: Logger => l.info("v") { f => f.set("good", good); f.set("bad", bad) } }
-    expect(logged(LogJson {}, write)).to(eq("{\"level\":\"info\",\"message\":\"v\",\"good\":[1,\"a b\"],\"bad\":\"JSON cannot represent NaN or infinite numbers\"}\n"))
-    expect(logged(LogText {}, write)).to(eq("INFO  v good=[1,\"a b\"] bad=\"JSON cannot represent NaN or infinite numbers\"\n"))
+    expect(logged(LogJson {}, write)).to(eq("{\"level\":\"info\",\"message\":\"v\",\"good\":[1,\"a b\"],\"bad\":\"$[0]: JSON has no way to write inf\"}\n"))
+    expect(logged(LogText {}, write)).to(eq("INFO  v good=[1,\"a b\"] bad=\"$[0]: JSON has no way to write inf\"\n"))
   }
 
   suite.it("adds errors with their cause") { _ctx =>
