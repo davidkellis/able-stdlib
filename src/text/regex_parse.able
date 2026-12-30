@@ -540,7 +540,10 @@ fn parse_regex_flag_group(
     is_letter := (first >= 65 && first <= 90) || (first >= 97 && first <= 122)
     if !is_letter && first != 45 && first != 41 && first != 58 {
       ## Lookaround (`(?=`, `(?!`, `(?<=`, `(?<!`) and other group syntax.
-      return unsupported("group extensions")
+      return RegexUnsupportedFeature {
+        message: "unsupported group syntax: a named group is written (?P<name>...), and lookaround is not supported",
+        hint: nil
+      }
     }
   }
   changed := regex_flags_copy(flags)

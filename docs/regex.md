@@ -6,6 +6,29 @@ linear in the pattern and the text, and constructs that need backtracking
 The contract is spec §14.2; this page describes the matching rules, the
 syntax and what each operation costs.
 
+## Using it
+
+```able
+import able.text.regex.{Regex}
+
+fn main() -> !void {
+  date := Regex.compile("(?P<year>\\d{4})-(?P<month>\\d\\d)")!
+
+  found := date.match("due 2026-12, paid 2027-01") or { return void }
+  print(found.matched)                 ## 2026-12
+  print(found["year"]!)                ## 2026
+  print(found.group("day") or { "?" }) ## ?
+
+  for item in date.find_all("due 2026-12, paid 2027-01") {
+    print(`${item["month"]!}/${item["year"]!}`)   ## 12/2026, then 01/2027
+  }
+  void
+}
+```
+
+`found["name"]` is an error when the group took no part in the match;
+`found.group("name")` gives nil then. `found.groups` lists all groups in order.
+
 ## Which match a search returns
 
 Searches are **leftmost-first**, as in Perl, RE2, Go and Rust:

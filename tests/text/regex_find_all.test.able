@@ -34,4 +34,19 @@ describe("Regex.find_all") { suite =>
     expect(found.group("month")).to(be_nil())
     expect(found.group("day")).to(be_nil())
   }
+
+  suite.it("indexes a match by group name, with an error for a missing group") { _ctx =>
+    found := Regex.compile("(?P<year>\\d{4})(-(?P<month>\\d\\d))?")!!.match("in 2026")!!
+    expect(found["year"]!!).to(eq("2026"))
+    expect(found["month"] or { error => error.message() }).to(eq("the match has no group month"))
+    expect(found["day"] or { "none" }).to(eq("none"))
+  }
+
+  suite.it("says how a named group is written") { _ctx =>
+    message := Regex.compile("(?<year>\\d{4})") match {
+      case error: Error => error.message(),
+      case _: Regex => ""
+    }
+    expect(message.contains("(?P<name>...)")).to(eq(true))
+  }
 }

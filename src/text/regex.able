@@ -2,7 +2,7 @@ package regex
 import able.kernel.{Array, __able_String_from_builtin, __able_String_to_builtin}
 import able.collections.hash_map.{HashMap}
 import able.collections.map.{Map}
-import able.core.interfaces.{Error}
+import able.core.interfaces.{Error, Index}
 import able.core.iteration.{Iterator, IteratorEnd}
 import able.core.options.{Result}
 import able.text.automata.{NFA}
@@ -295,6 +295,19 @@ methods Match {
   ## The text of the group `(?P<name>...)`; nil when it took no part in the
   ## match or the pattern has no such group.
   fn group(self: Self, name: String) -> ?String { self.named_groups.get(name)?.value }
+}
+
+## `found["year"]!` is the text of a group that must be there; `group` is for
+## one that may be missing.
+impl Index String String for Match {
+  fn get(self: Self, name: String) -> !String { self.group(name) or { MissingGroupError { name } } }
+}
+
+struct MissingGroupError { name: String }
+
+impl Error for MissingGroupError {
+  fn message(self: Self) -> String { `the match has no group ${self.name}` }
+  fn cause(self: Self) -> ?Error { nil }
 }
 
 struct ReplacementLiteral { value: String }
