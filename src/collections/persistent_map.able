@@ -456,7 +456,7 @@ impl Extend T for PersistentSet T where T: Hash + Eq {
 ## An independent copy, values included: O(n), or O(1) when they can never
 ## change.
 impl Clone for PersistentSet T where T: Hash + Eq + Clone {
-  fn clone(self: Self) -> PersistentSet T { PersistentSet { entries: self.entries.clone() } }
+  fn clone(self: Self) -> PersistentSet T { if __able_clone_is_same<T>() { self } else { PersistentSet { entries: self.entries.clone() } } }
 }
 
 impl Iterable T for PersistentSet T where T: Hash + Eq {
