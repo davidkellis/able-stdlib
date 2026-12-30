@@ -2,7 +2,7 @@ package linked_list
 import able.kernel.{Array}
 import able.collections.array
 import able.core.interfaces.{Default, Extend}
-import able.kernel.{PartialEq, Eq, Hash, Hasher}
+import able.kernel.{PartialEq, Eq, Hash, Hasher, Display}
 import able.core.iteration.{Iterable, Iterator, IteratorEnd, Enumerable}
 
 struct ListNode T {
@@ -217,6 +217,20 @@ impl Hash for LinkedList T where T: Hash {
         }
       }
     }
+  }
+}
+
+## `[a, b, ...]`, first to last. O(n).
+impl Display for LinkedList T where T: Display {
+  fn to_string(self: Self) -> String {
+    text := "["
+    first := true
+    self.each(fn(value: T) -> void {
+      if !first { text = text + ", " }
+      first = false
+      text = text + value.to_string()
+    })
+    text + "]"
   }
 }
 
