@@ -97,7 +97,8 @@ hello, encrypted
 
 `TlsStream.connect(host, port)` is all that a server on the internet needs. It
 checks that a root which the Java runtime trusts vouches for the certificate,
-that it is still valid, and that it is for this host. TLS 1.2 and 1.3 are spoken.
+that it is still valid, and that it is for this host, but not whether it was
+revoked. TLS 1.2 and 1.3 are spoken.
 `TlsOptions` has more roots, a certificate of the client, application protocols
 (ALPN) and a higher minimum version. Checking less is possible, and called what it is:
 `verification: DangerouslyTrustAnyone`. Prefer `extra_roots`.
@@ -110,7 +111,7 @@ that it is still valid, and that it is for this host. TLS 1.2 and 1.3 are spoken
 - A connection that breaks off before the peer has ended it is an error
   (`ConnectionAborted`), not the end of the data.
 - `TlsStream.upgrade(tcp, host, options)` starts TLS on a connection that is open
-  already, as SMTP and PostgreSQL do.
+  already, as SMTP and PostgreSQL do; `upgrade_server` is the other side of it.
 - A key is an unencrypted PKCS#8 one ("BEGIN PRIVATE KEY") for RSA, EC or
   Ed25519, or comes with its certificate from a PKCS#12 file by
   `Identity.from_pkcs12(bytes, password)`.
