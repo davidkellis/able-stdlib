@@ -9,15 +9,14 @@ package html
 ## place of each value and does what is right there.
 
 import able.collections.array
-import able.collections.hash_map
-import able.concurrency.{Lazy}
 import able.core.interfaces.{Display}
-import able.kernel.{Array, HashMap, __able_String_from_builtin, __able_String_to_builtin}
+import able.kernel.{Array, __able_String_from_builtin, __able_String_to_builtin}
 import able.text.string.{String}
 
 private AMPERSAND := 38_u8
 private HASH := 35_u8
 private SEMICOLON := 59_u8
+private STAR := 42_u8
 ## The longest name that may lack its semicolon has this many bytes.
 private LONGEST_BARE_NAME := 6_i64
 
@@ -166,81 +165,71 @@ private fn push_utf8(out: Array u8, code: i64) -> void {
   }
 }
 
-## What each name stands for, in UTF-8. `bare` has the names that may lack
-## their semicolon.
-private struct Entities { named: HashMap String (Array u8), bare: HashMap String (Array u8) }
-
-## Read from its text when the first named reference is met.
-private ENTITIES: Lazy Entities := Lazy.new(read_entities)
-
 ## Reads the named reference at `start`, appends what it stands for and returns
 ## where it ends. Without one, only `&` is read.
 private fn read_name(bytes: Array u8, start: i64, out: Array u8) -> i64 {
   count := bytes.len()
-  end := start + 1
+  first := start + 1
+  end := first
   while end < count && is_alphanumeric(bytes.read_slot(end)) { end = end + 1 }
-  if end > start + 1 {
-    entities := ENTITIES.get()
-    if end < count && bytes.read_slot(end) == SEMICOLON && end - start < 40 {
-      entities.named.get(name_at(bytes, start + 1, end)) match {
-        case nil => {},
-        case found: Array u8 => {
-          out.push_all(found)
-          return end + 1
-        }
-      }
-    }
-    ## The longest name that needs no semicolon and starts here.
-    bare_end := if end > start + 1 + LONGEST_BARE_NAME { start + 1 + LONGEST_BARE_NAME } else { end }
-    while bare_end > start + 2 {
-      entities.bare.get(name_at(bytes, start + 1, bare_end)) match {
-        case nil => {},
-        case found: Array u8 => {
-          out.push_all(found)
-          return bare_end
-        }
-      }
-      bare_end = bare_end - 1
-    }
+  if end < count && bytes.read_slot(end) == SEMICOLON && push_named(out, bytes, first, end, true) { return end + 1 }
+  ## The longest name that needs no semicolon and starts here.
+  if end > first + LONGEST_BARE_NAME { end = first + LONGEST_BARE_NAME }
+  while end > first {
+    if push_named(out, bytes, first, end, false) { return end }
+    end = end - 1
   }
   out.push(AMPERSAND)
-  start + 1
+  first
 }
-
-private fn name_at(bytes: Array u8, start: i64, end: i64) -> String { __able_String_to_builtin(bytes.slice(start, end)!!) }
 
 private fn is_alphanumeric(byte: u8) -> bool {
   lower := byte .| 32_u8
   (byte >= 48_u8 && byte <= 57_u8) || (lower >= 97_u8 && lower <= 122_u8)
 }
 
-private fn read_entities() -> Entities {
-  bytes := __able_String_from_builtin(entity_table())
-  entities := Entities { named: HashMap.with_capacity(2_200), bare: HashMap.with_capacity(110) }
-  at := 1_i64
-  while at < bytes.len() {
-    start := at
-    while is_alphanumeric(bytes.read_slot(at)) { at = at + 1 }
-    name := name_at(bytes, start, at)
-    bare := bytes.read_slot(at) == 42_u8
-    if bare { at = at + 1 }
-    chars: Array u8 := []
-    code := 0_i64
-    ## A space, the codes with `_` between them, and a space or a newline.
+private ENTITY_TABLE := __able_String_from_builtin(entity_table())
+
+## Appends what the name in `bytes` from `start` to `end` stands for, if it is
+## one, by a binary search in the table: O(log n) for its 2125 names.
+private fn push_named(out: Array u8, bytes: Array u8, start: i64, end: i64, closed: bool) -> bool {
+  table := ENTITY_TABLE
+  low := 0_i64
+  high := table.len()
+  while low < high {
+    entry := low + (high - low) // 2
+    while entry > low && table.read_slot(entry - 1) > 32_u8 { entry = entry - 1 }
+    at := entry
+    index := start
+    while index < end && table.read_slot(at) == bytes.read_slot(index) {
+      at = at + 1
+      index = index + 1
+    }
+    byte := table.read_slot(at)
+    if index == end && !is_alphanumeric(byte) { return (closed || byte == STAR) && push_codes(out, table, at) }
+    ## In this order, that of the table, a name comes after what it starts with.
+    if index < end && (!is_alphanumeric(byte) || byte < bytes.read_slot(index)) {
+      while table.read_slot(at) > 32_u8 { at = at + 1 }
+      low = at + 1
+    } else {
+      high = entry
+    }
+  }
+  false
+}
+
+## Appends the chars whose codes follow the name that ends at `end`.
+private fn push_codes(out: Array u8, table: Array u8, end: i64) -> bool {
+  at := end
+  while table.read_slot(at) > 32_u8 {
+    if table.read_slot(at) == STAR { at = at + 1 }
     at = at + 1
-    while bytes.read_slot(at) > 32_u8 {
-      if bytes.read_slot(at) == 95_u8 {
-        push_utf8(chars, code)
-        code = 0
-      } else {
-        code = code * 16 + digit_of(bytes.read_slot(at), 16)
-      }
+    code := 0_i64
+    while digit_of(table.read_slot(at), 16) >= 0 {
+      code = code * 16 + digit_of(table.read_slot(at), 16)
       at = at + 1
     }
-    push_utf8(chars, code)
-    at = at + 1
-    entities.named.set(name, chars)
-    if bare { entities.bare.set(name, chars) }
+    push_utf8(out, code)
   }
-  entities
+  true
 }
