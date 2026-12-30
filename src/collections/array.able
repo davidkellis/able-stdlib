@@ -273,8 +273,8 @@ impl IndexMut i64 T for Array T {
 impl Enumerable A for Array {
 }
 
-## Kept as a plain counted loop over two arrays: compilers recognize this shape
-## and emit a single bulk copy.
+## Kept as a plain counted loop over two arrays, like the loop in slice:
+## compilers recognize this shape and copy in bulk.
 private fn append_array<T>(target: Array T, source: Array T) -> void {
   count := source.len()
   i := 0
