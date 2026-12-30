@@ -241,7 +241,12 @@ methods WebSocket {
   }
 
   private fn receive_or_end(self: Self) -> !(?Message) {
-    if self.link.receiving.swap(true) { return socket_error(InvalidInput, "another task is receiving from this WebSocket") }
+    if self.link.receiving.swap(true) {
+      ## Perhaps it is `close_with` that receives, between two messages of this
+      ## task.
+      if self.link.close_sent { return nil }
+      return socket_error(InvalidInput, "another task is receiving from this WebSocket")
+    }
     do { self.link.next_message() } ensure { self.link.receiving.store(false) }
   }
 
@@ -250,9 +255,9 @@ methods WebSocket {
 
   ## Closes and says why. `code` is 1000, one of 1001 to 1014 that may be sent,
   ## or 3000 to 4999; `reason` has at most 123 bytes. Waits up to 5 s for the
-  ## peer to close as well; what it still sends is dropped. When another task
-  ## is receiving, that one gets the rest and this does not wait. Closing again
-  ## does nothing.
+  ## peer to close as well, except when another task is receiving, whose
+  ## `receive` then ends. What the peer still sends may be dropped. Closing
+  ## again does nothing.
   fn close_with(self: Self, code: i32, reason: String) -> !void {
     if !may_close_with(code) { return socket_error(InvalidInput, `a WebSocket cannot be closed with code ${code}`) }
     if __able_String_from_builtin(reason).len() > 123 { return socket_error(InvalidInput, "the reason for closing has more than 123 bytes") }

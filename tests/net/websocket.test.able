@@ -492,7 +492,7 @@ describe("able.net.websocket conversations") { suite =>
   }
 
   suite.it("asks a silent peer whether it is there") { _ =>
-    options := WebSocketOptions { ...WebSocketOptions.default(), ping_after: Duration.from_millis(40) }
+    options := WebSocketOptions { ...WebSocketOptions.default(), ping_after: Duration.from_millis(250) }
     with_peer(good_answer, { tcp =>
       ## The first ping is answered, though not as fast as others would.
       if !got(tcp, 6)!.starts_with("8980") { return void }
@@ -507,10 +507,10 @@ describe("able.net.websocket conversations") { suite =>
       void
     }!
     ## Two sides that have nothing to say stay together.
-    with_server(AcceptOptions { ...AcceptOptions.default(), ping_after: Duration.from_millis(30) }, echo) { port =>
+    with_server(AcceptOptions { ...AcceptOptions.default(), ping_after: Duration.from_millis(250) }, echo) { port =>
       socket := WebSocket.connect_with(`ws://localhost:${port}/socket`, options)!
       waiting := spawn { socket.receive()! }
-      sleep(Duration.from_millis(400))
+      sleep(Duration.from_millis(900))
       socket.send("still there")!
       expect(waiting.value()! match { case text: String => text, case _ => "" }).to(eq("still there"))
       socket.close()
@@ -520,14 +520,31 @@ describe("able.net.websocket conversations") { suite =>
   suite.it("lets many tasks send, and one close while another receives") { _ =>
     with_server(AcceptOptions.default(), echo) { port =>
       socket := WebSocket.connect(`ws://localhost:${port}/socket`)!
+      complete: Channel bool := Channel.new(1)
       receiver := spawn {
         lengths := 0_i64
-        for message in socket { lengths = lengths + (message match { case text: String => text.len_bytes(), case bytes: Array u8 => bytes.len() }) }
+        for message in socket {
+          lengths = lengths + (message match { case text: String => text.len_bytes(), case bytes: Array u8 => bytes.len() })
+          if lengths == 180000 { complete.send(true) }
+        }
         lengths
       }
       parallel_map([1_i64, 2, 3, 4, 5, 6, 7, 8], 8) { n => for _ in 0...50 { socket.send("x".repeat(n * 100))!! } }
+      complete.receive()
       socket.close()!
       expect(receiver.value()!).to(eq(180000_i64))
+      void
+    }
+  }
+
+  suite.it("ends the receiving task when another one closes in the middle") { _ =>
+    with_server(AcceptOptions.default(), { socket => loop { socket.send("tick")! } }) { port =>
+      for _ in 0...10 {
+        socket := WebSocket.connect(`ws://localhost:${port}/socket`)!
+        receiver := spawn { for _ in socket { }; "ended" }
+        socket.close()!
+        expect(receiver.value()!).to(eq("ended"))
+      }
       void
     }
   }

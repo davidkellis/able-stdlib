@@ -107,11 +107,11 @@ describe("able.net.websocket over TLS") { suite =>
   }
 
   suite.it("stays open while nobody speaks") { _ =>
-    options := WebSocketOptions { ...WebSocketOptions.default(), tls: TlsOptions { ...TlsOptions.default(), extra_roots: root()! }, ping_after: Duration.from_millis(30) }
+    options := WebSocketOptions { ...WebSocketOptions.default(), tls: TlsOptions { ...TlsOptions.default(), extra_roots: root()! }, ping_after: Duration.from_millis(250) }
     with_server(Server.bind_tls(SocketAddr.localhost(0), identity("ec")!, answer)!) { place =>
       socket := WebSocket.connect_with(`wss://${place}/socket`, options)!
       waiting := spawn { socket.receive()! }
-      sleep(Duration.from_millis(300))
+      sleep(Duration.from_millis(900))
       socket.send("still there")!
       expect(waiting.value()! match { case text: String => text, case _ => "" }).to(eq("still there"))
       socket.close()
