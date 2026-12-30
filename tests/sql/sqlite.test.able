@@ -19,11 +19,7 @@ import able.time.{DateTime, Duration, Instant, SystemTime, sleep}
 import able.uuid.{Uuid}
 
 struct User { id: i64, name: String, email: ?String }
-impl FromRow for User {
-  fn from_row(row: Row) -> !User {
-    User { id: row.read<i64>("id")!, name: row.read<String>("name")!, email: row.optional<String>("email")!.value }
-  }
-}
+derive FromRow for User
 
 struct Color { red: u8, green: u8, blue: u8 }
 impl ToSql for Color { fn to_sql(self: Self) -> SqlValue { `${self.red},${self.green},${self.blue}` } }
@@ -63,6 +59,19 @@ fn kind_of<T>(outcome: !T) -> SqlErrorKind {
 }
 
 fn count(db: Queries, table: String) -> !i64 { db.query_one(`select count(*) from ${table}`)!.read<i64>(0) }
+
+describe("derived FromRow") { suite =>
+  suite.it("reads each field from the column of its name") { _ =>
+    with_users { db =>
+      users := db.query("select email, 1 as more, name, id from users order by id")!.read_all<User>()!
+      expect(users.map { user => `${user.id} ${user.name} ${user.email or { "-" }}` })
+        .to(eq(["1 ada ada@example.com", "2 bob -", "3 cid cid@example.com"]))
+      expect(db.query("select 1 as id, null as name, null as email")!.read_all<User>()).to(fail_with("column \"name\": expected a text, got NULL"))
+      expect(db.query("select 1 as id, 'x' as name")!.read_all<User>()).to(fail_with("no column \"email\": there is \"id\", \"name\""))
+      void
+    }!
+  }
+}
 
 describe("able.sql queries on SQLite") { suite =>
   suite.it("reads rows by name and position") { _ =>

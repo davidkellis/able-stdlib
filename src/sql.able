@@ -147,8 +147,8 @@ methods Row {
   ## The value at `at` as the database gave it; a NULL is SqlNull.
   fn get(self: Self, at: ColumnKey) -> !SqlValue { self.values.read_slot(at.position(self.columns)!) }
 
-  ## The value at `at` as a T: `row.read<i64>("id")!`. A NULL is an error; see
-  ## `optional`.
+  ## The value at `at` as a T: `row.read<i64>("id")!`. A NULL is an error, but
+  ## nil for a `?T`, to which `optional` is the shorter way.
   fn read<T>(self: Self, at: ColumnKey) -> !T where T: FromSql {
     position := at.position(self.columns)!
     T.from_sql(self.values.read_slot(position)) match {

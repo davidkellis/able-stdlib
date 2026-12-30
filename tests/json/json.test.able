@@ -18,39 +18,16 @@ import able.time.{DateTime}
 import able.uuid.{Uuid}
 
 struct Address { street: String, city: String }
-
-impl ToJson for Address {
-  fn to_json(self: Self) -> JsonValue { JsonObject.new().with("street", #street).with("city", #city) }
-}
-impl FromJson for Address {
-  fn from_json(json: JsonValue) -> !Address { Address { street: json.string("street")!, city: json.string("city")! } }
-}
+derive ToJson, FromJson for Address
 
 struct User { id: i64, name: String, score: f64, email: ?String, address: Address, tags: Array String }
+derive ToJson, FromJson for User
 
-impl ToJson for User {
-  fn to_json(self: Self) -> JsonValue {
-    JsonObject.new()
-      .with("id", #id)
-      .with("name", #name)
-      .with("score", #score)
-      .with("email", #email)
-      .with("address", #address)
-      .with("tags", #tags)
-  }
-}
-impl FromJson for User {
-  fn from_json(json: JsonValue) -> !User {
-    User {
-      id: json.integer("id")!,
-      name: json.string("name")!,
-      score: json.number("score")!,
-      email: json.optional<String>("email")!.value,
-      address: json.read<Address>("address")!,
-      tags: json.read<Array String>("tags")!
-    }
-  }
-}
+struct Page T { items: Array T, next: ?i64 }
+derive ToJson, FromJson for Page T
+
+struct Nothing {}
+derive ToJson, FromJson for Nothing
 
 ADA := "{\"id\":7,\"name\":\"Ada\",\"score\":2.5,\"email\":null,\"address\":{\"street\":\"1 Main\",\"city\":\"Oslo\"},\"tags\":[\"x\",\"y\"]}"
 
@@ -72,6 +49,28 @@ fn again<T: ToJson + FromJson>(text: String) -> !String { json.encode(json.decod
 
 fn document() -> JsonValue {
   json.parse("{\"users\":[{\"name\":\"Ada\",\"age\":36},{\"name\":\"Bob\",\"age\":\"old\"}],\"a b\":{\"c.d\":[1.5,true]},\"none\":null}")!!
+}
+
+describe("derived JSON") { suite =>
+  suite.it("has the fields in their order") { _ctx =>
+    expect(again<User>(ADA)!).to(eq(ADA))
+    expect(again<Page Address>("{\"next\":3,\"items\":[{\"city\":\"Oslo\",\"street\":\"1 Main\"}]}")!)
+      .to(eq("{\"items\":[{\"street\":\"1 Main\",\"city\":\"Oslo\"}],\"next\":3}"))
+    expect(again<Nothing>("{\"more\":1}")!).to(eq("{}"))
+  }
+
+  suite.it("takes a missing key as nil for an optional field only") { _ctx =>
+    expect(again<Page i64>("{\"items\":[1]}")!).to(eq("{\"items\":[1],\"next\":null}"))
+    expect(again<Page i64>("{\"items\":[1],\"next\":\"x\"}")).to(fail_with("$.next: expected an integer, got a string"))
+    expect(again<Page i64>("{\"next\":1}")).to(fail_with("$.items: missing"))
+  }
+
+  suite.it("says where a value is wrong") { _ctx =>
+    expect(again<Page Address>("{\"items\":[{\"street\":\"a\",\"city\":\"b\"},{\"street\":\"a\",\"city\":3}]}"))
+      .to(fail_with("$.items[1].city: expected a string, got an integer"))
+    expect(again<User>("null")).to(fail_with("$: expected an object, got null"))
+    expect(again<Nothing>("[]")).to(fail_with("$: expected an object, got an array"))
+  }
 }
 
 describe("able.json values") { suite =>

@@ -6,7 +6,7 @@ package ticket_shop
 import able.collections.array
 import able.io.temp
 import able.numbers.decimal.{Decimal}
-import able.sql.{Database, FromRow, Queries, Row, SqlError, UniqueViolation, with_database}
+import able.sql.{Database, FromRow, Queries, SqlError, UniqueViolation, with_database}
 import able.text.string
 
 TABLES := "
@@ -20,12 +20,7 @@ TABLES := "
 "
 
 struct Concert { id: i64, title: String, price: Decimal }
-
-impl FromRow for Concert {
-  fn from_row(row: Row) -> !Concert {
-    Concert { id: row.read<i64>("id")!, title: row.read<String>("title")!, price: row.read<Decimal>("price")! }
-  }
-}
+derive FromRow for Concert
 
 struct SeatTaken { seat: String }
 impl Error for SeatTaken {

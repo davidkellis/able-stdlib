@@ -114,7 +114,41 @@ fn main() -> !void {
 }
 ```
 
-prints `303 /teas/mint`. `form` reads both kinds of forms that browsers send.
+prints `303 /teas/mint`.
+
+A form of many fields is easier to read into a struct. `form_as` does it for the
+form in the body, `query_as` for the query:
+
+```able
+import able.net.http.{FromForm, Request, Response, Router}
+
+struct Order { tea: String, grams: i64, gift: bool, note: ?String, extras: Array String }
+derive FromForm for Order
+
+fn main() -> !void {
+  router := Router.new().get("/order") { request =>
+    order := request.query_as<Order>()!
+    Response.text(200, `${order.grams} g ${order.tea}, gift: ${order.gift}, ${order.extras.len()} extras`)
+  }
+  for query in ["tea=mint&grams=50&gift=on&extras=cup&extras=spoon", "tea=mint&grams=50&note=", "tea=mint", "tea=mint&grams=few"] {
+    response := router.handle(Request.get(`/order?${query}`))
+    print(`${response.status} ${response.body_text()!}`)
+  }
+}
+```
+
+```
+200 50 g mint, gift: true, 2 extras
+200 50 g mint, gift: false, 0 extras
+400 "grams" is missing
+400 "grams": invalid digit in i64 literal: "few"
+```
+
+A `bool` that was not sent is false, since browsers leave out a box that is not
+ticked. A `?T` is nil when it was not sent or is empty, and an `Array T` has
+everything that was sent under the name. For files use `form.upload`.
+
+`form` reads both kinds of forms that browsers send.
 Files go straight to the disk and are removed when the request is answered,
 unless `save_as` kept them, so their size does not matter;
 `ServerOptions.max_upload_bytes` (100 MiB) limits a form, `max_body_bytes`

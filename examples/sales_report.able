@@ -5,7 +5,7 @@ package sales_report
 import able.collections.array
 import able.encoding.csv
 import able.json
-import able.json.{JsonObject, JsonValue, ToJson}
+import able.json.{JsonObject, ToJson}
 import able.numbers.parse
 
 SALES := `region,product,units,price
@@ -32,12 +32,7 @@ methods Sale {
 }
 
 struct Region { name: String, units: i64, revenue: f64, best: ?String }
-
-impl ToJson for Region {
-  fn to_json(self: Self) -> JsonValue {
-    JsonObject.new().with("name", #name).with("units", #units).with("revenue", #revenue).with("best", #best)
-  }
-}
+derive ToJson for Region
 
 fn summary(name: String, sales: Array Sale) -> Region {
   Region {

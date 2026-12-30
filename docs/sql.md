@@ -60,19 +60,15 @@ becomes one by implementing `ToSql`, and can be read when it implements
 an error for it that names the column; `row.optional<T>(column)!.value` gives nil.
 `string`, `integer`, `number` and `bool` are short for the common types.
 
-A struct that implements `FromRow` can be read as a whole:
+A struct with `FromRow` can be read as a whole. A derived one reads each field
+from the column of its name; NULL needs a `?T`, and other columns do not matter:
 
 ```able
 import able.collections.array
-import able.sql.{Database, FromRow, Row}
+import able.sql.{Database, FromRow}
 
 struct User { id: i64, name: String, email: ?String }
-
-impl FromRow for User {
-  fn from_row(row: Row) -> !User {
-    User { id: row.read<i64>("id")!, name: row.read<String>("name")!, email: row.optional<String>("email")!.value }
-  }
-}
+derive FromRow for User
 
 fn main() -> !void {
   db := Database.open("sqlite::memory:")!
@@ -97,6 +93,9 @@ id=2 name=Bob email=null
 column "email": expected a text, got NULL
 column "name": expected an integer, got a text
 ```
+
+Columns with other names can be renamed in the query (`select user_id as id`);
+or write `from_row` by hand, with `row.read` for each field.
 
 `query` reads rows as you ask for them, so a result can be larger than memory.
 Until the last one is read the rows keep a connection. A `for` loop gives it

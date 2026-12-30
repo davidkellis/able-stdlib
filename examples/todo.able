@@ -5,21 +5,14 @@ package todo
 import able.cli.{CliCommand}
 import able.collections.array
 import able.encoding.toml
-import able.encoding.toml.{FromToml, ToToml, TomlTable, TomlValue}
+import able.encoding.toml.{FromToml, ToToml, TomlTable}
 import able.fs
 import able.io.path.{Path}
 import able.io.temp
 import able.numbers.parse
 
 struct Todo { title: String, done: bool }
-
-impl ToToml for Todo {
-  fn to_toml(self: Self) -> TomlValue { TomlTable.new().with("title", #title).with("done", #done) }
-}
-
-impl FromToml for Todo {
-  fn from_toml(toml: TomlValue) -> !Todo { Todo { title: toml.string("title")!, done: toml.bool("done")! } }
-}
+derive ToToml, FromToml for Todo
 
 fn load(path: Path) -> !Array Todo {
   if !fs.exists(path) { return [] }
