@@ -1,0 +1,495 @@
+package zone
+
+## Time zones. A `ZonedDateTime` is a moment with the date and time that the
+## clocks of a `TimeZone` show for it:
+##
+##     paris := TimeZone.load("Europe/Paris")!
+##     meeting := paris.at(DateTime.date(2026, 3, 30)!.at_time(14, 30)!)
+##     print(meeting)                                    ## 2026-03-30T14:30:00+02:00
+##     print(meeting.in_zone(TimeZone.load("Asia/Tokyo")!).format("%a %H:%M %Z"))
+##
+## `at` turns what a clock shows into a moment; `in_zone` shows a moment
+## (a SystemTime, a UTC DateTime or a ZonedDateTime) in a zone. The rules are
+## those of the IANA time zone database in the Java runtime.
+
+import able.collections.array
+import able.core.interfaces.{Error}
+import able.json.{FromJson, JsonValue, ToJson}
+import able.kernel.{Array}
+import able.text.string.{String}
+import able.time.{
+  DateTime, Duration, SystemTime, TimeError, civil_from_unix, days_from_civil, days_in_month, format_time,
+  iso8601_text, offset_text, parse_iso8601_local, parse_time, NANOS_PER_SECOND, SECS_PER_DAY
+}
+
+prelude java {
+final class AbleTimeZones {
+  private AbleTimeZones() {}
+
+  // The rules of a zone as numbers: how many spans there are; for each span its
+  // first second, its offset and 1 for daylight time; then for each yearly rule
+  // that applies after the last span its month, day, weekday, UTC second of the
+  // day, offset and 1 for daylight time.
+  static long[] table(String name, boolean system) {
+    java.time.zone.ZoneRules rules = system
+        ? java.time.ZoneId.of(name).getRules()
+        : java.time.zone.ZoneRulesProvider.getRules(name, false);
+    java.util.ArrayList<long[]> spans = new java.util.ArrayList<>();
+    addSpans(spans, rules, Long.MIN_VALUE, rules.nextTransition(java.time.Instant.MIN));
+    for (java.time.zone.ZoneOffsetTransition transition : rules.getTransitions()) {
+      addSpans(spans, rules, transition.toEpochSecond(), rules.nextTransition(transition.getInstant()));
+    }
+    java.util.List<java.time.zone.ZoneOffsetTransitionRule> yearly = rules.getTransitionRules();
+    long[] table = new long[1 + spans.size() * 3 + yearly.size() * 6];
+    int at = 0;
+    table[at++] = spans.size();
+    for (long[] span : spans) for (long cell : span) table[at++] = cell;
+    for (java.time.zone.ZoneOffsetTransitionRule rule : yearly) {
+      long second = rule.isMidnightEndOfDay() ? 86400 : rule.getLocalTime().toSecondOfDay();
+      switch (rule.getTimeDefinition()) {
+        case WALL: second -= rule.getOffsetBefore().getTotalSeconds(); break;
+        case STANDARD: second -= rule.getStandardOffset().getTotalSeconds(); break;
+        default: break;
+      }
+      table[at++] = rule.getMonth().getValue();
+      table[at++] = rule.getDayOfMonthIndicator();
+      table[at++] = rule.getDayOfWeek() == null ? 0 : rule.getDayOfWeek().getValue();
+      table[at++] = second;
+      table[at++] = rule.getOffsetAfter().getTotalSeconds();
+      table[at++] = rule.getOffsetAfter().equals(rule.getStandardOffset()) ? 0 : 1;
+    }
+    return table;
+  }
+
+  // Adds the time from start to the next change of the clocks. Within it the
+  // standard offset can change, and so what is daylight time. The runtime tells
+  // the standard offset of a moment but not when it changes, so look every ten
+  // days: no such span is that short.
+  private static void addSpans(java.util.ArrayList<long[]> spans, java.time.zone.ZoneRules rules, long start,
+      java.time.zone.ZoneOffsetTransition next) {
+    long known = Math.max(start, java.time.Instant.MIN.getEpochSecond());
+    long offset = offset(rules, known);
+    boolean daylight = daylight(rules, known);
+    spans.add(new long[] {start, offset, daylight ? 1 : 0});
+    long end = Math.min(next == null ? Long.MAX_VALUE : next.toEpochSecond(), 4_102_444_800L);
+    long low = Math.max(known, -5_000_000_000L);
+    while (low < end - 1) {
+      long high = Math.min(low + 864_000, end - 1);
+      if (daylight(rules, high) == daylight) {
+        low = high;
+        continue;
+      }
+      while (high - low > 1) {
+        long middle = low + (high - low) / 2;
+        if (daylight(rules, middle) == daylight) low = middle; else high = middle;
+      }
+      daylight = !daylight;
+      spans.add(new long[] {high, offset, daylight ? 1 : 0});
+      low = high;
+    }
+  }
+
+  private static long offset(java.time.zone.ZoneRules rules, long second) {
+    return rules.getOffset(java.time.Instant.ofEpochSecond(second)).getTotalSeconds();
+  }
+
+  private static boolean daylight(java.time.zone.ZoneRules rules, long second) {
+    return rules.isDaylightSavings(java.time.Instant.ofEpochSecond(second));
+  }
+}
+}
+
+extern java fn host_zone_table(name: String, system: bool) -> !Array i64 { return AbleTimeZones.table(name, system); }
+extern java fn host_zone_name() -> String { return java.time.ZoneId.systemDefault().getId(); }
+extern java fn host_zone_names() -> Array String {
+  String[] names = java.time.zone.ZoneRulesProvider.getAvailableZoneIds().toArray(new String[0]);
+  java.util.Arrays.sort(names);
+  return names;
+}
+extern java fn host_zone_abbreviation(name: String, daylight: bool) -> String {
+  return java.util.TimeZone.getTimeZone(name).getDisplayName(daylight, java.util.TimeZone.SHORT, java.util.Locale.ENGLISH);
+}
+
+private FIRST_SECOND: i64 := -9223372036854775808
+private LAST_SECOND: i64 := 9223372036854775807
+
+## The clocks of a zone from `start` up to `end`, in seconds since the epoch.
+private struct ZoneSpan { start: i64, end: i64, offset: i64, daylight: bool }
+
+## A change of the clocks that comes every year: on `day` of `month`, or on the
+## first `weekday` from then on. A negative `day` counts from the end of the
+## month (-1 is the last) and `weekday` is then the last one up to it. A
+## `weekday` of 0 is none.
+private struct YearlyRule { month: i32, day: i32, weekday: i32, utc_second: i64, offset: i64, daylight: bool }
+
+methods YearlyRule {
+  private fn second_in(self: Self, year: i32) -> i64 {
+    from_end := self.day < 0
+    day := if from_end { days_in_month(year, self.month) + 1 + self.day } else { self.day }
+    days := days_from_civil(year, self.month, day)
+    if self.weekday != 0 {
+      today := (days + 3) % 7 + 1
+      days = if from_end { days - (today - self.weekday) % 7 } else { days + (self.weekday - today) % 7 }
+    }
+    days * SECS_PER_DAY + self.utc_second
+  }
+}
+
+## A region whose clocks go together, or a fixed offset from UTC. Load a zone
+## once and keep it: it never changes. Zones are equal when they have the same
+## name. Display prints the name.
+struct TimeZone {
+  ## "Europe/Paris", "UTC", or "+05:30" for a fixed offset.
+  name: String,
+  ## When each span between two changes starts, the offset from UTC in seconds
+  ## and whether it is daylight time; then the rules for the time after the
+  ## last of them.
+  starts: Array i64,
+  offsets: Array i64,
+  daylight: Array bool,
+  yearly: Array YearlyRule
+}
+
+impl Eq for TimeZone { fn eq(self: Self, other: Self) -> bool { self.name == other.name } }
+impl Display for TimeZone { fn to_string(self: Self) -> String { self.name } }
+
+private fn fixed_zone(name: String, offset_secs: i64) -> TimeZone {
+  TimeZone { name, starts: [FIRST_SECOND], offsets: [offset_secs], daylight: [false], yearly: [] }
+}
+
+private fn zone_from_table(name: String, table: Array i64) -> TimeZone {
+  zone := TimeZone { name, starts: [], offsets: [], daylight: [], yearly: [] }
+  at := 1_i64
+  for _ in 0...table.read_slot(0) {
+    zone.starts.push(table.read_slot(at))
+    zone.offsets.push(table.read_slot(at + 1))
+    zone.daylight.push(table.read_slot(at + 2) == 1)
+    at = at + 3
+  }
+  while at < table.len() {
+    zone.yearly.push(YearlyRule {
+      month: table.read_slot(at) as i32,
+      day: table.read_slot(at + 1) as i32,
+      weekday: table.read_slot(at + 2) as i32,
+      utc_second: table.read_slot(at + 3),
+      offset: table.read_slot(at + 4),
+      daylight: table.read_slot(at + 5) == 1
+    })
+    at = at + 6
+  }
+  zone
+}
+
+## What a date and time on a zone's clocks stands for: `Once` for most;
+## `Twice` when the clocks were set back over it; `Skipped` when they were set
+## forward over it.
+union Moments = Once | Twice | Skipped
+struct Once { time: ZonedDateTime }
+## Both moments show the same date and time, with different offsets.
+struct Twice { earlier: ZonedDateTime, later: ZonedDateTime }
+struct Skipped {
+  ## The time asked for moved forward by the length of the gap: 03:30 for
+  ## 02:30 when the clocks went from 02:00 to 03:00.
+  moved: ZonedDateTime,
+  ## The first moment after the gap: 03:00.
+  resumes: ZonedDateTime
+}
+
+methods TimeZone {
+  ## Coordinated Universal Time.
+  fn utc() -> TimeZone { fixed_zone("UTC", 0) }
+
+  ## The zone of this computer: the environment variable TZ, or the setting of
+  ## the operating system. It is read once per process.
+  fn local() -> TimeZone {
+    name := host_zone_name()
+    zone_from_table(name, host_zone_table(name, true)!!)
+  }
+
+  ## The zone that is always `offset` ahead of UTC, or behind it when negative.
+  ## Returns TimeError for 24 hours or more and for fractions of a second.
+  fn fixed(offset: Duration) -> !TimeZone {
+    secs := offset.as_secs()
+    if offset.subsec_nanos() != 0 || secs <= -SECS_PER_DAY || secs >= SECS_PER_DAY {
+      return TimeError { message: `${offset} is not the offset of a time zone` }
+    }
+    if secs == 0 { TimeZone.utc() } else { fixed_zone(offset_text(secs), secs) }
+  }
+
+  ## The zone with an IANA name, "Europe/Paris" or "America/New_York", upper
+  ## and lower case as there. Returns TimeError for an unknown name.
+  fn load(name: String) -> !TimeZone {
+    host_zone_table(name, false) match {
+      case _: Error => TimeError { message: `there is no time zone "${name}"` },
+      case table: Array i64 => zone_from_table(name, table)
+    }
+  }
+
+  ## Every name that `load` knows, in order.
+  fn names() -> Array String { host_zone_names() }
+
+  ## The current time in this zone.
+  fn now(self: Self) -> ZonedDateTime { SystemTime.now().in_zone(self) }
+
+  ## The moment at which the clocks of this zone show `local`. Of two it is the
+  ## earlier; a time that is skipped moves forward by the length of the gap.
+  ## `moments` tells these cases apart. O(log n) in the changes of the zone.
+  fn at(self: Self, local: DateTime) -> ZonedDateTime {
+    self.moments(local) match {
+      case Once { time } => time,
+      case Twice { earlier } => earlier,
+      case Skipped { moved } => moved
+    }
+  }
+
+  ## Every moment at which the clocks of this zone show `local`:
+  ##
+  ##     zone.moments(local) match {
+  ##       case Once { time } => ...,
+  ##       case Twice { earlier, later } => ...,
+  ##       case Skipped { moved, resumes } => ...
+  ##     }
+  fn moments(self: Self, local: DateTime) -> Moments {
+    ## No offset reaches 24 hours, so the spans that matter are those of the
+    ## day before and the day after.
+    shown := local.unix_secs()
+    nanos := local.nanosecond as i64
+    span := self.span_at(shown - SECS_PER_DAY)
+    found: ?ZonedDateTime := nil
+    skipped: ?Moments := nil
+    loop {
+      second := shown - span.offset
+      if second >= span.start && second < span.end {
+        time := ZonedDateTime { local, offset_secs: span.offset, zone: self }
+        if earlier: ZonedDateTime = found { return Twice { earlier, later: time } }
+        found = time
+      }
+      if span.end > shown + SECS_PER_DAY { break }
+      next := self.span_at(span.end)
+      if second >= span.end && shown - next.offset < span.end {
+        skipped = Skipped { moved: zoned(second, nanos, self), resumes: zoned(span.end, 0, self) }
+      }
+      span = next
+    }
+    found match {
+      case time: ZonedDateTime => Once { time },
+      case nil => skipped!!
+    }
+  }
+
+  ## The span that holds `second`.
+  private fn span_at(self: Self, second: i64) -> ZoneSpan {
+    low := 0_i64
+    high := self.starts.len()
+    while high - low > 1 {
+      middle := (low + high) // 2
+      if self.starts.read_slot(middle) <= second { low = middle } else { high = middle }
+    }
+    span := ZoneSpan {
+      start: self.starts.read_slot(low),
+      end: LAST_SECOND,
+      offset: self.offsets.read_slot(low),
+      daylight: self.daylight.read_slot(low)
+    }
+    if low + 1 < self.starts.len() {
+      span.end = self.starts.read_slot(low + 1)
+      return span
+    }
+    if self.yearly.is_empty() { return span }
+    last := span.start
+    year := civil_from_unix(second, 0).year
+    for at in (year - 1)..(year + 1) {
+      for rule in self.yearly {
+        change := rule.second_in(at)
+        if change <= last { continue }
+        if change > second {
+          span.end = change
+          return span
+        }
+        span.start = change
+        span.offset = rule.offset
+        span.daylight = rule.daylight
+      }
+    }
+    span
+  }
+}
+
+private fn zoned(second: i64, nanos: i64, zone: TimeZone) -> ZonedDateTime {
+  offset_secs := zone.span_at(second).offset
+  ZonedDateTime { local: civil_from_unix(second + offset_secs, nanos), offset_secs, zone }
+}
+
+## A moment, and what the clocks of a zone show then. Make one with
+## `zone.at`, `zone.now` or `in_zone`. Two are equal when they are the same
+## moment, whatever their zones, and they are ordered and hashed by it. Display
+## prints ISO 8601 with the offset, "2026-07-14T09:00:00+02:00".
+struct ZonedDateTime {
+  ## The date and time shown: `meeting.local.hour`.
+  local: DateTime,
+  ## How far the clocks are ahead of UTC, in seconds.
+  offset_secs: i64,
+  zone: TimeZone
+}
+
+methods ZonedDateTime {
+  ## The date and time in `text`: ISO 8601 with `Z` or an offset
+  ## ("2026-07-14T09:00:00+02:00"), or what `pattern` describes, which then has
+  ## `%z`, `%:z` or `%Z`. Its zone is the fixed offset of the text, since an
+  ## offset does not tell the region; `in_zone` gives it another. For text
+  ## without an offset use `zone.at(DateTime.parse(text, pattern)!)`. Returns
+  ## TimeError for other text.
+  fn parse(text: String, pattern: ?String) -> !ZonedDateTime {
+    parsed := pattern match {
+      case nil => parse_iso8601_local(text)!,
+      case described: String => parse_time(text, described)!
+    }
+    offset_secs := parsed.offset_secs or { return TimeError { message: `"${text}" has no offset from UTC` } }
+    ZonedDateTime { local: parsed.local, offset_secs, zone: TimeZone.fixed(Duration.from_secs(offset_secs))! }
+  }
+
+  ## Whole seconds since the epoch, for any year.
+  fn unix_secs(self: Self) -> i64 { self.local.unix_secs() - self.offset_secs }
+
+  ## The moment as a SystemTime. Raises OverflowError outside
+  ## 1677-09-21..2262-04-11.
+  fn to_system_time(self: Self) -> SystemTime {
+    SystemTime.from_unix_nanos(self.unix_secs() * NANOS_PER_SECOND + (self.local.nanosecond as i64))
+  }
+
+  ## The moment as a date and time in UTC.
+  fn to_utc(self: Self) -> DateTime { civil_from_unix(self.unix_secs(), self.local.nanosecond as i64) }
+
+  ## The same moment on the clocks of another zone.
+  fn in_zone(self: Self, zone: TimeZone) -> ZonedDateTime { zoned(self.unix_secs(), self.local.nanosecond as i64, zone) }
+
+  ## How far the clocks are ahead of UTC.
+  fn offset(self: Self) -> Duration { Duration.from_secs(self.offset_secs) }
+
+  ## True while daylight-saving time is in force.
+  fn is_daylight_time(self: Self) -> bool { self.zone.span_at(self.unix_secs()).daylight }
+
+  ## The short English name of the zone's time, "CET" or "CEST"; the name of a
+  ## fixed zone. It is the Java runtime's: the zone's name today, also for old
+  ## dates. Many abbreviations stand for several zones, so show them to people
+  ## but do not store them.
+  fn abbreviation(self: Self) -> String {
+    zone := self.zone
+    if zone.starts.len() == 1 && zone.yearly.is_empty() && !zone.name.contains("/") { return zone.name }
+    host_zone_abbreviation(zone.name, self.is_daylight_time())
+  }
+
+  ## The same time of day `days` days later, or earlier when negative. That is
+  ## 23 or 25 hours a day when the clocks change; `+ Duration.from_days(1)` is
+  ## always 24 hours. A time that is skipped or comes twice is settled as in
+  ## `TimeZone.at`, but the offset stays as it is where it can.
+  fn add_days(self: Self, days: i64) -> ZonedDateTime { self.moved_to(self.local.add_days(days)) }
+
+  ## The same day and time `months` months later, at most the last day of the
+  ## month, as `DateTime.add_months`.
+  fn add_months(self: Self, months: i64) -> ZonedDateTime { self.moved_to(self.local.add_months(months)) }
+
+  ## The same date and time `years` years later, as `DateTime.add_years`.
+  fn add_years(self: Self, years: i64) -> ZonedDateTime { self.moved_to(self.local.add_years(years)) }
+
+  private fn moved_to(self: Self, local: DateTime) -> ZonedDateTime {
+    self.zone.moments(local) match {
+      case Once { time } => time,
+      case Twice { earlier, later } => if later.offset_secs == self.offset_secs { later } else { earlier },
+      case Skipped { moved } => moved
+    }
+  }
+
+  ## The first moment of the same day, which is not midnight where the clocks
+  ## are set forward at that time.
+  fn start_of_day(self: Self) -> ZonedDateTime {
+    midnight := DateTime { ...self.local, hour: 0, minute: 0, second: 0, nanosecond: 0 }
+    self.zone.moments(midnight) match {
+      case Once { time } => time,
+      case Twice { earlier } => earlier,
+      case Skipped { resumes } => resumes
+    }
+  }
+
+  ## Time from `earlier` to this moment (negative when `earlier` is later).
+  ## Raises OverflowError beyond ±292 years.
+  fn duration_since(self: Self, earlier: ZonedDateTime) -> Duration { self.to_utc().duration_since(earlier.to_utc()) }
+
+  ## RFC 3339 text with the offset, "2026-07-14T09:00:00+02:00"; "Z" in the zone
+  ## UTC. An offset that is not whole minutes, as most were before about 1900,
+  ## has its seconds as well (+00:09:21); `parse` reads that, other programs
+  ## may not.
+  fn to_iso8601(self: Self) -> String {
+    iso8601_text(self.local, if self.zone.name == "UTC" { nil } else { self.offset_secs })
+  }
+
+  ## The text that `pattern` describes: `meeting.format("%a %-d %b, %H:%M %Z")`
+  ## is "Tue 14 Jul, 09:00 CEST". `DateTime.format` has the directives.
+  fn format(self: Self, pattern: String) -> String {
+    format_time(pattern, self.local, self.offset_secs) { => self.abbreviation() }
+  }
+}
+
+methods SystemTime {
+  ## This moment on the clocks of `zone`.
+  fn in_zone(self: Self, zone: TimeZone) -> ZonedDateTime {
+    second := self.unix_secs()
+    zoned(second, self.unix_nanos() - second * NANOS_PER_SECOND, zone)
+  }
+}
+
+methods DateTime {
+  ## This moment, which is in UTC, on the clocks of `zone`. For a date and time
+  ## that the clocks of the zone show, use `zone.at`.
+  fn in_zone(self: Self, zone: TimeZone) -> ZonedDateTime { zoned(self.unix_secs(), self.nanosecond as i64, zone) }
+}
+
+impl Add Duration ZonedDateTime for ZonedDateTime {
+  ## The moment `rhs` later, whatever the clocks do in between.
+  fn add(self: Self, rhs: Duration) -> ZonedDateTime { (self.to_utc() + rhs).in_zone(self.zone) }
+}
+
+impl Sub Duration ZonedDateTime for ZonedDateTime {
+  ## The moment `rhs` earlier.
+  fn sub(self: Self, rhs: Duration) -> ZonedDateTime { self + -rhs }
+}
+
+impl Eq for ZonedDateTime {
+  fn eq(self: Self, other: Self) -> bool {
+    self.unix_secs() == other.unix_secs() && self.local.nanosecond == other.local.nanosecond
+  }
+}
+
+impl Ord for ZonedDateTime {
+  fn partial_cmp(self: Self, other: Self) -> Ordering { self.cmp(other) }
+  fn cmp(self: Self, other: Self) -> Ordering {
+    self.unix_secs().cmp(other.unix_secs()) match {
+      case Equal => self.local.nanosecond.cmp(other.local.nanosecond),
+      case order => order
+    }
+  }
+}
+
+impl Hash for ZonedDateTime {
+  fn hash(self: Self, hasher: Hasher) -> void {
+    self.unix_secs().hash(hasher)
+    self.local.nanosecond.hash(hasher)
+  }
+}
+
+impl Display for ZonedDateTime { fn to_string(self: Self) -> String { self.to_iso8601() } }
+
+## In ISO 8601 with the offset, `"2026-07-14T09:00:00+02:00"`. The name of the
+## zone is not in it; write it as a field of its own where it matters.
+impl ToJson for ZonedDateTime { fn to_json(self: Self) -> JsonValue { self.to_iso8601() } }
+impl FromJson for ZonedDateTime { fn from_json(json: JsonValue) -> !ZonedDateTime { ZonedDateTime.parse(String.from_json(json)!) } }
+
+## The name, `"Europe/Paris"`, or a fixed offset, `"+05:30"`.
+impl ToJson for TimeZone { fn to_json(self: Self) -> JsonValue { self.name } }
+impl FromJson for TimeZone {
+  fn from_json(json: JsonValue) -> !TimeZone {
+    name := String.from_json(json)!
+    if name.starts_with("+") || name.starts_with("-") { return ZonedDateTime.parse(`1970-01-01T00:00:00${name}`)!.zone }
+    TimeZone.load(name)
+  }
+}

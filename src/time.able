@@ -9,9 +9,9 @@ package time
 ## - `SystemTime` reads the wall clock as nanoseconds since the Unix epoch
 ##   (1970-01-01T00:00:00Z), covering 1677-09-21 to 2262-04-11. It can jump
 ##   when the system clock is adjusted.
-## - `DateTime` (time_date.able) is a UTC calendar breakdown with ISO 8601
-##   formatting and parsing. Time zones other than fixed UTC offsets in parsed
-##   text are not supported.
+## - `DateTime` (time_date.able) is a calendar date and time with ISO 8601
+##   text and calendar arithmetic; time_format.able writes and reads it by a
+##   pattern. `able.time.zone` has time zones.
 ##
 ## Arithmetic on durations and times raises `OverflowError` when the result
 ## leaves the i64 nanosecond range. Every operation here is O(1).

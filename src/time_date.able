@@ -3,9 +3,10 @@ package time
 ## UTC calendar dates and times, with ISO 8601 (RFC 3339) text.
 ##
 ## `DateTime` uses the proleptic Gregorian calendar and ignores leap seconds.
-## It holds no time zone: values are UTC. Parsing accepts fixed UTC offsets
-## (`+02:00`) and converts them to UTC; named zones and daylight-saving rules
-## are not supported. Every operation is O(1) apart from parsing and
+## It holds no time zone: a value is UTC, or a date and time whose place is
+## known otherwise. Parsing accepts UTC offsets (`+02:00`) and converts them to
+## UTC. `able.time.zone` has named zones with their daylight-saving rules, and
+## time_format.able patterns such as "%d/%m/%Y". Every operation is O(1) apart from parsing and
 ## formatting, which are linear in the text length.
 
 import able.kernel.{Array, __able_String_from_builtin}
@@ -100,6 +101,12 @@ methods DateTime {
     DateTime.new(year, month, day, 0, 0, 0, 0)
   }
 
+  ## The same date at another time of day; `TimeError` when it is out of
+  ## range: `DateTime.date(2026, 3, 29)!.at_time(14, 30)!`.
+  fn at_time(self: Self, hour: i32, minute: i32, second: ?i32) -> !DateTime {
+    DateTime.new(self.year, self.month, self.day, hour, minute, second or { 0 }, 0)
+  }
+
   ## The DateTime `secs` whole seconds after the epoch.
   fn from_unix_secs(secs: i64) -> DateTime { civil_from_unix(secs, 0) }
 
@@ -122,6 +129,28 @@ methods DateTime {
     Duration { nanos: (self.unix_secs() - earlier.unix_secs()) * NANOS_PER_SECOND + nanos }
   }
 
+  ## The same time of day `days` days later, or earlier when negative.
+  fn add_days(self: Self, days: i64) -> DateTime {
+    civil_from_unix(self.unix_secs() + days * SECS_PER_DAY, self.nanosecond as i64)
+  }
+
+  ## The same day and time `months` months later, or earlier when negative. A
+  ## day that the month does not have becomes its last one: a month after
+  ## January 31 is February 28 or 29. So adding month by month can differ from
+  ## adding all at once.
+  fn add_months(self: Self, months: i64) -> DateTime {
+    index := (self.year as i64) * 12 + ((self.month - 1) as i64) + months
+    year := index // 12
+    if year < -2147483648 || year > 2147483647 { raise OverflowError { operation: "year overflow" } }
+    month := (index % 12 + 1) as i32
+    last := days_in_month(year as i32, month)
+    DateTime { ...self, year: year as i32, month, day: if self.day > last { last } else { self.day } }
+  }
+
+  ## The same date and time `years` years later, or earlier when negative;
+  ## February 29 becomes February 28 where it has to.
+  fn add_years(self: Self, years: i64) -> DateTime { self.add_months(years * 12) }
+
   ## ISO 8601 day of the week: 1 is Monday, 7 is Sunday.
   fn weekday(self: Self) -> i32 {
     (((days_from_civil(self.year, self.month, self.day) + 3) % 7) + 1) as i32
@@ -137,17 +166,7 @@ methods DateTime {
   ## ("2026-12-10T08:30:00.25Z"). Years outside 0-9999 get a sign
   ## ("+10000-01-01T00:00:00Z", "-0001-12-31T00:00:00Z").
   fn to_iso8601(self: Self) -> String {
-    year_text := if self.year < 0 {
-      `-${zero_pad(-(self.year as i64), 4)}`
-    } elsif self.year > 9999 {
-      `+${self.year}`
-    } else {
-      zero_pad(self.year as i64, 4)
-    }
-    date := `${year_text}-${zero_pad(self.month as i64, 2)}-${zero_pad(self.day as i64, 2)}`
-    clock := `${zero_pad(self.hour as i64, 2)}:${zero_pad(self.minute as i64, 2)}:${zero_pad(self.second as i64, 2)}`
-    if self.nanosecond == 0 { return `${date}T${clock}Z` }
-    `${date}T${clock}.${fraction_digits(self.nanosecond as i64)}Z`
+    iso8601_text(self, nil)
   }
 }
 
@@ -200,9 +219,14 @@ impl Display for SystemTime {
 ## "2026-12-10" (midnight UTC), "2026-12-10T08:30:00Z",
 ## "2026-12-10T08:30:00.123456789+02:00". `T` may be `t` or a space and `Z`
 ## may be `z`; a time of day needs `Z` or a `±hh:mm` offset, which is
-## subtracted to give UTC. The year has four digits, or a sign and four or
+## subtracted to give UTC; an offset may have seconds, as those before about
+## 1940 do. The year has four digits, or a sign and four or
 ## more. Fractions have 1-9 digits. Returns `TimeError` for anything else.
-fn parse_iso8601(text: String) -> !DateTime {
+fn parse_iso8601(text: String) -> !DateTime { parse_iso8601_local(text)!.to_utc() }
+
+## What `parse_iso8601` reads, before the offset is subtracted. The offset is
+## nil for a date alone.
+fn parse_iso8601_local(text: String) -> !ParsedTime {
   bytes := __able_String_from_builtin(text)
   parser := IsoParser { bytes, at: 0, text }
   parser.parse()
@@ -249,7 +273,7 @@ methods IsoParser {
     true
   }
 
-  fn parse(self: Self) -> !DateTime {
+  fn parse(self: Self) -> !ParsedTime {
     negative := false
     year: i64 := 0
     sign := self.peek()
@@ -276,7 +300,7 @@ methods IsoParser {
     if self.peek() == -1 {
       return DateTime.date(year as i32, month as i32, day as i32) match {
         case error: Error => self.fail(error.message()),
-        case value: DateTime => value
+        case value: DateTime => ParsedTime { local: value, offset_secs: nil }
       }
     }
     separator := self.peek()
@@ -319,6 +343,12 @@ methods IsoParser {
       if offset_minutes < 0 { return self.fail("expected an offset like +02:00") }
       if offset_hours > 23 || offset_minutes > 59 { return self.fail("offset out of range") }
       offset_secs = offset_hours * 3600 + offset_minutes * 60
+      if self.expect_byte(58) {
+        offset_seconds := self.digits(2)
+        if offset_seconds < 0 { return self.fail("expected an offset like +02:00") }
+        if offset_seconds > 59 { return self.fail("offset out of range") }
+        offset_secs = offset_secs + offset_seconds
+      }
       if zone == 45 { offset_secs = -offset_secs }
     } else {
       return self.fail("expected 'Z' or an offset like +02:00 after the time")
@@ -328,7 +358,6 @@ methods IsoParser {
       case error: Error => { return self.fail(error.message()) },
       case value: DateTime => value
     }
-    if offset_secs == 0 { return local }
-    civil_from_unix(local.unix_secs() - offset_secs, nanos)
+    ParsedTime { local, offset_secs }
   }
 }

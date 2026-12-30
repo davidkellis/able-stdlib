@@ -13,15 +13,16 @@ package http
 ## - a connection idle longer than `idle_timeout` is closed;
 ## - "Expect: 100-continue" is answered with 100 Continue.
 ## Not supported: TLS, HTTP/2, upgrades (101), streaming bodies (requests
-## and responses are fully buffered) and automatic Date headers.
+## and responses are fully buffered).
 ## Responses always carry Content-Length (none for 1xx/204/304); a handler's
 ## own Content-Length, Transfer-Encoding and Connection fields are replaced.
+## They carry the Date, unless the handler set one.
 ## A handler that raises produces 500 and the connection stays usable.
 
 import able.kernel.{Array, __able_String_from_builtin}
 import able.collections.array
 import able.text.string.{String}
-import able.time.{Duration}
+import able.time.{Duration, SystemTime}
 import able.net.{TcpListener, TcpStream, SocketAddr, NetError, Closed}
 
 ## Limits for `Server`. `ServerOptions.default()` allows 64 KiB of head,
@@ -163,6 +164,20 @@ private fn copy_into(target: Array u8, source: Array u8, start: i64, end: i64) -
 ## open after the response.
 private struct Incoming { request: Request, keep_alive: bool }
 
+## The value of the Date field, made anew when the second has passed.
+private struct DateField { second: i64, text: String }
+
+methods DateField {
+  private fn now(self: Self) -> String {
+    time := SystemTime.now()
+    if time.unix_secs() != self.second {
+      self.second = time.unix_secs()
+      self.text = http_date(time)
+    }
+    self.text
+  }
+}
+
 ## Why reading a request stopped.
 private struct ReadEnd {}
 private struct ReadReject { status: i32, message: String }
@@ -174,6 +189,7 @@ private fn serve_connection(stream: TcpStream, handler: Request -> Response, opt
   stream.set_read_timeout(options.idle_timeout) or {}
   peer := stream.peer_addr()
   reader := ConnReader { stream, buffer: Array.new(), start: 0 }
+  date := DateField { second: -1_i64, text: "" }
   loop {
     outcome := read_request(reader, options)
     incoming := outcome match {
@@ -181,7 +197,7 @@ private fn serve_connection(stream: TcpStream, handler: Request -> Response, opt
       case _: ReadEnd => { break },
       case reject: ReadReject => {
         response := Response.text(reject.status, reject.message)
-        write_response(stream, response, "GET", false) or {}
+        write_response(stream, response, "GET", false, date) or {}
         break
       }
     }
@@ -191,7 +207,7 @@ private fn serve_connection(stream: TcpStream, handler: Request -> Response, opt
     response := handler(request) rescue {
       case _ => Response.text(500, "internal server error")
     }
-    write_response(stream, response, request.method, keep_alive) match {
+    write_response(stream, response, request.method, keep_alive, date) match {
       case _: Error => { break },
       case _ => {}
     }
@@ -372,7 +388,7 @@ private fn parse_chunk_size(text: String) -> ?i64 {
 }
 
 ## Writes `response` for a request with `method`.
-private fn write_response(stream: TcpStream, response: Response, method: String, keep_alive: bool) -> !void {
+private fn write_response(stream: TcpStream, response: Response, method: String, keep_alive: bool, date: DateField) -> !void {
   status := response.status
   bodiless := (status >= 100 && status < 200) || status == 204 || status == 304
   head := `HTTP/1.1 ${status} ${reason_phrase(status)}\r\n`
@@ -385,6 +401,7 @@ private fn write_response(stream: TcpStream, response: Response, method: String,
     }
     index = index + 1
   }
+  if status >= 200 && !response.headers.contains("Date") { head = `${head}Date: ${date.now()}\r\n` }
   if !bodiless { head = `${head}Content-Length: ${response.body.len()}\r\n` }
   if !keep_alive { head = `${head}Connection: close\r\n` }
   head = `${head}\r\n`

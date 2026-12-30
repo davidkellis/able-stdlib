@@ -1,0 +1,37 @@
+package http
+
+## Dates in header fields (RFC 9110, 5.6.7).
+
+import able.collections.array
+import able.numbers.parse
+import able.text.string.{String}
+import able.time.{DateTime, SystemTime}
+
+## `time` as a header field has it, "Sun, 06 Nov 1994 08:49:37 GMT":
+## `response.header("Last-Modified", http_date(info.modified))`.
+fn http_date(time: SystemTime) -> String { time.format("%a, %d %b %Y %T GMT") }
+
+## The time in a Date, Last-Modified, Expires or If-Modified-Since field. Also
+## reads the two obsolete forms, "Sunday, 06-Nov-94 08:49:37 GMT" and
+## "Sun Nov  6 08:49:37 1994". Returns TimeError for other text.
+fn parse_http_date(text: String) -> !SystemTime {
+  date := if text.contains("-") {
+    DateTime.parse(with_century(text), "%A, %d-%b-%Y %T GMT")
+  } elsif text.contains(",") {
+    DateTime.parse(text, "%a, %d %b %Y %T GMT")
+  } else {
+    DateTime.parse(text.replace("  ", " "), "%a %b %-d %T %Y")
+  }
+  date!.to_system_time()
+}
+
+## "06-Nov-94" with all four digits of its year: that of the last hundred
+## years and the next fifty.
+private fn with_century(text: String) -> String {
+  [day, month, rest] := text.split("-") else { return text }
+  year := i64.parse(rest.substring_bytes(0, 2) or { "" }) or { return text }
+  this_year := SystemTime.now().to_datetime().year as i64
+  full := this_year // 100 * 100 + year
+  if full > this_year + 50 { full = full - 100 }
+  `${day}-${month}-${full}${rest.substring_bytes(2)!!}`
+}

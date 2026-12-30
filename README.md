@@ -60,7 +60,7 @@ fn main() -> !void {
 - A path parameter takes a `Path` or a `String`; `dir / "name"` joins.
 - `with_...` functions close or remove what they open when their block ends.
 
-[examples](examples) has twenty-four small programs, from a word count to a web
+[examples](examples) has twenty-five small programs, from a word count to a web
 crawler; each ends with what it prints. `able run examples/todo.able` runs one.
 
 ## Imports
@@ -99,7 +99,7 @@ needs no import. [docs/collections.md](docs/collections.md) says which is which.
 | `io` | `Reader`, `Writer`, buffering, the standard streams | |
 | `os`, `process`, `term` | arguments, environment and directories; other programs; the terminal | |
 | `cli`, `log` | options and subcommands with help; structured logging | [cli](docs/cli.md), [log](docs/log.md) |
-| `time` | `Duration`, `Instant`, `SystemTime`, `DateTime`, ISO 8601, `sleep` | |
+| `time`, `time.zone` | `Duration`, `Instant`, `SystemTime`, `DateTime`, ISO 8601, patterns such as `%d/%m/%Y`, `sleep`; time zones | [time](docs/time.md) |
 | `json` | JSON values, your own types, streams, JSON Lines | [json](docs/json.md) |
 | `encoding.*` | `csv`, `toml`, `binary`, `base32`, `base64`, `hex`, `url` | [encoding](docs/encoding.md) |
 | `compress.*` | `gzip`, `zlib`, `deflate`, `zip` | [compress](docs/compress.md) |

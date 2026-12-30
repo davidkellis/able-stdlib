@@ -1,0 +1,49 @@
+package net_http_date_specs
+
+## The example of RFC 9110, 5.6.7 in its three forms.
+
+import able.collections.array
+import able.net.{SocketAddr}
+import able.net.http.{Client, Response, Server, http_date, parse_http_date}
+import able.spec.*
+import able.text.string
+import able.time.{SystemTime}
+
+EXAMPLE := SystemTime.from_unix_secs(784111777)
+
+describe("HTTP dates") { suite =>
+  suite.it("are written in the preferred form") { _ctx =>
+    expect(http_date(EXAMPLE)).to(eq("Sun, 06 Nov 1994 08:49:37 GMT"))
+  }
+
+  suite.it("are read in all three") { _ctx =>
+    for text in ["Sun, 06 Nov 1994 08:49:37 GMT", "Sunday, 06-Nov-94 08:49:37 GMT", "Sun Nov  6 08:49:37 1994"] {
+      expect(parse_http_date(text)!).to(eq(EXAMPLE))
+    }
+    expect(parse_http_date("Tue Nov 15 08:12:31 1994")!).to(eq(SystemTime.from_unix_secs(784887151)))
+  }
+
+  suite.it("are refused otherwise") { _ctx =>
+    for text in ["", "0", "Mon, 06 Nov 1994 08:49:37 GMT", "Sun, 06 Nov 1994 08:49:37 CET", "Sunday, 06-Nov-", "Sun, 6 Nov 1994 08:49:37 GMT", "1994-11-06T08:49:37Z"] {
+      expect(parse_http_date(text) match { case _: Error => "error", case time: SystemTime => `${time}` }).to(eq("error"))
+    }
+  }
+
+  suite.it("are in every response, unless the handler set one") { _ctx =>
+    server := Server.bind(SocketAddr.localhost(0)) { request =>
+      if request.path() == "/old" { Response.html(200, "<p>old").header("Date", http_date(EXAMPLE)) } else { Response.text(200, "new") }
+    }!
+    serving := spawn { server.serve() }
+    client := Client.new()
+    url := `http://${server.local_addr()}`
+    fresh := client.get(`${url}/`)!
+    sent := parse_http_date(fresh.headers.get("Date") or { "" })!
+    expect(sent.elapsed().abs().as_secs() < 30).to(eq(true))
+    old := client.get(`${url}/old`)!
+    expect(old.headers.lazy().filter { field => field.name.to_lower() == "date" }.map { field => field.value }.to_array())
+      .to(eq(["Sun, 06 Nov 1994 08:49:37 GMT"]))
+    expect(old.headers.get("Content-Type")).to(eq("text/html; charset=utf-8"))
+    server.close()!
+    serving.value()!
+  }
+}

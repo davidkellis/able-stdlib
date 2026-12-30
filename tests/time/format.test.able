@@ -1,0 +1,117 @@
+package time_format_specs
+
+## Expected texts from `date -u` of GNU coreutils.
+
+import able.collections.array
+import able.spec.*
+import able.time.{DateTime, Duration, SystemTime, parse_iso8601}
+
+fn july() -> DateTime { DateTime.from_unix_secs(1785000000_i64) }
+fn february() -> DateTime { DateTime.new(2024, 2, 5, 0, 7, 9, 12_345_678)!! }
+
+fn parsed(text: String, pattern: String) -> String {
+  DateTime.parse(text, pattern) match { case error: Error => error.message(), case value: DateTime => `${value}` }
+}
+
+describe("DateTime.format") { suite =>
+  suite.it("writes every directive") { _ctx =>
+    expect(july().format("%A|%a|%B|%b|%-d|%-m|%j|%I|%p|%-H|%F|%T"))
+      .to(eq("Saturday|Sat|July|Jul|25|7|206|05|PM|17|2026-07-25|17:20:00"))
+    expect(february().format("%A|%-d|%-m|%j|%-j|%I|%-I|%p|%-H|%N|%3N|%6N|%%"))
+      .to(eq("Monday|5|2|036|36|12|12|AM|0|012345678|012|012345|%"))
+    expect(february().format("%Y %m %d %H %M %S %-M %-S")).to(eq("2024 02 05 00 07 09 7 9"))
+    expect(july().format("%z %:z %Z")).to(eq("+0000 +00:00 UTC"))
+    expect(SystemTime.from_unix_secs(784111777_i64).format("%a, %d %b %Y %H:%M:%S GMT")).to(eq("Sun, 06 Nov 1994 08:49:37 GMT"))
+  }
+
+  suite.it("keeps other text, chars beyond ASCII included") { _ctx =>
+    expect(july().format("")).to(eq(""))
+    expect(july().format("%-d. %-m. klo %H – näin")).to(eq("25. 7. klo 17 – näin"))
+  }
+
+  suite.it("writes years as ISO 8601 does") { _ctx =>
+    expect(DateTime.date(7, 1, 1)!.format("%Y")).to(eq("0007"))
+    expect(DateTime.date(12345, 1, 1)!.format("%F")).to(eq("+12345-01-01"))
+    expect(DateTime.date(-44, 3, 15)!.format("%F")).to(eq("-0044-03-15"))
+  }
+
+  suite.it("raises for a pattern with an unknown directive") { _ctx =>
+    expect(fn() { july().format("%Q") }).to(raise_error_with_message("time pattern \"%Q\": it has no directive \"%Q\""))
+    expect(fn() { july().format("100%") }).to(raise_error_with_message("time pattern \"100%\": it ends in the middle of a directive"))
+    expect(fn() { july().format("%-Y") }).to(raise_error())
+    expect(fn() { july().format("%3S") }).to(raise_error())
+    expect(fn() { july().format("%é") }).to(raise_error_with_message("time pattern \"%é\": it has no directive \"%é\""))
+  }
+}
+
+describe("DateTime.parse") { suite =>
+  suite.it("reads ISO 8601 without a pattern") { _ctx =>
+    expect(DateTime.parse("2026-12-10T08:30:00.5+02:00")!).to(eq(parse_iso8601("2026-12-10T06:30:00.5Z")!))
+    expect(DateTime.parse("10/12/2026") match { case _: Error => "error", case _ => "date" }).to(eq("error"))
+  }
+
+  suite.it("reads what a pattern describes") { _ctx =>
+    expect(parsed("31/12/2026", "%d/%m/%Y")).to(eq("2026-12-31T00:00:00Z"))
+    expect(parsed("7.3.2026 9:05", "%-d.%-m.%Y %-H:%M")).to(eq("2026-03-07T09:05:00Z"))
+    expect(parsed("Sun, 06 Nov 1994 08:49:37 GMT", "%a, %d %b %Y %T GMT")).to(eq("1994-11-06T08:49:37Z"))
+    expect(parsed("SUNDAY 6 november 1994", "%A %-d %B %Y")).to(eq("1994-11-06T00:00:00Z"))
+    expect(parsed("May 2026", "%B %Y")).to(eq("2026-05-01T00:00:00Z"))
+    expect(parsed("2026-12-10 08:30:00.25", "%F %T.%N")).to(eq("2026-12-10T08:30:00.25Z"))
+    expect(parsed("2026-12-10 08:30:00,250x", "%F %T,%3Nx")).to(eq("2026-12-10T08:30:00.25Z"))
+    expect(parsed("100% 2026", "100%% %Y")).to(eq("2026-01-01T00:00:00Z"))
+  }
+
+  suite.it("reads hours of twelve") { _ctx =>
+    for { first::text, second::hour } in ["12:00 AM", "01:00 am", "11:00 AM", "12:00 PM", "01:00 pm", "11:00 PM"].zip([0, 1, 11, 12, 13, 23]) {
+      expect(DateTime.parse(`2026-01-01 ${text}`, "%F %I:%M %p")!.hour).to(eq(hour))
+    }
+    expect(parsed("2026-01-01 13 PM", "%F %I %p")).to(eq("cannot parse \"2026-01-01 13 PM\" as \"%F %I %p\": hour 13 is out of range 1-12"))
+  }
+
+  suite.it("subtracts an offset") { _ctx =>
+    expect(parsed("2026-12-10 08:30 +0545", "%F %H:%M %z")).to(eq("2026-12-10T02:45:00Z"))
+    expect(parsed("2026-12-10 08:30-03:00", "%F %H:%M%:z")).to(eq("2026-12-10T11:30:00Z"))
+    expect(parsed("2026-12-10 08:30 UTC", "%F %H:%M %Z")).to(eq("2026-12-10T08:30:00Z"))
+    expect(parsed("2026-12-10 08:30 EST", "%F %H:%M %Z")).to(end_with("expected UTC or GMT at position 18"))
+    expect(parsed("2026-12-10 08:30 +2500", "%F %H:%M %z")).to(end_with("the offset is out of range"))
+  }
+
+  suite.it("says what is wrong with other text") { _ctx =>
+    expect(parsed("3/12/2026", "%d/%m/%Y")).to(eq("cannot parse \"3/12/2026\" as \"%d/%m/%Y\": expected a day at position 1"))
+    expect(parsed("31-12-2026", "%d/%m/%Y")).to(end_with("expected \"/\" at position 3"))
+    expect(parsed("31/02/2026", "%d/%m/%Y")).to(end_with("day 31 is out of range for 2026-02"))
+    expect(parsed("31/12/2026 ", "%d/%m/%Y")).to(end_with("unexpected text from position 11"))
+    expect(parsed("31/12/26", "%d/%m/%Y")).to(end_with("expected a year of four digits at position 7"))
+    expect(parsed("", "%Y")).to(end_with("expected a year of four digits at position 1"))
+    expect(parsed("Mon 2026-07-25", "%a %F")).to(end_with("that day is a Saturday"))
+    expect(parsed("Foo 2026", "%b %Y")).to(end_with("expected a month like Jan at position 1"))
+  }
+
+  suite.it("raises for a pattern that cannot be read") { _ctx =>
+    expect(fn() { DateTime.parse("12", "%d") }).to(raise_error())
+    expect(fn() { DateTime.parse("2026 11", "%Y %I") }).to(raise_error())
+    expect(fn() { DateTime.parse("2026 206", "%Y %j") }).to(raise_error())
+  }
+}
+
+describe("DateTime calendar arithmetic") { suite =>
+  suite.it("adds days, months and years") { _ctx =>
+    end := DateTime.new(2028, 1, 31, 10, 0, 0, 5)!
+    expect(end.add_days(29).format("%F %T.%N")).to(eq("2028-02-29 10:00:00.000000005"))
+    expect(end.add_days(-31).format("%F")).to(eq("2027-12-31"))
+    expect(end.add_months(1).format("%F")).to(eq("2028-02-29"))
+    expect(end.add_months(13).format("%F")).to(eq("2029-02-28"))
+    expect(end.add_months(-2).format("%F")).to(eq("2027-11-30"))
+    expect(end.add_months(-13).format("%F")).to(eq("2026-12-31"))
+    expect(DateTime.date(2028, 2, 29)!.add_years(1).format("%F")).to(eq("2029-02-28"))
+    expect(DateTime.date(2028, 2, 29)!.add_years(-4).format("%F")).to(eq("2024-02-29"))
+    expect(fn() { end.add_years(3_000_000_000_i64) }).to(raise_error())
+  }
+
+  suite.it("sets the time of day") { _ctx =>
+    expect(DateTime.date(2026, 3, 29)!.at_time(14, 30)!.to_string()).to(eq("2026-03-29T14:30:00Z"))
+    expect(DateTime.date(2026, 3, 29)!.at_time(14, 30, 59)!.to_string()).to(eq("2026-03-29T14:30:59Z"))
+    expect(DateTime.date(2026, 3, 29)!.at_time(24, 0) match { case error: Error => error.message(), case _ => "" })
+      .to(eq("hour 24 is out of range 0-23"))
+  }
+}

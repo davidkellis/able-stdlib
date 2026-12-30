@@ -1,0 +1,50 @@
+package meeting
+
+## A weekly call, planned in Paris and attended from three continents: when it
+## is for everyone, also after the clocks have changed somewhere.
+
+import able.collections.array
+import able.text.string
+import able.time.{DateTime, Duration}
+import able.time.zone.{Once, Skipped, TimeZone, Twice}
+
+fn main() -> !void {
+  offices := ["America/New_York", "Asia/Kolkata", "Australia/Sydney"].try_map { name => TimeZone.load(name) }!
+  paris := TimeZone.load("Europe/Paris")!
+  call := paris.at(DateTime.date(2026, 3, 17)!.at_time(14, 0)!)
+
+  for week in 0...3 {
+    this := call.add_days(week * 7)
+    print(this.format("%a %-d %b, %H:%M in Paris"))
+    for office in offices {
+      there := this.in_zone(office)
+      print(`  ${office.name.pad_end_chars(18)}${there.format("%a %-I:%M %p %Z")}`)
+    }
+  }
+
+  ## A backup at half past two does not run every night at that time.
+  for night in ["2026-03-29", "2026-10-25"] {
+    planned := DateTime.parse(night)!.at_time(2, 30)!
+    paris.moments(planned) match {
+      case Once { time } => print(`${night}: ${time}`),
+      case Twice { earlier, later } => print(`${night}: twice, ${later.duration_since(earlier)} apart`),
+      case Skipped { resumes } => print(`${night}: skipped, the next moment is ${resumes}`)
+    }
+  }
+}
+
+## Prints:
+##   Tue 17 Mar, 14:00 in Paris
+##     America/New_York  Tue 9:00 AM EDT
+##     Asia/Kolkata      Tue 6:30 PM IST
+##     Australia/Sydney  Wed 12:00 AM AEDT
+##   Tue 24 Mar, 14:00 in Paris
+##     America/New_York  Tue 9:00 AM EDT
+##     Asia/Kolkata      Tue 6:30 PM IST
+##     Australia/Sydney  Wed 12:00 AM AEDT
+##   Tue 31 Mar, 14:00 in Paris
+##     America/New_York  Tue 8:00 AM EDT
+##     Asia/Kolkata      Tue 5:30 PM IST
+##     Australia/Sydney  Tue 11:00 PM AEDT
+##   2026-03-29: skipped, the next moment is 2026-03-29T03:00:00+02:00
+##   2026-10-25: twice, 1h0m0s apart

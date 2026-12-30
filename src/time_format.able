@@ -1,0 +1,405 @@
+package time
+
+## Dates and times written by a pattern, and read back. A pattern is text with
+## directives, those of `strftime` and `date(1)`:
+##
+##     %Y  year, four digits or more    %H  hour, 00-23
+##     %m  month, 01-12                 %I  hour, 01-12
+##     %B  month name, January          %p  AM or PM
+##     %b  month name, Jan              %M  minute, 00-59
+##     %d  day of the month, 01-31      %S  second, 00-59
+##     %A  weekday name, Monday         %N  fraction of the second, 9 digits
+##     %a  weekday name, Mon            %3N its first 3 digits (1 to 9)
+##     %j  day of the year, 001-366     %z  offset from UTC, +0200
+##     %F  the same as %Y-%m-%d         %:z offset from UTC, +02:00
+##     %T  the same as %H:%M:%S         %Z  the zone's abbreviation, CEST
+##     %%  a percent sign
+##
+## `-` leaves out the zeros in front: `%-d` is 7 where `%d` is 07. It goes with
+## `m d H I M S j`. Names are English. Everything else stands for itself.
+
+import able.collections.array
+import able.kernel.{Array, __able_String_from_builtin, __able_String_to_builtin}
+
+private MONTH_NAMES: Array String := [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December"
+]
+private WEEKDAY_NAMES: Array String := ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+methods DateTime {
+  ## The text that `pattern` describes, directives as at the top of
+  ## time_format.able: `date.format("%A, %-d %B %Y")` is
+  ## "Thursday, 10 December 2026". The offset is that of UTC. Raises TimeError
+  ## for an unknown directive. O(n).
+  fn format(self: Self, pattern: String) -> String { format_time(pattern, self, 0) { => "UTC" } }
+
+  ## The date and time in `text`: ISO 8601 as `parse_iso8601` reads it, or
+  ## what `pattern` describes:
+  ## `DateTime.parse("31/12/2026", "%d/%m/%Y")`. Without a month or a day in
+  ## the pattern they are 1, a missing time of day is midnight. An offset in
+  ## the text is subtracted, to give UTC. Numbers have all their digits, except
+  ## with `-` (`%-d` reads 7 and 17); names may be in either case; a weekday
+  ## must be the right one. `%Z` reads UTC and GMT only, since most
+  ## abbreviations mean several zones; `%j` is not read. Returns TimeError for
+  ## other text and raises it for a pattern that cannot be read. O(n).
+  fn parse(text: String, pattern: ?String) -> !DateTime {
+    pattern match {
+      case nil => parse_iso8601(text),
+      case described: String => parse_time(text, described)!.to_utc()
+    }
+  }
+}
+
+methods SystemTime {
+  ## The text that `pattern` describes, in UTC, as `DateTime.format`.
+  fn format(self: Self, pattern: String) -> String { self.to_datetime().format(pattern) }
+}
+
+## A date and time read from text, with its offset from UTC in seconds when
+## the text has one.
+struct ParsedTime { local: DateTime, offset_secs: ?i64 }
+
+methods ParsedTime {
+  ## The moment in UTC, which a time without an offset is taken to be in.
+  fn to_utc(self: Self) -> DateTime {
+    offset := self.offset_secs or { 0_i64 }
+    if offset == 0 { self.local } else { civil_from_unix(self.local.unix_secs() - offset, self.local.nanosecond as i64) }
+  }
+}
+
+## One directive of a pattern: `%-d` has the letter `d` and the flag `-`; the
+## flag is 0 where there is none. `next` is the position behind it.
+private struct Directive { letter: u8, flag: u8, next: i64 }
+
+private fn bad_pattern(pattern: String, reason: String) -> TimeError {
+  TimeError { message: `time pattern "${pattern}": ${reason}` }
+}
+
+private fn is_ascii_digit_byte(byte: u8) -> bool { byte >= 48_u8 && byte <= 57_u8 }
+
+## The directive whose `%` is at `at`.
+private fn directive_at(bytes: Array u8, at: i64, pattern: String) -> Directive {
+  next := at + 1
+  if next >= bytes.len() { raise bad_pattern(pattern, "it ends in the middle of a directive") }
+  flag := 0_u8
+  letter := bytes.read_slot(next)
+  if letter == 45_u8 || letter == 58_u8 || (letter >= 49_u8 && letter <= 57_u8) {
+    flag = letter
+    next = next + 1
+    if next >= bytes.len() { raise bad_pattern(pattern, "it ends in the middle of a directive") }
+    letter = bytes.read_slot(next)
+  }
+  allowed: Array u8 := if flag == 0_u8 {
+    __able_String_from_builtin("YmBbdAajFTHIpMSNzZ%")
+  } elsif flag == 45_u8 {
+    __able_String_from_builtin("mdHIMSj")
+  } elsif flag == 58_u8 {
+    __able_String_from_builtin("z")
+  } else {
+    __able_String_from_builtin("N")
+  }
+  for known in allowed { if known == letter { return Directive { letter, flag, next: next + 1 } } }
+  raise bad_pattern(pattern, `it has no directive "${__able_String_to_builtin(bytes.slice(at, char_end(bytes, next))!!)}"`)
+}
+
+## The position behind the char that starts at `at`.
+private fn char_end(bytes: Array u8, at: i64) -> i64 {
+  end := at + 1
+  while end < bytes.len() && (bytes.read_slot(end) .& 0xC0_u8) == 0x80_u8 { end = end + 1 }
+  end
+}
+
+private fn push_text(out: Array u8, text: String) -> void { out.push_all(__able_String_from_builtin(text)) }
+
+## `value`, at least `width` digits.
+private fn push_number(out: Array u8, value: i64, width: i64) -> void {
+  scale := 1_i64
+  digits := 1_i64
+  while digits < width || value // scale >= 10 {
+    scale = scale * 10
+    digits = digits + 1
+  }
+  while scale > 0 {
+    out.push((48 + value // scale % 10) as u8)
+    scale = scale // 10
+  }
+}
+
+private fn push_year(out: Array u8, year: i32) -> void {
+  if year < 0 { out.push(45_u8) } elsif year > 9999 { out.push(43_u8) }
+  push_number(out, if year < 0 { -(year as i64) } else { year as i64 }, 4)
+}
+
+private fn push_date(out: Array u8, date: DateTime) -> void {
+  push_year(out, date.year)
+  out.push(45_u8)
+  push_number(out, date.month as i64, 2)
+  out.push(45_u8)
+  push_number(out, date.day as i64, 2)
+}
+
+private fn push_clock(out: Array u8, time: DateTime) -> void {
+  push_number(out, time.hour as i64, 2)
+  out.push(58_u8)
+  push_number(out, time.minute as i64, 2)
+  out.push(58_u8)
+  push_number(out, time.second as i64, 2)
+}
+
+## `offset` seconds as +02:00, or +0200 when `colon` is false. Seconds, which
+## only times before about 1940 have, follow when they are not zero.
+private fn push_offset(out: Array u8, offset: i64, colon: bool) -> void {
+  out.push(if offset < 0 { 45_u8 } else { 43_u8 })
+  secs := if offset < 0 { -offset } else { offset }
+  push_number(out, secs // 3600, 2)
+  if colon { out.push(58_u8) }
+  push_number(out, secs // 60 % 60, 2)
+  if secs % 60 != 0 {
+    if colon { out.push(58_u8) }
+    push_number(out, secs % 60, 2)
+  }
+}
+
+## An offset in seconds as "+02:00".
+fn offset_text(offset_secs: i64) -> String {
+  out: Array u8 := []
+  push_offset(out, offset_secs, true)
+  __able_String_to_builtin(out)
+}
+
+## RFC 3339 text of `local`; `offset_secs` nil stands for "Z".
+fn iso8601_text(local: DateTime, offset_secs: ?i64) -> String {
+  out: Array u8 := Array.with_capacity(36)
+  push_date(out, local)
+  out.push(84_u8)
+  push_clock(out, local)
+  if local.nanosecond != 0 {
+    out.push(46_u8)
+    push_text(out, fraction_digits(local.nanosecond as i64))
+  }
+  offset_secs match {
+    case nil => out.push(90_u8),
+    case offset: i64 => push_offset(out, offset, true)
+  }
+  __able_String_to_builtin(out)
+}
+
+private fn first_letters(name: String) -> Array u8 { __able_String_from_builtin(name).slice(0, 3)!! }
+
+private fn power_of_ten(exponent: i64) -> i64 {
+  power := 1_i64
+  for _ in 0...exponent { power = power * 10 }
+  power
+}
+
+## `local` as `pattern` says, for a zone at `offset_secs` from UTC.
+## `abbreviation` is called for `%Z` only. For `DateTime.format` and
+## `ZonedDateTime.format`.
+fn format_time(pattern: String, local: DateTime, offset_secs: i64, abbreviation: () -> String) -> String {
+  bytes := __able_String_from_builtin(pattern)
+  out: Array u8 := Array.with_capacity(bytes.len() + 24)
+  at := 0_i64
+  while at < bytes.len() {
+    byte := bytes.read_slot(at)
+    if byte != 37_u8 {
+      out.push(byte)
+      at = at + 1
+      continue
+    }
+    directive := directive_at(bytes, at, pattern)
+    at = directive.next
+    width := if directive.flag == 45_u8 { 1_i64 } else { 2_i64 }
+    __able_char_from_codepoint(directive.letter as i32) match {
+      case 'Y' => push_year(out, local.year),
+      case 'm' => push_number(out, local.month as i64, width),
+      case 'd' => push_number(out, local.day as i64, width),
+      case 'H' => push_number(out, local.hour as i64, width),
+      case 'I' => push_number(out, ((local.hour + 11) % 12 + 1) as i64, width),
+      case 'M' => push_number(out, local.minute as i64, width),
+      case 'S' => push_number(out, local.second as i64, width),
+      case 'j' => push_number(out, local.day_of_year() as i64, if width == 1 { 1 } else { 3 }),
+      case 'p' => push_text(out, if local.hour < 12 { "AM" } else { "PM" }),
+      case 'B' => push_text(out, MONTH_NAMES.read_slot(local.month - 1)),
+      case 'b' => out.push_all(first_letters(MONTH_NAMES.read_slot(local.month - 1))),
+      case 'A' => push_text(out, WEEKDAY_NAMES.read_slot(local.weekday() - 1)),
+      case 'a' => out.push_all(first_letters(WEEKDAY_NAMES.read_slot(local.weekday() - 1))),
+      case 'F' => push_date(out, local),
+      case 'T' => push_clock(out, local),
+      case 'N' => {
+        digits := if directive.flag == 0_u8 { 9_i64 } else { (directive.flag - 48_u8) as i64 }
+        push_number(out, (local.nanosecond as i64) // power_of_ten(9 - digits), digits)
+      },
+      case 'z' => push_offset(out, offset_secs, directive.flag == 58_u8),
+      case 'Z' => push_text(out, abbreviation()),
+      case _ => out.push(37_u8)
+    }
+  }
+  __able_String_to_builtin(out)
+}
+
+## Reads one text by one pattern. `at` is the position in `bytes`.
+private struct TimeReader { bytes: Array u8, at: i64, text: String, pattern: String }
+
+methods TimeReader {
+  private fn fail(self: Self, reason: String) -> TimeError {
+    TimeError { message: `cannot parse "${self.text}" as "${self.pattern}": ${reason}` }
+  }
+
+  private fn peek(self: Self) -> u8 { if self.at < self.bytes.len() { self.bytes.read_slot(self.at) } else { 0_u8 } }
+
+  private fn accept(self: Self, byte: u8) -> bool {
+    if self.at >= self.bytes.len() || self.bytes.read_slot(self.at) != byte { return false }
+    self.at = self.at + 1
+    true
+  }
+
+  ## A number of `low` to `high` digits; `what` it is, for the error.
+  private fn number(self: Self, low: i64, high: i64, what: String) -> !i64 {
+    start := self.at
+    value := 0_i64
+    while self.at - start < high && is_ascii_digit_byte(self.peek()) {
+      value = value * 10 + ((self.peek() - 48_u8) as i64)
+      self.at = self.at + 1
+    }
+    if self.at - start < low {
+      return self.fail(`expected ${what} at position ${start + 1}`)
+    }
+    value
+  }
+
+  ## The index of the name in `names` that comes next, whole or, if `short`,
+  ## its first three letters.
+  private fn name(self: Self, names: Array String, short: bool, what: String) -> !i64 {
+    for index in 0...names.len() {
+      name := if short { first_letters(names.read_slot(index)) } else { __able_String_from_builtin(names.read_slot(index)) }
+      if self.accept_word(name) { return index }
+    }
+    self.fail(`expected ${what} at position ${self.at + 1}`)
+  }
+
+  ## Skips `word`, which is ASCII, in either case.
+  private fn accept_word(self: Self, word: Array u8) -> bool {
+    if self.at + word.len() > self.bytes.len() { return false }
+    for index in 0...word.len() {
+      if (self.bytes.read_slot(self.at + index) .| 32_u8) != (word.read_slot(index) .| 32_u8) { return false }
+    }
+    self.at = self.at + word.len()
+    true
+  }
+
+  private fn year(self: Self) -> !i64 {
+    if self.accept(45_u8) { return -(self.number(4, 9, "a year")!) }
+    if self.accept(43_u8) { return self.number(4, 9, "a year") }
+    self.number(4, 4, "a year of four digits")
+  }
+
+  ## The offset from UTC in seconds: `Z`, +0200 or +02:00.
+  private fn offset(self: Self) -> !i64 {
+    if self.accept(90_u8) || self.accept(122_u8) { return 0 }
+    negative := self.accept(45_u8)
+    if !negative && !self.accept(43_u8) { return self.fail(`expected an offset like +0200 at position ${self.at + 1}`) }
+    hours := self.number(2, 2, "the hours of an offset")!
+    self.accept(58_u8)
+    minutes := self.number(2, 2, "the minutes of an offset")!
+    if hours > 23 || minutes > 59 { return self.fail("the offset is out of range") }
+    secs := hours * 3600 + minutes * 60
+    if negative { -secs } else { secs }
+  }
+}
+
+## Reads `text` as `pattern` says. For `DateTime.parse` and
+## `ZonedDateTime.parse`.
+fn parse_time(text: String, pattern: String) -> !ParsedTime {
+  reader := TimeReader { bytes: __able_String_from_builtin(text), at: 0, text, pattern }
+  bytes := __able_String_from_builtin(pattern)
+  year: ?i64 := nil
+  month := 1_i64
+  day := 1_i64
+  hour := 0_i64
+  half: ?i64 := nil
+  half_hour := false
+  minute := 0_i64
+  second := 0_i64
+  nanos := 0_i64
+  weekday: ?i64 := nil
+  offset_secs: ?i64 := nil
+  at := 0_i64
+  while at < bytes.len() {
+    byte := bytes.read_slot(at)
+    if byte != 37_u8 {
+      if !reader.accept(byte) {
+        expected := __able_String_to_builtin(bytes.slice(at, char_end(bytes, at))!)
+        return reader.fail(`expected "${expected}" at position ${reader.at + 1}`)
+      }
+      at = at + 1
+      continue
+    }
+    directive := directive_at(bytes, at, pattern)
+    at = directive.next
+    low := if directive.flag == 45_u8 { 1_i64 } else { 2_i64 }
+    __able_char_from_codepoint(directive.letter as i32) match {
+      case 'Y' => { year = reader.year()! },
+      case 'm' => { month = reader.number(low, 2, "a month")! },
+      case 'd' => { day = reader.number(low, 2, "a day")! },
+      case 'H' => { hour = reader.number(low, 2, "an hour")! },
+      case 'I' => {
+        half_hour = true
+        hour = reader.number(low, 2, "an hour")!
+        if hour < 1 || hour > 12 { return reader.fail(`hour ${hour} is out of range 1-12`) }
+      },
+      case 'M' => { minute = reader.number(low, 2, "minutes")! },
+      case 'S' => { second = reader.number(low, 2, "seconds")! },
+      case 'p' => { half = reader.name(["AM", "PM"], false, "AM or PM")! },
+      case 'B' => { month = reader.name(MONTH_NAMES, false, "the name of a month")! + 1 },
+      case 'b' => { month = reader.name(MONTH_NAMES, true, "a month like Jan")! + 1 },
+      case 'A' => { weekday = reader.name(WEEKDAY_NAMES, false, "the name of a weekday")! + 1 },
+      case 'a' => { weekday = reader.name(WEEKDAY_NAMES, true, "a weekday like Mon")! + 1 },
+      case 'F' => {
+        year = reader.year()!
+        if !reader.accept(45_u8) { return reader.fail("expected \"-\" after the year") }
+        month = reader.number(2, 2, "a month")!
+        if !reader.accept(45_u8) { return reader.fail("expected \"-\" after the month") }
+        day = reader.number(2, 2, "a day")!
+      },
+      case 'T' => {
+        hour = reader.number(2, 2, "an hour")!
+        if !reader.accept(58_u8) { return reader.fail("expected \":\" after the hour") }
+        minute = reader.number(2, 2, "minutes")!
+        if !reader.accept(58_u8) { return reader.fail("expected \":\" after the minutes") }
+        second = reader.number(2, 2, "seconds")!
+      },
+      case 'N' => {
+        start := reader.at
+        exact := if directive.flag == 0_u8 { 0_i64 } else { (directive.flag - 48_u8) as i64 }
+        fraction := reader.number(if exact == 0 { 1 } else { exact }, if exact == 0 { 9 } else { exact }, "a fraction of a second")!
+        nanos = fraction * power_of_ten(9 - (reader.at - start))
+      },
+      case 'z' => { offset_secs = reader.offset()! },
+      case 'Z' => {
+        if !reader.accept_word(first_letters("UTC")) && !reader.accept_word(first_letters("GMT")) {
+          return reader.fail(`expected UTC or GMT at position ${reader.at + 1}`)
+        }
+        offset_secs = 0
+      },
+      case 'j' => { raise bad_pattern(pattern, "%j can be written but not read") },
+      case _ => { if !reader.accept(37_u8) { return reader.fail(`expected "%" at position ${reader.at + 1}`) } }
+    }
+  }
+  if reader.at < reader.bytes.len() { return reader.fail(`unexpected text from position ${reader.at + 1}`) }
+  full_year := year or { raise bad_pattern(pattern, "reading a date needs its year, %Y") }
+  half match {
+    case nil => { if half_hour { raise bad_pattern(pattern, "reading %I needs %p") } },
+    case afternoon: i64 => { if half_hour { hour = hour % 12 + afternoon * 12 } }
+  }
+  local := DateTime.new(full_year as i32, month as i32, day as i32, hour as i32, minute as i32, second as i32, nanos as i32) match {
+    case error: Error => { return reader.fail(error.message()) },
+    case value: DateTime => value
+  }
+  if named: i64 = weekday {
+    if named != local.weekday() as i64 {
+      return reader.fail(`that day is a ${WEEKDAY_NAMES.read_slot(local.weekday() - 1)}`)
+    }
+  }
+  ParsedTime { local, offset_secs }
+}

@@ -251,6 +251,12 @@ methods Response {
     Response.bytes(status, __able_String_from_builtin(json.encode(value)!), "application/json")
   }
 
+  ## A `text/html; charset=utf-8` response:
+  ## `Response.html(200, page.render(data)!)`.
+  fn html(status: i32, body: String) -> Response {
+    Response.bytes(status, __able_String_from_builtin(body), "text/html; charset=utf-8")
+  }
+
   ## 404 Not Found with a short text body.
   fn not_found() -> Response { Response.text(404, "not found") }
 

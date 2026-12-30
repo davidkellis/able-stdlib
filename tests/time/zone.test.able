@@ -1,0 +1,182 @@
+package time_zone_specs
+
+## Expected values from `zdump -v` and `date` with the system's time zone
+## database (tzdata 2026f).
+
+import able.collections.array
+import able.json
+import able.spec.*
+import able.time.{DateTime, Duration, SystemTime, TimeError}
+import able.time.zone.{Moments, Once, Skipped, TimeZone, Twice, ZonedDateTime}
+
+fn zone(name: String) -> TimeZone { TimeZone.load(name)!! }
+
+## What the clocks of a zone show at a second since the epoch.
+fn shown(name: String, second: i64) -> String { DateTime.from_unix_secs(second).in_zone(zone(name)).format("%F %T %:z") }
+
+fn local(text: String) -> DateTime { DateTime.parse(text, "%F %H:%M")!! }
+
+fn moments(name: String, text: String) -> String {
+  zone(name).moments(local(text)) match {
+    case Once { time } => `once ${time}`,
+    case Twice { earlier, later } => `twice ${earlier} ${later}`,
+    case Skipped { moved, resumes } => `skipped ${moved} ${resumes}`
+  }
+}
+
+fn text_of(result: !ZonedDateTime) -> String {
+  result match { case error: TimeError => error.message(), case error: Error => `not a TimeError: ${error.message()}`, case time: ZonedDateTime => `${time}` }
+}
+
+describe("TimeZone") { suite =>
+  suite.it("shows a moment in a region") { _ctx =>
+    expect(shown("Asia/Kolkata", 1785000000_i64)).to(eq("2026-07-25 22:50:00 +05:30"))
+    expect(shown("Asia/Kathmandu", 1785000000_i64)).to(eq("2026-07-25 23:05:00 +05:45"))
+    expect(shown("Australia/Lord_Howe", 1785000000_i64)).to(eq("2026-07-26 03:50:00 +10:30"))
+    expect(shown("Australia/Lord_Howe", 1767000000_i64)).to(eq("2025-12-29 20:20:00 +11:00"))
+    expect(shown("Australia/Sydney", 1767000000_i64)).to(eq("2025-12-29 20:20:00 +11:00"))
+    expect(shown("Australia/Sydney", 1785000000_i64)).to(eq("2026-07-26 03:20:00 +10:00"))
+  }
+
+  suite.it("knows that a region dropped daylight time") { _ctx =>
+    expect(shown("America/Sao_Paulo", 1546300800_i64)).to(eq("2018-12-31 22:00:00 -02:00"))
+    expect(shown("America/Sao_Paulo", 1767225600_i64)).to(eq("2025-12-31 21:00:00 -03:00"))
+    expect(DateTime.from_unix_secs(1546300800_i64).in_zone(zone("America/Sao_Paulo")).is_daylight_time()).to(eq(true))
+    expect(DateTime.from_unix_secs(1767225600_i64).in_zone(zone("America/Sao_Paulo")).is_daylight_time()).to(eq(false))
+  }
+
+  suite.it("shows local mean time before 1900") { _ctx =>
+    expect(shown("Europe/Paris", -2500000000_i64)).to(eq("1890-10-11 19:42:41 +00:09:21"))
+    expect(shown("America/New_York", -3000000000_i64)).to(eq("1874-12-07 13:43:58 -04:56:02"))
+    expect(shown("Asia/Tokyo", -3000000000_i64)).to(eq("1874-12-08 03:58:59 +09:18:59"))
+  }
+
+  suite.it("applies the last rule for ever") { _ctx =>
+    expect(shown("Europe/Paris", 4118000000_i64)).to(eq("2100-06-30 02:53:20 +02:00"))
+    expect(shown("Europe/Paris", 4134000000_i64)).to(eq("2101-01-01 06:20:00 +01:00"))
+    expect(shown("America/New_York", 8000000000_i64)).to(eq("2223-07-06 10:13:20 -04:00"))
+    expect(shown("America/New_York", 7985000000_i64)).to(eq("2223-01-13 18:33:20 -05:00"))
+    expect(moments("Europe/London", "2099-03-29 01:00")).to(eq("skipped 2099-03-29T02:00:00+01:00 2099-03-29T02:00:00+01:00"))
+    expect(moments("Europe/London", "2100-10-31 01:30")).to(eq("twice 2100-10-31T01:30:00+01:00 2100-10-31T01:30:00+00:00"))
+  }
+
+  suite.it("switches at the very second") { _ctx =>
+    changes := [1772953199_i64, 1772953200_i64, 1793512799_i64, 1793512800_i64]
+    expect(changes.map { second => shown("America/New_York", second) }).to(eq([
+      "2026-03-08 01:59:59 -05:00", "2026-03-08 03:00:00 -04:00", "2026-11-01 01:59:59 -04:00", "2026-11-01 01:00:00 -05:00"
+    ]))
+  }
+
+  suite.it("tells times that are skipped or come twice") { _ctx =>
+    expect(moments("America/New_York", "2026-03-08 01:59")).to(eq("once 2026-03-08T01:59:00-05:00"))
+    expect(moments("America/New_York", "2026-03-08 02:30")).to(eq("skipped 2026-03-08T03:30:00-04:00 2026-03-08T03:00:00-04:00"))
+    expect(moments("America/New_York", "2026-03-08 03:00")).to(eq("once 2026-03-08T03:00:00-04:00"))
+    expect(moments("America/New_York", "2026-11-01 01:30")).to(eq("twice 2026-11-01T01:30:00-04:00 2026-11-01T01:30:00-05:00"))
+    expect(moments("America/New_York", "2026-11-01 02:00")).to(eq("once 2026-11-01T02:00:00-05:00"))
+    ## A gap of half an hour, one at midnight, and Samoa's lost day.
+    expect(moments("Australia/Lord_Howe", "2026-10-04 02:10")).to(eq("skipped 2026-10-04T02:40:00+11:00 2026-10-04T02:30:00+11:00"))
+    expect(moments("America/Santiago", "2026-09-06 00:00")).to(eq("skipped 2026-09-06T01:00:00-03:00 2026-09-06T01:00:00-03:00"))
+    expect(moments("Pacific/Apia", "2011-12-30 12:00")).to(eq("skipped 2011-12-31T12:00:00+14:00 2011-12-31T00:00:00+14:00"))
+  }
+
+  suite.it("settles them as at says") { _ctx =>
+    expect(zone("America/New_York").at(local("2026-03-08 02:30")).to_string()).to(eq("2026-03-08T03:30:00-04:00"))
+    expect(zone("America/New_York").at(local("2026-11-01 01:30")).to_string()).to(eq("2026-11-01T01:30:00-04:00"))
+  }
+
+  suite.it("has fixed offsets, UTC and the local zone") { _ctx =>
+    india := TimeZone.fixed(Duration.from_mins(330))!
+    expect(india.at(local("2026-01-01 00:00")).to_string()).to(eq("2026-01-01T00:00:00+05:30"))
+    expect(india.name).to(eq("+05:30"))
+    expect(TimeZone.fixed(Duration.zero())! == TimeZone.utc()).to(eq(true))
+    expect(TimeZone.utc().at(local("2026-01-01 00:00")).to_string()).to(eq("2026-01-01T00:00:00Z"))
+    expect(TimeZone.fixed(Duration.from_hours(24)) match { case error: Error => error.message(), case _ => "" })
+      .to(eq("24h0m0s is not the offset of a time zone"))
+    expect(TimeZone.fixed(Duration.from_millis(1500)) match { case _: Error => "error", case _ => "" }).to(eq("error"))
+    now := TimeZone.local().now()
+    expect(now.to_system_time().elapsed() < Duration.from_mins(1)).to(eq(true))
+  }
+
+  suite.it("knows its names") { _ctx =>
+    for name in ["europe/paris", "Mars/Olympus", "", "+02:00", "UTC+2"] {
+      expect(TimeZone.load(name) match { case error: Error => error.message(), case _ => "" }).to(eq(`there is no time zone "${name}"`))
+    }
+    names := TimeZone.names()
+    expect(names.len() > 400).to(eq(true))
+    expect(names.any { name => name == "Pacific/Chatham" }).to(eq(true))
+    expect(zone("UTC") == TimeZone.utc()).to(eq(true))
+  }
+}
+
+describe("ZonedDateTime") { suite =>
+  suite.it("is the same moment in another zone") { _ctx =>
+    paris := zone("Europe/Paris").at(local("2026-07-14 09:00"))
+    sydney := paris.in_zone(zone("Australia/Sydney"))
+    expect(sydney.to_string()).to(eq("2026-07-14T17:00:00+10:00"))
+    expect(paris == sydney).to(eq(true))
+    expect(paris.cmp(sydney) == Equal).to(eq(true))
+    expect(paris < sydney + Duration.from_nanos(1)).to(eq(true))
+    expect(sydney.to_utc().to_string()).to(eq("2026-07-14T07:00:00Z"))
+    expect(sydney.to_system_time().to_string()).to(eq("2026-07-14T07:00:00Z"))
+    expect(SystemTime.from_unix_nanos(-1).in_zone(zone("Europe/London")).to_string()).to(eq("1970-01-01T00:59:59.999999999+01:00"))
+    expect(sydney.offset()).to(eq(Duration.from_hours(10)))
+    expect(sydney.local.hour).to(eq(17))
+    expect(sydney.duration_since(paris)).to(eq(Duration.zero()))
+  }
+
+  suite.it("adds days by the calendar and durations by the clock") { _ctx =>
+    before := zone("Europe/Paris").at(local("2026-03-28 14:00"))
+    expect(before.add_days(1).to_string()).to(eq("2026-03-29T14:00:00+02:00"))
+    expect((before + Duration.from_days(1)).to_string()).to(eq("2026-03-29T15:00:00+02:00"))
+    expect(before.add_days(1).duration_since(before)).to(eq(Duration.from_hours(23)))
+    expect((before.add_days(1) - Duration.from_hours(23)) == before).to(eq(true))
+    expect(before.add_months(-1).add_days(3).to_string()).to(eq("2026-03-03T14:00:00+01:00"))
+    expect(before.add_years(100).to_string()).to(eq("2126-03-28T14:00:00+01:00"))
+  }
+
+  suite.it("keeps its offset where it can") { _ctx =>
+    later := zone("Europe/Paris").at(local("2026-10-25 01:30")) + Duration.from_hours(2)
+    expect(later.to_string()).to(eq("2026-10-25T02:30:00+01:00"))
+    expect(later.add_days(0) == later).to(eq(true))
+    expect(later.add_days(-1).add_days(1).to_string()).to(eq("2026-10-25T02:30:00+02:00"))
+  }
+
+  suite.it("starts its day where there is no midnight") { _ctx =>
+    expect(zone("America/Santiago").at(local("2026-09-06 15:00")).start_of_day().to_string()).to(eq("2026-09-06T01:00:00-03:00"))
+    expect(zone("Europe/Paris").at(local("2026-10-25 15:00")).start_of_day().to_string()).to(eq("2026-10-25T00:00:00+02:00"))
+  }
+
+  suite.it("reads and writes ISO 8601") { _ctx =>
+    for text in ["2026-07-14T09:00:00.25+02:00", "2026-07-14T09:00:00Z", "1890-10-11T19:42:41+00:09:21", "9999-12-31T23:59:59-11:00"] {
+      expect(text_of(ZonedDateTime.parse(text))).to(eq(text))
+    }
+    expect(ZonedDateTime.parse("2026-07-14T09:00:00+02:00")! == zone("Europe/Paris").at(local("2026-07-14 09:00"))).to(eq(true))
+    expect(text_of(ZonedDateTime.parse("2026-07-14"))).to(eq("\"2026-07-14\" has no offset from UTC"))
+    expect(text_of(ZonedDateTime.parse("2026-07-14T09:00:00+0200"))).to(end_with("expected an offset like +02:00"))
+    expect(fn() { ZonedDateTime.parse("9999-12-31T23:59:59Z")!!.to_system_time() }).to(raise_error())
+  }
+
+  suite.it("reads and writes patterns") { _ctx =>
+    summer := zone("Europe/Paris").at(local("2026-07-14 09:00"))
+    expect(summer.format("%a %-d %b, %H:%M %Z")).to(eq("Tue 14 Jul, 09:00 CEST"))
+    expect(summer.add_months(6).format("%Z %z")).to(eq("CET +0100"))
+    expect(DateTime.from_unix_secs(1785000000_i64).in_zone(zone("Asia/Kolkata")).abbreviation()).to(eq("IST"))
+    expect(TimeZone.utc().at(local("2026-07-14 09:00")).abbreviation()).to(eq("UTC"))
+    expect(ZonedDateTime.parse("2026-07-14T09:00:00-03:30")!.abbreviation()).to(eq("-03:30"))
+    expect(text_of(ZonedDateTime.parse("14 Jul 2026 09:00 +0545", "%d %b %Y %H:%M %z"))).to(eq("2026-07-14T09:00:00+05:45"))
+    expect(text_of(ZonedDateTime.parse("14 Jul 2026", "%d %b %Y"))).to(eq("\"14 Jul 2026\" has no offset from UTC"))
+  }
+
+  suite.it("is a string in JSON") { _ctx =>
+    times := [zone("Asia/Kathmandu").at(local("2026-07-14 09:00"))]
+    text := json.encode(times)!
+    expect(text).to(eq("[\"2026-07-14T09:00:00+05:45\"]"))
+    expect(json.decode<Array ZonedDateTime>(text)!.read_slot(0) == times.read_slot(0)).to(eq(true))
+    expect(json.decode<ZonedDateTime>("\"yesterday\"") match { case _: Error => "error", case _ => "" }).to(eq("error"))
+    zones := [zone("Europe/Paris"), TimeZone.utc(), TimeZone.fixed(Duration.from_mins(-210))!]
+    expect(json.encode(zones)!).to(eq("[\"Europe/Paris\",\"UTC\",\"-03:30\"]"))
+    expect(json.decode<Array TimeZone>(json.encode(zones)!)! == zones).to(eq(true))
+    expect(json.decode<TimeZone>("\"Nowhere\"") match { case error: Error => error.message(), case _ => "" })
+      .to(eq("$: there is no time zone \"Nowhere\""))
+  }
+}
