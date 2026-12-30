@@ -1,0 +1,46 @@
+package retry
+
+## Retries a flaky operation, waiting longer each time.
+
+import able.time
+import able.time.{Duration}
+
+struct Unavailable { attempt: i64 }
+impl Error for Unavailable {
+  fn message(self: Self) -> String { `unavailable (attempt ${self.attempt})` }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+struct Backoff { attempts: i64, first: Duration, factor: i64 }
+
+## Runs `action` until it succeeds, at most `backoff.attempts` times. Returns
+## the last error when none does.
+fn retry<T>(backoff: Backoff, action: i64 -> !T) -> !T {
+  delay := backoff.first
+  for attempt in 1...backoff.attempts {
+    action(attempt) match {
+      case error: Error => print(`${error.message()}, waiting ${delay}`),
+      case value: T => { return value }
+    }
+    time.sleep(delay)
+    delay = delay * backoff.factor
+  }
+  action(backoff.attempts)
+}
+
+fn main() -> void {
+  backoff := Backoff { attempts: 4, first: Duration.from_millis(1), factor: 3 }
+  answer := retry(backoff) { attempt => if attempt < 3 { Unavailable { attempt } } else { attempt * 14 } }
+  print(answer or { 0 })
+  never: !i64 := retry(backoff) { attempt => Unavailable { attempt } }
+  print(never match { case error: Error => `gave up: ${error.message()}`, case _ => "worked" })
+}
+
+## Prints:
+##   unavailable (attempt 1), waiting 1ms
+##   unavailable (attempt 2), waiting 3ms
+##   42
+##   unavailable (attempt 1), waiting 1ms
+##   unavailable (attempt 2), waiting 3ms
+##   unavailable (attempt 3), waiting 9ms
+##   gave up: unavailable (attempt 4)

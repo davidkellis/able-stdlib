@@ -1,0 +1,70 @@
+package ledger
+
+## A bank ledger: transfers that fail leave the balances alone.
+import able.collections.hash_map.{HashMap}
+import able.collections.array
+
+struct UnknownAccount { name: String }
+struct InsufficientFunds { name: String, balance: i64, wanted: i64 }
+
+impl Error for UnknownAccount {
+  fn message(self: Self) -> String { `no account "${self.name}"` }
+  fn cause(self: Self) -> ?Error { nil }
+}
+impl Error for InsufficientFunds {
+  fn message(self: Self) -> String { `${self.name} has ${self.balance}, needs ${self.wanted}` }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+struct Transfer { from: String, to: String, amount: i64 }
+struct Ledger { balances: HashMap String i64, history: Array Transfer }
+
+methods Ledger {
+  fn new() -> Ledger { Ledger { balances: HashMap.new(), history: [] } }
+
+  fn #deposit(name: String, amount: i64) -> void {
+    #balances.update(name) { b => (b or { 0 }) + amount }
+  }
+
+  fn #balance(name: String) -> !i64 {
+    #balances.get(name) or { return UnknownAccount { name } }
+  }
+
+  fn #transfer(from: String, to: String, amount: i64) -> !void {
+    source := self.balance(from)!
+    target := self.balance(to)!
+    if source < amount { return InsufficientFunds { name: from, balance: source, wanted: amount } }
+    #balances.set(from, source - amount)
+    #balances.set(to, target + amount)
+    #history.push(Transfer { from, to, amount })
+    void
+  }
+}
+
+fn main() -> void {
+  bank := Ledger.new()
+  bank.deposit("ann", 100)
+  bank.deposit("bob", 20)
+  orders := [
+    Transfer { from: "ann", to: "bob", amount: 70 },
+    Transfer { from: "ann", to: "bob", amount: 70 },
+    Transfer { from: "ann", to: "cid", amount: 1 }
+  ]
+  for { from, to, amount } in orders {
+    bank.transfer(from, to, amount) match {
+      case e: InsufficientFunds => print(`declined, ${e.wanted - e.balance} short`),
+      case e: Error => print(`error: ${e.message()}`),
+      case _ => print(`${from} -> ${to}: ${amount}`)
+    }
+  }
+  for { key, value } in bank.balances.sorted_by { entry => entry.key } { print(`${key}: ${value}`) }
+  print(`total ${bank.balances.values().sum()}`)
+}
+
+## Prints:
+##   ann -> bob: 70
+##   declined, 40 short
+##   error: no account "cid"
+##   ann: 30
+##   bob: 90
+##   total 120

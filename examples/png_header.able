@@ -1,0 +1,50 @@
+package png_header
+
+## Reads the header of a PNG image.
+
+import able.collections.array
+import able.encoding.hex
+import able.io.{BytesReader, Reader, decode_utf8}
+
+PIXEL := "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+
+struct Header { width: i64, height: i64, depth: i64, color: String }
+
+struct NotPng { reason: String }
+impl Error for NotPng {
+  fn message(self: Self) -> String { `not a PNG image: ${self.reason}` }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+## The unsigned big-endian number in `bytes`.
+fn number(bytes: Array u8) -> i64 { bytes.fold(0_i64) { total, byte => total * 256 + (byte as i64) } }
+
+fn read_header(bytes: Array u8) -> !Header {
+  if bytes.len() < 26 { return NotPng { reason: "too short" } }
+  if bytes.slice(0, 8)! != [0x89_u8, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] { return NotPng { reason: "wrong signature" } }
+  if decode_utf8(bytes.slice(12, 16)!)! != "IHDR" { return NotPng { reason: "no header" } }
+  Header {
+    width: number(bytes.slice(16, 20)!),
+    height: number(bytes.slice(20, 24)!),
+    depth: bytes[24]!,
+    color: bytes[25]! match {
+      case 0 => "gray",
+      case 2 => "rgb",
+      case 3 => "palette",
+      case 4 => "gray+alpha",
+      case 6 => "rgba",
+      case other => { return NotPng { reason: `color type ${other}` } }
+    }
+  }
+}
+
+fn main() -> !void {
+  { width, height, depth, color } := read_header(hex.decode(PIXEL)!)!
+  print(`${width} x ${height}, ${depth} bits ${color}`)
+  print(read_header(hex.decode("00")!) match { case error: Error => error.message(), case _ => "a PNG" })
+  void
+}
+
+## Prints:
+##   1 x 1, 8 bits rgba
+##   not a PNG image: too short

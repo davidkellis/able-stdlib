@@ -1,0 +1,44 @@
+package scheduler
+
+## Runs jobs by priority, each after the jobs it needs.
+
+import able.collections.array
+import able.collections.hash_map.{HashMap}
+import able.collections.heap.{Heap}
+
+struct Job { name: String, priority: i64, needs: Array String }
+
+## The most urgent job first.
+fn by_urgency(a: Job, b: Job) -> Ordering { b.priority.cmp(a.priority).then(a.name.cmp(b.name)) }
+
+fn schedule(jobs: Array Job) -> Array String {
+  waiting: HashMap String i64 := HashMap.new()
+  ready := Heap.new_with(by_urgency)
+  for job in jobs {
+    waiting.set(job.name, job.needs.len())
+    if job.needs.is_empty() { ready.push(job) }
+  }
+  order: Array String := []
+  while !ready.is_empty() {
+    done := ready.pop()!!
+    order.push(done.name)
+    for job in jobs {
+      if job.needs.contains(done.name) && waiting.update(job.name) { n => (n or { 0 }) - 1 } == 0 { ready.push(job) }
+    }
+  }
+  order
+}
+
+fn main() -> void {
+  jobs := [
+    Job { name: "deploy", priority: 9, needs: ["build", "test"] },
+    Job { name: "docs", priority: 1, needs: [] },
+    Job { name: "build", priority: 5, needs: ["fetch"] },
+    Job { name: "test", priority: 5, needs: ["build"] },
+    Job { name: "fetch", priority: 2, needs: [] }
+  ]
+  print(schedule(jobs).join(" -> "))
+}
+
+## Prints:
+##   fetch -> build -> test -> deploy -> docs

@@ -58,6 +58,7 @@ The names a program writes itself are imported by name:
 | Lazy de-duplication | `distinct`, `distinct_by(key)` | O(1) expected per element; O(distinct) space |
 | Eager transforms (`Enumerable`, keep the collection type) | `map filter filter_map flat_map take drop take_while drop_while chain step_by scan distinct distinct_by` | O(n) elements visited, each added with the target's `extend` (see below) |
 | Eager reshaping (return Arrays) | `enumerate zip chunks windows` | O(n) |
+| Terminal, fallible | `try_map(f: T -> !U) -> !Array U` | O(n); stops at the first error |
 | Terminal | `fold reduce count sum product min max min_by max_by min_with max_with join to_array collect` | O(n) |
 | Searches (stop early) | `find any all position` | O(index of the first match) |
 | Sorting into a new Array | `sorted` (`T: Ord`), `sorted_by(key)`, `sorted_with(compare)` | O(n log n), stable |

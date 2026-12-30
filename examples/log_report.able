@@ -1,0 +1,55 @@
+package log_report
+
+## Finds slow and failing pages in a web server's log.
+
+import able.collections.array
+import able.collections.hash_map
+import able.numbers.parse
+import able.text.format
+import able.text.regex.{Regex}
+import able.text.string
+
+LOG := `2026-12-01T10:00:01 GET /home 200 12ms
+2026-12-01T10:00:02 GET /api/users 200 48ms
+garbage line
+2026-12-01T10:00:03 POST /api/users 500 230ms
+2026-12-01T10:00:05 GET /home 200 9ms
+2026-12-01T10:00:06 GET /api/users 503 1200ms
+2026-12-01T10:01:07 GET /home 304 3ms
+`
+
+struct Hit { path: String, status: i64, millis: i64 }
+
+## The request that `line` records, or nil when it is something else.
+fn parse_hit(pattern: Regex, line: String) -> ?Hit {
+  found := pattern.match(line)!
+  Hit {
+    path: found.group("path")!,
+    status: i64.parse(found.group("status")!) or { return nil },
+    millis: i64.parse(found.group("millis")!) or { return nil }
+  }
+}
+
+fn main() -> !void {
+  pattern := Regex.compile("^\\S+ [A-Z]+ (?P<path>\\S+) (?P<status>\\d{3}) (?P<millis>\\d+)ms$")!
+  lines := LOG.lines()
+  hits := lines.lazy().filter_map { line => parse_hit(pattern, line) }.to_array()
+  print(`${hits.len()} requests, ${lines.len() - hits.len()} other lines`)
+
+  for { key::path, value::visits } in hits.group_by { hit => hit.path }.sorted_by { entry => entry.key } {
+    times := visits.map { hit => hit.millis }
+    errors := visits.count { hit => hit.status >= 500 }
+    mean := times.sum() / times.len()
+    print(`${path.pad_end_chars(12)} n=${visits.len()} errors=${errors} mean=${mean.format_fixed(1)}ms max=${times.max()}ms`)
+  }
+
+  classes := hits.count_by { hit => hit.status // 100 }.sorted_by { entry => entry.key }
+  print(classes.map { entry => `${entry.key}xx: ${entry.value}` }.join(", "))
+  void
+}
+
+## Prints:
+##   6 requests, 1 other lines
+##   /api/users   n=3 errors=2 mean=492.7ms max=1200ms
+##   /home        n=3 errors=0 mean=8.0ms max=12ms
+##   2xx: 3, 3xx: 1, 5xx: 2

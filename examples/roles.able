@@ -1,0 +1,38 @@
+package roles
+
+## Who may do what: set operations over roles.
+
+import able.collections.array
+import able.collections.hash_map
+import able.collections.hash_set.{HashSet}
+
+ROLES := #{
+  "reader": ["read"],
+  "editor": ["read", "write", "publish"],
+  "admin": ["read", "write", "delete", "invite"]
+}
+
+fn rights(roles: Array String) -> HashSet String {
+  roles.lazy().flat_map { role => ROLES.get(role) or { [] } }.collect()
+}
+
+fn show(label: String, names: HashSet String) -> void { print(`${label}: ${names.sorted().join(", ")}`) }
+
+fn main() -> void {
+  editor := rights(["editor"])
+  admin := rights(["admin"])
+  show("both", editor.intersection(admin))
+  show("either", editor.union(admin))
+  show("only admins", admin.difference(editor))
+  show("not shared", editor.symmetric_difference(admin))
+  print(rights(["reader"]).is_subset(editor))
+  print(rights(["reader", "editor"]) == editor)
+}
+
+## Prints:
+##   both: read, write
+##   either: delete, invite, publish, read, write
+##   only admins: delete, invite
+##   not shared: delete, invite, publish
+##   true
+##   true

@@ -150,6 +150,28 @@ methods TomlTable {
   ## The bool for `key`. O(n).
   fn bool(self: Self, key: String) -> !bool { as_bool(self.get(key), key_place(key)) }
 
+  ## The string for `key`, or `fallback` when the key is missing. This and
+  ## the accessors below still return TomlError for a value of another type,
+  ## so a mistyped setting is not silently ignored. O(n).
+  fn string_or(self: Self, key: String, fallback: String) -> !String {
+    if self.get(key) == nil { fallback } else { self.string(key) }
+  }
+
+  ## The integer for `key`, or `fallback` when the key is missing. O(n).
+  fn integer_or(self: Self, key: String, fallback: i64) -> !i64 {
+    if self.get(key) == nil { fallback } else { self.integer(key) }
+  }
+
+  ## The number for `key`, or `fallback` when the key is missing. O(n).
+  fn number_or(self: Self, key: String, fallback: f64) -> !f64 {
+    if self.get(key) == nil { fallback } else { self.number(key) }
+  }
+
+  ## The bool for `key`, or `fallback` when the key is missing. O(n).
+  fn bool_or(self: Self, key: String, fallback: bool) -> !bool {
+    if self.get(key) == nil { fallback } else { self.bool(key) }
+  }
+
   ## The instant for `key`, in UTC, from a date-time with an offset. The
   ## local dates and times are not instants: match on `get`. O(n).
   fn datetime(self: Self, key: String) -> !DateTime { as_datetime(self.get(key), key_place(key)) }
@@ -159,10 +181,8 @@ methods TomlTable {
 
   ## The tables of the array for `key`, which `[[key]]` headers write. O(n).
   fn tables(self: Self, key: String) -> !Array TomlTable {
-    found := self.array(key)!
-    tables: Array TomlTable := []
-    for index in 0...found.len() { tables.push(found.table(index)!) }
-    tables
+    array := self.array(key)!
+    (0...array.len()).try_map { index => array.table(index) }
   }
 
   ## The table for `key`. O(n).

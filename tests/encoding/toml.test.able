@@ -296,4 +296,15 @@ describe("able.encoding.toml writing") { suite =>
     expect(widths).to(eq([2_i64, 4_i64]))
     expect(toml.parse("size = [1]")!!.tables("size") match { case error: Error => error.message(), case _ => "" }).to(eq("TOML: index 0 is an integer, expected a table"))
   }
+
+  suite.it("falls back for missing keys only") { _ctx =>
+    doc := toml.parse("port = 80\nname = \"x\"\nratio = 2\non = true")!!
+    expect(doc.integer_or("port", 1)!!).to(eq(80_i64))
+    expect(doc.integer_or("prot", 1)!!).to(eq(1_i64))
+    expect(doc.string_or("name", "y")!!).to(eq("x"))
+    expect(doc.string_or("nick", "y")!!).to(eq("y"))
+    expect(doc.number_or("ratio", 0.5)!!).to(eq(2.0))
+    expect(doc.bool_or("off", false)!!).to(eq(false))
+    expect(doc.integer_or("name", 1) match { case error: Error => error.message(), case _ => "" }).to(eq("TOML: key \"name\" is a string, expected an integer"))
+  }
 }

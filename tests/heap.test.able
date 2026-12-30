@@ -27,4 +27,14 @@ describe("Heap") { suite =>
     expect(heap.peek()).to(eq("a"))
     expect(heap.len()).to(eq(3))
   }
+
+  suite.it("gives values in an order of its own") { _ctx =>
+    heap: Heap i64 := Heap.new_with { a, b => b.cmp(a) }
+    for n in [3_i64, 9, 1, 7, 9, 2] { heap.push(n) }
+    expect(heap.sorted().join(" ")).to(eq("1 2 3 7 9 9"))
+    popped: Array i64 := []
+    while !heap.is_empty() { popped.push(heap.pop()!!) }
+    expect(popped.join(" ")).to(eq("9 9 7 3 2 1"))
+    expect(heap.pop()).to(be_nil())
+  }
 }

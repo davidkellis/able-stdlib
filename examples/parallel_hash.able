@@ -1,0 +1,32 @@
+package parallel_hash
+
+## Hashes files in parallel; a file that cannot be read does not stop the rest.
+
+import able.collections.array
+import able.concurrency.{parallel_map}
+import able.crypto.sha256
+import able.fs
+import able.io.temp
+import able.text.string
+
+fn main() -> !void {
+  temp.with_dir { dir =>
+    for n in 1..4 { fs.write_text(dir / `f${n}.txt`, "x".repeat(n))! }
+
+    names := ["f1.txt", "f2.txt", "missing.txt", "f3.txt", "f4.txt"]
+    digests := parallel_map(names, 3) { name => sha256.hex(fs.read_bytes(dir / name)!) }
+    for { first::name, second::digest } in names.zip(digests) {
+      digest match {
+        case hash: String => print(`${name}: ${hash.substring_chars(0, 12)}`),
+        case error: Error => print(`${name}: failed`)
+      }
+    }
+  }
+}
+
+## Prints:
+##   f1.txt: 2d711642b726
+##   f2.txt: 5dde896887f6
+##   missing.txt: failed
+##   f3.txt: cd2eb0837c9b
+##   f4.txt: 2481a63c85a6

@@ -1,0 +1,58 @@
+package sync
+
+## Makes one directory tree like another, telling what it does.
+
+import able.collections.array
+import able.collections.hash_map
+import able.collections.hash_set.{HashSet}
+import able.crypto.sha256
+import able.fs
+import able.io.path.{Path}
+import able.io.temp
+
+## The files below `root`, relative to it.
+fn files(root: Path) -> !HashSet Path {
+  HashSet.from(fs.walk(root)!.filter { entry => entry.is_file }.map { entry => entry.path.relative_to(root) })
+}
+
+fn same_contents(a: Path, b: Path) -> !bool {
+  fs.stat(a)!.size == fs.stat(b)!.size && sha256.hex(fs.read_bytes(a)!) == sha256.hex(fs.read_bytes(b)!)
+}
+
+fn sync(source: Path, target: Path) -> !void {
+  wanted := files(source)!
+  present := files(target)!
+  for file in present.difference(wanted).sorted() {
+    print(`delete ${file}`)
+    fs.remove(target.join(file))!
+  }
+  for file in wanted.sorted() {
+    if present.contains(file) && same_contents(source.join(file), target.join(file))! { continue }
+    print(`${if present.contains(file) { "update" } else { "create" }} ${file}`)
+    fs.copy_file(source.join(file), target.join(file), fs.CopyOptions { overwrite: true })!
+  }
+  void
+}
+
+fn main() -> !void {
+  temp.with_dir { dir =>
+    source := dir / "source"
+    target := dir / "target"
+    make_dirs := fs.WriteOptions { create_dirs: true }
+    fs.write_text(source / "a.txt", "one", make_dirs)!
+    fs.write_text(source / "deep" / "b.txt", "two", make_dirs)!
+    fs.write_text(source / "same.txt", "same", make_dirs)!
+    fs.write_text(target / "a.txt", "old", make_dirs)!
+    fs.write_text(target / "gone.txt", "", make_dirs)!
+    fs.write_text(target / "same.txt", "same", make_dirs)!
+    sync(source, target)!
+    print("again")
+    sync(source, target)!
+  }
+}
+
+## Prints:
+##   delete gone.txt
+##   update a.txt
+##   create deep/b.txt
+##   again

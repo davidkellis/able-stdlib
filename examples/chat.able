@@ -1,0 +1,52 @@
+package chat
+
+## A chat room: members send lines, a room task passes them to everybody.
+
+import able.collections.array
+import able.concurrency.{Channel, join_all}
+
+struct Message { from: String, text: String }
+
+struct Room { messages: Channel Message, members: Array (Channel Message) }
+
+methods Room {
+  fn new() -> Room { Room { messages: Channel.new(16), members: [] } }
+
+  fn #join() -> Channel Message {
+    inbox: Channel Message := Channel.new(16)
+    #members.push(inbox)
+    inbox
+  }
+
+  ## Passes messages on until the room closes.
+  fn #run() -> void {
+    for message in #messages {
+      for inbox in #members { inbox.send(message) }
+    }
+    for inbox in #members { inbox.close() }
+  }
+}
+
+fn main() -> !void {
+  room := Room.new()
+  names := ["ann", "bob", "cid"]
+  readers := names.map { name =>
+    inbox := room.join()
+    spawn {
+      heard := inbox.lazy().filter { message => message.from != name }.map { message => `${message.from}: ${message.text}` }
+      `${name} heard ${heard.sorted().join(", ")}`
+    }
+  }
+  serving := spawn { room.run() }
+  writers := names.map { name => spawn { room.messages.send(Message { from: name, text: `hi from ${name}` }) } }
+  join_all(writers)!
+  room.messages.close()
+  serving.value()!
+  for line in join_all(readers)! { print(line) }
+  void
+}
+
+## Prints:
+##   ann heard bob: hi from bob, cid: hi from cid
+##   bob heard ann: hi from ann, cid: hi from cid
+##   cid heard ann: hi from ann, bob: hi from bob

@@ -1,0 +1,53 @@
+package invoice
+
+## An invoice: exact money, aligned columns, taxes rounded to the cent.
+
+import able.collections.array
+import able.text.format
+import able.text.string
+
+struct Money { cents: i64 }
+
+derive Eq, Ord for Money
+impl Add Money Money for Money { fn add(self: Self, other: Money) -> Money { Money { cents: self.cents + other.cents } } }
+impl Mul i64 Money for Money { fn mul(self: Self, count: i64) -> Money { Money { cents: self.cents * count } } }
+impl Display for Money {
+  fn to_string(self: Self) -> String { `$${(self.cents // 100).format("%,d")}.${(self.cents % 100).format("%02d")}` }
+}
+
+methods Money {
+  fn percent(self: Self, rate: i64) -> Money { Money { cents: (self.cents * rate + 50) // 100 } }
+}
+
+struct Line { what: String, count: i64, price: Money }
+
+methods Line { fn total(self: Self) -> Money { self.price * self.count } }
+
+fn row(cells: Array String) -> void {
+  [what, count, price, total] := cells else { return }
+  print(`${what.pad_end_chars(12)}${count.pad_start_chars(6)}${price.pad_start_chars(12)}${total.pad_start_chars(14)}`)
+}
+
+fn main() -> void {
+  lines := [
+    Line { what: "Desk", count: 12, price: Money { cents: 189_95 } },
+    Line { what: "Lamp", count: 40, price: Money { cents: 24_50 } },
+    Line { what: "Screw", count: 1000, price: Money { cents: 3 } }
+  ]
+  row(["Item", "Count", "Price", "Total"])
+  for line in lines { row([line.what, `${line.count}`, `${line.price}`, `${line.total()}`]) }
+  net := lines.fold(Money { cents: 0 }) { sum, line => sum + line.total() }
+  tax := net.percent(19)
+  for { first::label, second::amount } in ["Net", "Tax 19%", "To pay"].zip([net, tax, net + tax]) {
+    row([label, "", "", `${amount}`])
+  }
+}
+
+## Prints:
+##   Item         Count       Price         Total
+##   Desk            12     $189.95     $2,279.40
+##   Lamp            40      $24.50       $980.00
+##   Screw         1000       $0.03        $30.00
+##   Net                                $3,289.40
+##   Tax 19%                              $624.99
+##   To pay                             $3,914.39

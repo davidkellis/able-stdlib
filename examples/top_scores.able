@@ -1,0 +1,36 @@
+package top_scores
+
+## The best few of many: by sorting, and with a heap that keeps only those.
+
+import able.collections.array
+import able.collections.heap.{Heap}
+import able.random.{Random}
+
+struct Score { player: String, points: i64 }
+
+derive Eq for Score
+impl Ord for Score {
+  fn cmp(self: Self, other: Self) -> Ordering { self.points.cmp(other.points).then(other.player.cmp(self.player)) }
+  fn partial_cmp(self: Self, other: Self) -> Ordering { self.cmp(other) }
+}
+
+fn best(scores: Iterable Score, count: i64) -> Array Score {
+  heap: Heap Score := Heap.new()
+  for score in scores {
+    heap.push(score)
+    if heap.len() > count { heap.pop() }
+  }
+  heap.sorted_with { a, b => b.cmp(a) }
+}
+
+fn main() -> void {
+  random := Random.seeded(7)
+  scores := (1..1000).lazy().map { n => Score { player: `p${n}`, points: random.int_in(0, 500) } }.to_array()
+  sorted := scores.sorted_with { a, b => b.cmp(a) }.take(3)
+  print(best(scores, 3) == sorted)
+  print(sorted.all { score => score.points > 490 })
+}
+
+## Prints:
+##   true
+##   true

@@ -3,6 +3,7 @@ package sorted_specs
 import able.collections.array
 import able.collections.hash_map
 import able.core.interfaces.{Equal, Greater, Less}
+import able.core.errors.{IndexError}
 import able.spec.*
 import able.text.string
 
@@ -54,5 +55,11 @@ describe("sorted copies and counts") { suite =>
     expect([1, 2, 3].join(", ")).to(eq("1, 2, 3"))
     expect(["\u{e9}", "", "\u{1f600}"].join("-")).to(eq("\u{e9}--\u{1f600}"))
     expect(Array.new().filter { text: String => true }.join("-")).to(eq(""))
+  }
+
+  suite.it("maps until the first error") { _ctx =>
+    halve := fn(n: i64) -> !i64 { if n % 2 == 0 { n // 2 } else { IndexError { index: n, length: 0 } } }
+    expect([2_i64, 4, 6].try_map(halve)!!).to(eq([1_i64, 2, 3]))
+    expect([2_i64, 3, 5].try_map(halve) match { case IndexError { index } => index, case _ => 0 }).to(eq(3_i64))
   }
 }

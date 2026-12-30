@@ -1,0 +1,63 @@
+package crawler
+
+## Crawls a small web site, at most a few pages at a time, politely.
+
+import able.collections.array
+import able.collections.hash_set.{HashSet}
+import able.concurrency.{Ticker, parallel_map}
+import able.net.{SocketAddr}
+import able.net.http.{Client, Response, Router, Server}
+import able.text.regex.{Regex}
+import able.text.string
+import able.time.{Duration}
+
+PAGES := #{
+  "/": "<a href='/a'>A</a> <a href='/b'>B</a>",
+  "/a": "<a href='/b'>B</a> <a href='/c'>C</a>",
+  "/b": "<a href='/'>home</a> <a href='/gone'>old</a>",
+  "/c": "the end"
+}
+
+fn serve() -> !Server {
+  router := Router.new()
+  for { key::path, value::body } in PAGES { router.get(path) { _ => Response.text(200, body) } }
+  Server.bind(SocketAddr.localhost(0)) { request => router.handle(request) }
+}
+
+fn links(html: String) -> Array String {
+  Regex.compile("href='(?P<target>[^']*)'")!!.find_all(html).filter_map { found => found.group("target") }.to_array()
+}
+
+fn main() -> !void {
+  server := serve()!
+  serving := spawn { server.serve() }
+  base := `http://${server.local_addr()}`
+  client := Client.new()
+  ticks := Ticker.new(Duration.from_millis(10))
+
+  seen := HashSet.from(["/"])
+  frontier := ["/"]
+  while !frontier.is_empty() {
+    pages := parallel_map(frontier, 4) { path =>
+      ticks.ticks.receive()
+      client.get(base + path)
+    }
+    found: Array String := []
+    for { first::path, second::page } in frontier.zip(pages) {
+      response := page!
+      print(`${response.status} ${path}`)
+      if response.status == 200 { found.push_all(links(response.body_text()!)) }
+    }
+    frontier = found.filter { path => seen.add(path) }
+  }
+  ticks.stop()
+  server.close()!
+  serving.value()!
+}
+
+## Prints:
+##   200 /
+##   200 /a
+##   200 /b
+##   200 /c
+##   404 /gone

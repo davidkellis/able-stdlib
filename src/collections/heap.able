@@ -1,122 +1,100 @@
 package heap
-import able.kernel.{Array}
-import able.collections.array
-import able.core.interfaces.{Ord, Less, Greater, Default, Extend}
-import able.core.iteration.{Iterable}
 
-## A mutable binary min-heap on an Array: `pop` and `peek` give the smallest
-## value. `push` is O(log n) (amortized: the array may grow), `pop` O(log n),
-## `peek` and `len` O(1), `from` O(n). Iteration is not offered; pop
-## repeatedly for sorted order. Requires Ord.
-struct Heap T where T: Ord {
-  data: Array T
+import able.collections.array
+import able.core.interfaces.{Default, Extend, Less, Ord, Ordering}
+import able.kernel.{Array}
+
+## A mutable binary heap on an Array: `pop` and `peek` give the smallest
+## value, or the first one in the order given to `new_with`. `push` is
+## O(log n) (amortized: the array may grow), `pop` O(log n), `peek` and `len`
+## O(1), `from` O(n). Iterating visits the values in no particular order; pop
+## repeatedly for sorted order.
+struct Heap T {
+  data: Array T,
+  compare: (T, T) -> Ordering
 }
 
-methods Heap T where T: Ord {
+methods Heap T {
+  ## An empty heap that gives the smallest value first. O(1).
+  fn new() -> Heap T where T: Ord { Heap.new_with { a, b => a.cmp(b) } }
+
+  ## An empty heap that gives values in the order of `compare`. The highest
+  ## priority first: `Heap.new_with { a, b => b.priority.cmp(a.priority) }`.
   ## O(1).
-  fn new() -> Heap T {
-    Heap { data: Array.new() }
-  }
+  fn new_with(compare: (T, T) -> Ordering) -> Heap T { Heap T { data: Array.new(), compare } }
 
   ## A heap of `items`, built bottom-up in O(n).
-  fn from(items: Iterable T) -> Heap T {
-    data: Array T := Array.new()
-    for item in items { data.push(item) }
-    result := Heap { data: data }
-    index := (data.len() // 2) - 1
+  fn from(items: Iterable T) -> Heap T where T: Ord {
+    heap: Heap T := Heap.new()
+    heap.data = items.to_array()
+    index := heap.data.len() // 2 - 1
     while index >= 0 {
-      result.bubble_down(index)
+      heap.sift_down(index)
       index = index - 1
     }
-    result
+    heap
   }
 
   ## O(1).
   fn len(self: Self) -> i64 { self.data.len() }
 
   ## O(1).
-  fn is_empty(self: Self) -> bool { self.data.len() == 0 }
+  fn is_empty(self: Self) -> bool { self.data.is_empty() }
 
-  ## The smallest value. O(1).
-  fn peek(self: Self) -> ?T {
-    self.data.get(0)
-  }
+  ## The first value; nil when there is none. O(1).
+  fn peek(self: Self) -> ?T { self.data.first() }
 
   ## Amortized O(log n).
   fn push(self: Self, value: T) -> void {
     self.data.push(value)
-    self.bubble_up(self.data.len() - 1)
+    self.sift_up(self.data.len() - 1)
   }
 
-  ## Removes and returns the smallest value. O(log n).
+  ## Removes and returns the first value; nil when there is none. O(log n).
   fn pop(self: Self) -> ?T {
-    if self.data.len() == 0 { return nil }
-    result := self.data.get(0)
-    tail_index := self.data.len() - 1
-    last := self.data.get(tail_index)
-    self.data.pop()
-    if self.data.len() > 0 {
-      self.data.write_slot(0, last!)
-      self.bubble_down(0)
+    first := self.data.first()!
+    last := self.data.pop()!
+    if !self.data.is_empty() {
+      self.data.write_slot(0, last)
+      self.sift_down(0)
     }
-    result
+    first
   }
 
-  fn bubble_up(self: Self, index: i64) -> void {
-    position := index
+  ## Moves the value at `start` up until its parent comes before it.
+  private fn sift_up(self: Self, start: i64) -> void {
+    value := self.data.read_slot(start)
+    index := start
+    while index > 0 {
+      parent := (index - 1) // 2
+      if !self.before(value, self.data.read_slot(parent)) { break }
+      self.data.write_slot(index, self.data.read_slot(parent))
+      index = parent
+    }
+    self.data.write_slot(index, value)
+  }
+
+  ## Moves the value at `start` down until it comes before its children.
+  private fn sift_down(self: Self, start: i64) -> void {
+    count := self.data.len()
+    value := self.data.read_slot(start)
+    index := start
     loop {
-      if position == 0 { break }
-      parent := (position - 1) // 2
-      current := self.data.get(position) or{err=>raise err}
-      parent_value := self.data.get(parent) or{err=>raise err}
-      if Heap.compare_values(current, parent_value) >= 0 { break }
-      self.data.write_slot(position, parent_value)
-      self.data.write_slot(parent, current)
-      position = parent
+      child := 2 * index + 1
+      if child >= count { break }
+      if child + 1 < count && self.before(self.data.read_slot(child + 1), self.data.read_slot(child)) { child = child + 1 }
+      if !self.before(self.data.read_slot(child), value) { break }
+      self.data.write_slot(index, self.data.read_slot(child))
+      index = child
     }
+    self.data.write_slot(index, value)
   }
 
-  fn bubble_down(self: Self, index: i64) -> void {
-    position := index
-    size := self.data.len()
-    loop {
-      left := (position * 2) + 1
-      right := left + 1
-      smallest := position
+  private fn before(self: Self, a: T, b: T) -> bool { (self.compare)(a, b) == Less {} }
+}
 
-      if left < size {
-        left_value := self.data.get(left) or{err=>raise err}
-        smallest_value := self.data.get(smallest) or{err=>raise err}
-        if Heap.compare_values(left_value, smallest_value) < 0 {
-          smallest = left
-        }
-      }
-
-      if right < size {
-        right_value := self.data.get(right) or{err=>raise err}
-        smallest_value := self.data.get(smallest) or{err=>raise err}
-        if Heap.compare_values(right_value, smallest_value) < 0 {
-          smallest = right
-        }
-      }
-
-      if smallest == position { break }
-
-      index_value := self.data.get(position) or{err=>raise err}
-      smallest_value := self.data.get(smallest) or{err=>raise err}
-      self.data.write_slot(position, smallest_value)
-      self.data.write_slot(smallest, index_value)
-      position = smallest
-    }
-  }
-
-  fn compare_values(a: T, b: T) -> i32 {
-    a.cmp(b) match {
-      case _: Less => -1,
-      case _: Greater => 1,
-      case _ => 0
-    }
-  }
+impl Iterable T for Heap T {
+  fn iterator(self: Self) -> (Iterator T) { self.data.iterator() }
 }
 
 impl Default for Heap T where T: Ord {

@@ -64,7 +64,8 @@ fields that need it and ends rows with CRLF, as RFC 4180 asks; set `newline:
 `toml.parse` turns a TOML 1.0 document into a `TomlTable`. The typed
 accessors `string`, `integer`, `number`, `bool`, `datetime`, `array` and
 `table` (and `tables` for `[[name]]` sections) return an error for a missing or mistyped value; arrays have the same
-ones, by index:
+ones, by index. `string_or`, `integer_or`, `number_or` and `bool_or` take a
+fallback for a missing key and still refuse a mistyped value:
 
 ```able
 import able.encoding.toml
@@ -76,7 +77,7 @@ fn main() -> !void {
   print(`${doc.string("name")!}, ${doc.datetime("released")!}`)
   print(`${server.string("host")!}:${server.array("ports")!.integer(0)!}`)
 
-  timeout := server.number("timeout") or { 2.5 }
+  timeout := server.number_or("timeout", 2.5)!
   print(`timeout ${timeout}`)
 
   print(server.integer("host") match { case error: Error => error.message(), case n: i64 => `${n}` })

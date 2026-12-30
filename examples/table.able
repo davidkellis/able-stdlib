@@ -1,0 +1,47 @@
+package table
+
+## Prints a table whose long column is wrapped.
+
+import able.collections.array
+import able.text.format
+import able.text.string
+
+struct Item { name: String, price: f64, about: String }
+
+ABOUT_WIDTH := 24
+
+fn main() -> void {
+  items := [
+    Item { name: "Kettle", price: 24.5, about: "Boils one and a half litres of water in about three minutes" },
+    Item { name: "Mug", price: 6.0, about: "Holds the tea" },
+    Item { name: "Grand piano", price: 12_800.0, about: "Too large for most kitchens, but nobody has complained so far" }
+  ]
+  name_width := items.map { item => item.name.len_chars() }.max() or { 0 }
+  rule := `+-${"-".repeat(name_width)}-+-${"-".repeat(10)}-+-${"-".repeat(ABOUT_WIDTH)}-+`
+  row := fn(name: String, price: String, about: String) -> void {
+    print(`| ${name.pad_end_chars(name_width)} | ${price.pad_start_chars(10)} | ${about.pad_end_chars(ABOUT_WIDTH)} |`)
+  }
+
+  print(rule)
+  row("Name", "Price", "About")
+  print(rule)
+  for { name, price, about } in items {
+    [first, ...rest] := about.wrap(ABOUT_WIDTH) else { continue }
+    row(name, price.format("%,.2f"), first)
+    for line in rest { row("", "", line) }
+  }
+  print(rule)
+}
+
+## Prints:
+##   +-------------+------------+--------------------------+
+##   | Name        |      Price | About                    |
+##   +-------------+------------+--------------------------+
+##   | Kettle      |      24.50 | Boils one and a half     |
+##   |             |            | litres of water in about |
+##   |             |            | three minutes            |
+##   | Mug         |       6.00 | Holds the tea            |
+##   | Grand piano |  12,800.00 | Too large for most       |
+##   |             |            | kitchens, but nobody has |
+##   |             |            | complained so far        |
+##   +-------------+------------+--------------------------+
