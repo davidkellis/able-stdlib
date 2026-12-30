@@ -54,7 +54,7 @@ fn quantile(values: Iterable f64, share: f64) -> ?f64 { quantiles(values, [share
 ## Several quantiles for the price of one:
 ## `stats.quantiles(times, [0.5, 0.95, 0.99])`.
 fn quantiles(values: Iterable f64, shares: Array f64) -> ?Array f64 {
-  sorted := values.sorted_with { a, b => a.partial_cmp(b) }
+  sorted := values.sorted()
   if sorted.is_empty() { return nil }
   shares.map { share => at_share(sorted, share) }
 }

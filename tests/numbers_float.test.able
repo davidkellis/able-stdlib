@@ -2,6 +2,7 @@ package numbers_float_specs
 
 import able.collections.array
 import able.collections.hash_map.{HashMap}
+import able.collections.tree_map.{TreeMap}
 import able.spec.*
 import able.numbers.float.*
 import able.numbers.bounds.*
@@ -57,6 +58,28 @@ describe("numeric bounds") { suite =>
     expect(f32.max_value()).to(eq(3.4028235e38_f32))
     expect(widest(1_u16)).to(eq(65535_u16))
     expect(widest(0_i32)).to(eq(2147483647))
+  }
+}
+
+describe("the order of floats") { suite =>
+  numbers := [2.5, f64.nan(), -1.0, f64.infinity(), 0.0, f64.neg_infinity()]
+  text := { items: Array f64 => items.map { n => n.to_string() } }
+
+  suite.it("sorts with NaN last") { _ctx =>
+    expect(text(numbers.sorted())).to(eq(["-inf", "-1.0", "0.0", "2.5", "inf", "NaN"]))
+    expect(text(numbers.sorted_by { n => -n })).to(eq(["inf", "2.5", "0.0", "-1.0", "-inf", "NaN"]))
+    expect([1.5_f32, 0.5_f32].min()).to(eq(0.5_f32))
+    expect(numbers.min()).to(eq(f64.neg_infinity()))
+    expect((numbers.max() or { 0.0 }).is_nan()).to(eq(true))
+  }
+
+  suite.it("orders the keys of a TreeMap") { _ctx =>
+    found: TreeMap f64 String := TreeMap.new()
+    for n in numbers { found[n] = n.to_string() }
+    found[-0.0] = "zero"
+    expect(found.len()).to(eq(6))
+    expect(found.get(0.0)).to(eq("zero"))
+    expect(found.get(f64.nan())).to(eq("NaN"))
   }
 }
 
