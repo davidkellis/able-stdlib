@@ -222,6 +222,16 @@ describe("able.net.tls connections") { suite =>
     }
   }
 
+  suite.it("can do without the usual roots") { _ =>
+    with_echo("ec") { port =>
+      only := TlsOptions { ...trusting()!, usual_roots: false }
+      expect(kind_of(TlsStream.connect_with("localhost", port, only))).to(eq("connected"))
+      expect(kind_of(TlsStream.connect_with("localhost", port, TlsOptions { ...only, extra_roots: [] }))).to(eq("not trusted"))
+      expect(kind_of(TlsStream.connect_with("localhost", port, TlsOptions { ...only, extra_roots: certificates("alone")! }))).to(eq("not trusted"))
+      void
+    }
+  }
+
   suite.it("checks less only when that is asked for") { _ =>
     any_host := TlsOptions { ...trusting()!, verification: DangerouslyIgnoreHostName }
     anyone := TlsOptions { ...TlsOptions.default(), verification: DangerouslyTrustAnyone }
@@ -495,9 +505,16 @@ describe("able.net.tls trouble") { suite =>
   }
 
   suite.it("goes on encrypted on a connection that began without") { _ =>
-    listener := TlsListener.bind(SocketAddr.localhost(0), identity("ec")!)!
+    listener := TcpListener.bind(SocketAddr.localhost(0))!
+    own := identity("ec")!
+    spawn {
+      tcp := listener.accept()!
+      if String.from_bytes(tcp.read(8)!)! == "STARTTLS" { tcp.write_string("OK")! }
+      echo(TlsStream.upgrade_server(tcp, own, TlsListenerOptions.default())!)
+    }
     tcp := TcpStream.connect(listener.local_addr())!
-    spawn { echo(listener.accept()!) }
+    tcp.write_string("STARTTLS")!
+    expect(tcp.read(2)!.len()).to(eq(2))
     stream := TlsStream.upgrade(tcp, "localhost", trusting()!)!
     expect(round_trip(stream, "secret")!).to(eq("secret"))
     listener.close()

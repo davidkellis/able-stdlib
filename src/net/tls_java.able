@@ -114,7 +114,8 @@ final class AbleTlsSocket extends AbleSocketOver {
     for (Throwable cause = error; cause != null; cause = cause.getCause()) {
       if (cause instanceof java.net.SocketTimeoutException timeout) return timeout;
       if (cause instanceof java.net.SocketException broken && !(error instanceof javax.net.ssl.SSLHandshakeException)) return broken;
-      if (cause instanceof java.security.cert.CertificateException) return distrust(cause);
+      // The latter when no root at all is trusted.
+      if (cause instanceof java.security.cert.CertificateException || cause instanceof java.security.InvalidAlgorithmParameterException) return distrust(cause);
     }
     if (!(error instanceof javax.net.ssl.SSLException)) return error;
     if (greets || error instanceof javax.net.ssl.SSLHandshakeException) {
@@ -134,7 +135,7 @@ final class AbleTlsSocket extends AbleSocketOver {
     for (Throwable cause = reason; cause != null; cause = cause.getCause()) {
       if (cause instanceof java.security.cert.CertificateExpiredException) why = " has expired: " + cause.getMessage();
       else if (cause instanceof java.security.cert.CertificateNotYetValidException) why = " is not valid yet: " + cause.getMessage();
-      else if (cause instanceof java.security.cert.CertPathBuilderException) why = " is not trusted: no trusted root vouches for it";
+      else if (cause instanceof java.security.cert.CertPathBuilderException || cause instanceof java.security.InvalidAlgorithmParameterException) why = " is not trusted: no trusted root vouches for it";
     }
     return new AbleNet.Failure("CertificateNotTrusted", whose + why, reason);
   }

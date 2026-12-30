@@ -105,16 +105,16 @@ private fn ders_of(certificates: Array Certificate) -> Array (Array u8) {
   ders
 }
 
-## The host's settings (a Java SSLContext) for clients that trust the usual
-## roots and `extra_roots`; `able.net.http` uses it too. Contexts that are alike are shared, and with them
+## The host's settings (a Java SSLContext) for clients that trust
+## `extra_roots` and, if asked, the usual ones; `able.net.http` uses it too. Contexts that are alike are shared, and with them
 ## the sessions that make a second connection to a server faster.
-fn client_context(extra_roots: Array Certificate, identity: ?Identity, verification: Verification) -> IoHandle {
+fn client_context(extra_roots: Array Certificate, usual_roots: bool, identity: ?Identity, verification: Verification) -> IoHandle {
   checks := verification match {
     case _: VerifyFully => 0,
     case _: DangerouslyIgnoreHostName => 1,
     case _: DangerouslyTrustAnyone => 2
   }
-  tls_client_context(ders_of(extra_roots), identity_handle(identity), checks)
+  tls_client_context(ders_of(extra_roots), usual_roots, identity_handle(identity), checks)
 }
 
 private fn server_context(own: Identity, client_roots: Array Certificate) -> IoHandle {
@@ -313,22 +313,22 @@ final class AbleTrust {
     @Override public java.security.cert.X509Certificate[] getAcceptedIssuers() { return new java.security.cert.X509Certificate[0]; }
   }
 
-  private record ClientKey(java.util.List<java.security.cert.X509Certificate> roots, Object identity, int checks) {}
+  private record ClientKey(java.util.List<java.security.cert.X509Certificate> roots, boolean usual, Object identity, int checks) {}
 
   // The clients of a program differ little; the least recently used go first.
   private static final java.util.LinkedHashMap<ClientKey, javax.net.ssl.SSLContext> clients = new java.util.LinkedHashMap<>(16, 0.75f, true) {
     @Override protected boolean removeEldestEntry(java.util.Map.Entry<ClientKey, javax.net.ssl.SSLContext> eldest) { return size() > 16; }
   };
 
-  static Object client(byte[][] roots, Object identity, int checks) throws Exception {
-    ClientKey wanted = new ClientKey(java.util.List.of(certificates(roots)), identity, checks);
+  static Object client(byte[][] roots, boolean usual, Object identity, int checks) throws Exception {
+    ClientKey wanted = new ClientKey(java.util.List.of(certificates(roots)), usual, identity, checks);
     synchronized (clients) {
       javax.net.ssl.SSLContext known = clients.get(wanted);
       if (known != null) return known;
       javax.net.ssl.X509ExtendedTrustManager trust = null;
       if (checks < 2) {
-        trust = trusting(null);
-        if (roots.length > 0) {
+        trust = trusting(usual ? null : wanted.roots());
+        if (usual && roots.length > 0) {
           java.util.List<java.security.cert.X509Certificate> all = new java.util.ArrayList<>(wanted.roots());
           all.addAll(java.util.List.of(trust.getAcceptedIssuers()));
           trust = trusting(all);
@@ -358,8 +358,8 @@ extern java fn tls_identity_pkcs12(bytes: Array u8, password: String) -> !IoHand
 extern java fn tls_identity_certificates(identity: IoHandle) -> Array (Array u8) {
   return AbleTrust.encoded(((AbleTrust.Identity) identity).chain());
 }
-extern java fn tls_client_context(roots: Array (Array u8), identity: ?IoHandle, checks: i32) -> IoHandle {
-  return AbleTrust.client(roots, identity, checks);
+extern java fn tls_client_context(roots: Array (Array u8), usual: bool, identity: ?IoHandle, checks: i32) -> IoHandle {
+  return AbleTrust.client(roots, usual, identity, checks);
 }
 extern java fn tls_server_context(identity: IoHandle, client_roots: Array (Array u8)) -> IoHandle {
   return AbleTrust.server(identity, client_roots);

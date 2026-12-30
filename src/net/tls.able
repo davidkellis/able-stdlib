@@ -31,6 +31,9 @@ struct TlsOptions {
   ## Trusted besides the usual roots, such as the root of a company. The
   ## certificate of a server that vouches for itself works as well.
   extra_roots: Array Certificate,
+  ## Whether the usual roots are trusted. Without them only a server that
+  ## `extra_roots` vouch for is accepted.
+  usual_roots: bool,
   ## Shown to a server that asks who the client is.
   identity: ?Identity,
   ## Application protocols (ALPN) such as "h2" that the client speaks, the
@@ -47,6 +50,7 @@ impl Default for TlsOptions {
   fn default() -> TlsOptions {
     TlsOptions {
       extra_roots: [],
+      usual_roots: true,
       identity: nil,
       protocols: [],
       min_version: Tls12 {},
@@ -98,7 +102,7 @@ methods TlsStream {
   fn upgrade(tcp: TcpStream, host: String, options: TlsOptions) -> !TlsStream {
     ready := false
     do {
-      context := client_context(options.extra_roots, options.identity, options.verification)
+      context := client_context(options.extra_roots, options.usual_roots, options.identity, options.verification)
       name := options.server_name or { host }
       tcp.set_read_timeout(options.connect_timeout)!
       stream := tls_over(tcp, context, name, options.protocols, options.min_version, false)!
@@ -107,6 +111,12 @@ methods TlsStream {
       ready = true
       stream
     } ensure { if !ready { tcp.close() or {} } }
+  }
+
+  ## As `upgrade`, at the server. The handshake comes later, as with
+  ## `TlsListener.accept`.
+  fn upgrade_server(tcp: TcpStream, identity: Identity, options: TlsListenerOptions) -> !TlsStream {
+    serve_tls(tcp, server_context(identity, options.client_roots), options)
   }
 
   ## What was agreed on. At a server this first finishes the handshake, if
@@ -126,6 +136,10 @@ methods TlsStream {
       peer_certificates: certificates
     }
   }
+}
+
+private fn serve_tls(tcp: TcpStream, context: IoHandle, options: TlsListenerOptions) -> !TlsStream {
+  tls_over(tcp, context, nil, options.protocols, options.min_version, !options.client_roots.is_empty())
 }
 
 private fn tls_over(tcp: TcpStream, context: IoHandle, host: ?String, protocols: Array String, min_version: TlsVersion, asks: bool) -> !TlsStream {
@@ -202,8 +216,7 @@ methods TlsListener {
   ## speaks no TLS does not keep others waiting. Set a read timeout before, so
   ## that it does not keep its own task for ever.
   fn accept(self: Self) -> !TlsStream {
-    tcp := self.tcp.accept()!
-    tls_over(tcp, self.context, nil, self.options.protocols, self.options.min_version, !self.options.client_roots.is_empty())
+    serve_tls(self.tcp.accept()!, self.context, self.options)
   }
 
   ## The address the listener is bound to, with the actual port.

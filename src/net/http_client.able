@@ -52,7 +52,7 @@ methods Client {
 
   ## A client with `options`.
   fn with_options(options: ClientOptions) -> Client {
-    context := client_context(options.extra_roots, options.identity, options.verification)
+    context := client_context(options.extra_roots, true, options.identity, options.verification)
     Client { handle: http_host_client(duration_nanos(options.connect_timeout), options.follow_redirects, context), options }
   }
 
