@@ -466,6 +466,7 @@ impl Eq for ZonedDateTime {
 }
 
 impl Ord for ZonedDateTime {
+  fn partial_cmp(self: Self, other: Self) -> Ordering { self.cmp(other) }
   fn cmp(self: Self, other: Self) -> Ordering {
     self.unix_secs().cmp(other.unix_secs()) match {
       case Equal => self.local.nanosecond.cmp(other.local.nanosecond),
