@@ -104,11 +104,11 @@ needs no import. [docs/collections.md](docs/collections.md) says which is which.
 | `json` | JSON values, your own types, streams, JSON Lines | [json](docs/json.md) |
 | `encoding.*` | `csv`, `toml`, `binary`, `base32`, `base64`, `hex`, `url` | [encoding](docs/encoding.md) |
 | `compress.*` | `gzip`, `zlib`, `deflate`, `zip` | [compress](docs/compress.md) |
-| `crypto.*`, `hash.crc32`, `uuid` | digests, HMAC, secure random bytes; checksums; UUIDs v4 and v7 | [crypto](docs/crypto.md) |
+| `crypto.*`, `hash.crc32`, `uuid` | passwords, encryption, signatures, digests, HMAC, secure random bytes; checksums; UUIDs v4 and v7 | [crypto](docs/crypto.md) |
 | `net`, `net.url`, `net.http` | addresses, TCP, UDP; URLs; an HTTP server, router and client | |
 | `sql` | SQLite files and PostgreSQL servers: rows, transactions, a pool of connections | [sql](docs/sql.md) |
 | `concurrency` | `Channel`, `Mutex`, `with_tasks`, `parallel_map`, `retry`, `with_timeout`, `RateLimiter`, semaphores, atomics | [concurrency](docs/concurrency.md) |
-| `spec` | `describe`, `it` and `expect` for `able test` | [testing](docs/testing.md) |
+| `spec` | `describe`, `it` and `expect` for `able test`; tables, properties of generated values, snapshots | [testing](docs/testing.md) |
 
 ## License
 

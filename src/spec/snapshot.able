@@ -1,0 +1,55 @@
+package snapshot
+
+## Text compared with a file that was once checked by eye.
+
+import able.collections.array
+import able.fs
+import able.fs.{WriteOptions}
+import able.io.{IOError, NotFound}
+import able.io.path.{Path}
+import able.os
+import able.spec.assertions.{Matcher, MatcherResult}
+import able.text.string
+
+UPDATE_VARIABLE := "ABLE_UPDATE_SNAPSHOTS"
+
+## Equal to the contents of `path`. With the environment variable
+## ABLE_UPDATE_SNAPSHOTS set, the file is written instead of compared.
+struct SnapshotMatcher { path: Path }
+
+impl Matcher String for SnapshotMatcher {
+  fn matches(self: Self, actual: String) -> MatcherResult {
+    difference := if os.env(UPDATE_VARIABLE) == nil {
+      self.difference(actual)
+    } else {
+      fs.write_text(self.path, actual, WriteOptions { create_dirs: true })!!
+      nil
+    }
+    MatcherResult {
+      passed: difference == nil,
+      message: `expected the text of ${self.path}`,
+      negated_message: `expected another text than that of ${self.path}`,
+      details: difference
+    }
+  }
+}
+
+methods SnapshotMatcher {
+  private fn difference(self: Self, actual: String) -> ?String {
+    fs.read_text(self.path) match {
+      case error: IOError if error.kind == NotFound => `the file does not exist; ${UPDATE_VARIABLE}=1 writes it`,
+      case error: Error => raise error,
+      case expected: String => if actual == expected { nil } else {
+        `${first_difference(expected, actual)}; ${UPDATE_VARIABLE}=1 accepts the new text`
+      }
+    }
+  }
+}
+
+private fn first_difference(expected: String, actual: String) -> String {
+  wanted := expected.split("\n")
+  given := actual.split("\n")
+  line := (0...wanted.len()).lazy().find { at => wanted.get(at) != given.get(at) } or { wanted.len() }
+  fn shown(lines: Array String) -> String { lines.get(line) match { case nil => "the end", case text: String => `"${text}"` } }
+  `line ${line + 1}: expected ${shown(wanted)}, got ${shown(given)}`
+}

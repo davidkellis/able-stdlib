@@ -1,0 +1,270 @@
+package gen
+
+## Random values for property tests (`suite.property` of `able.spec`). A `Gen T`
+## makes values of type `T`: `gen.array(gen.int())` makes arrays of numbers, and
+## `gen.build` a struct from several others.
+##
+## A generator makes a value from a sequence of small choices. When a test
+## fails, the test runner looks for simpler choices that fail too, so every
+## generator, `build`, `map` and `filter` included, also knows how to make its
+## values simpler.
+
+import able.collections.array
+import able.collections.hash_map
+import able.core.errors.{RangeError}
+import able.core.interfaces.{Error}
+import able.kernel.{Array, __able_char_from_codepoint}
+import able.random.{Random}
+import able.text.string
+
+## Makes values of type `T`.
+struct Gen T { make: Choices -> T }
+
+## Consecutive choices, from `start` up to `end`, that can be left out together.
+struct Part { start: i64, end: i64 }
+
+private union Origin = Random | Array u64
+
+## Where a generator gets its choices: at random, or from an earlier run. In
+## `gen.build { from => ... }`, `from.draw(other)` makes a part of the value.
+struct Choices {
+  origin: Origin,
+  made: Array u64,
+  ## The greatest number that each choice could be.
+  limits: Array u64,
+  parts: Array Part
+}
+
+## Raised by `filter` when nothing fits; the property is tried with other values.
+struct Unsuitable {}
+
+impl Error for Unsuitable {
+  fn message(self: Self) -> String { "the filter of a generator rejects nearly every value" }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+methods Choices {
+  ## New choices.
+  fn at_random(random: Random) -> Choices { Choices { origin: random, made: [], limits: [], parts: [] } }
+
+  ## The choices of `made` again, then the simplest ones.
+  fn again(made: Array u64) -> Choices { Choices { origin: made, made: [], limits: [], parts: [] } }
+
+  ## A value of `gen`.
+  fn draw<T>(self: Self, gen: Gen T) -> T { (gen.make)(self) }
+
+  ## A number from 0, the simplest, to `most`; `pick` chooses when at random.
+  private fn choose(self: Self, most: u64, pick: Random -> u64) -> u64 {
+    choice := self.origin match {
+      case random: Random => pick(random),
+      case made: Array u64 => made.get(self.made.len()) or { 0_u64 }
+    }
+    within := if choice > most { most } else { choice }
+    self.made.push(within)
+    self.limits.push(most)
+    within
+  }
+
+  private fn evenly(self: Self, most: u64) -> u64 { self.choose(most) { random => random.below(most + 1) } }
+
+  ## True `chance` times in 100.
+  private fn sometimes(self: Self, chance: u64) -> bool {
+    self.choose(1_u64) { random => if random.below(100) < chance { 1_u64 } else { 0_u64 } } == 1
+  }
+
+  ## From 0 to `most`: small numbers as often as large ones, and `most` itself
+  ## now and then, since mistakes live near the ends.
+  private fn distance(self: Self, most: u64) -> u64 {
+    self.choose(most) { random =>
+      if random.below(16) == 0 { return most }
+      bits := random.below(bit_length(most) + 1)
+      limit := if bits == bit_length(most) { most } else { (1_u64 .<< bits) - 1 }
+      if limit == 18446744073709551615 { random.next_u64() } else { random.below(limit + 1) }
+    }
+  }
+
+  private fn part<T>(self: Self, body: () -> T) -> T {
+    start := self.made.len()
+    value := body()
+    self.parts.push(Part { start, end: self.made.len() })
+    value
+  }
+}
+
+private fn bit_length(number: u64) -> u64 {
+  length := 0_u64
+  while number > 0 {
+    number = number .>> 1
+    length += 1
+  }
+  length
+}
+
+## ---- Making generators from others ----
+
+## A value put together by a function, usually a struct:
+## `gen.build { from => Sale { city: from.draw(gen.text()), amount: from.draw(gen.int_in(1, 100)) } }`.
+fn build<T>(make: Choices -> T) -> Gen T { Gen { make } }
+
+methods Gen T {
+  ## `f` of each value.
+  fn map<U>(self: Self, f: T -> U) -> Gen U { build { from => f(from.draw(self)) } }
+
+  ## Only the values that satisfy `keep`. When few do, make fitting ones with
+  ## `map` instead, since this tries again and again.
+  fn filter(self: Self, keep: T -> bool) -> Gen T {
+    build { from =>
+      attempts := 0
+      loop {
+        value := from.part { => from.draw(self) }
+        if keep(value) { break value }
+        attempts += 1
+        if attempts == 100 { raise Unsuitable }
+      }
+    }
+  }
+}
+
+## Always `value`.
+fn constant<T>(value: T) -> Gen T { build { _ => value } }
+
+## One of `values`; an earlier one is simpler.
+fn one_of<T>(values: Array T) -> Gen T {
+  if values.is_empty() { raise RangeError { message: "gen.one_of: there is nothing to choose from" } }
+  build { from => values.read_slot(from.evenly((values.len() - 1) as u64) as i64) }
+}
+
+## A value of one of `gens`; an earlier one is simpler.
+fn any_of<T>(gens: Array (Gen T)) -> Gen T {
+  choice := one_of(gens)
+  build { from => from.draw(from.draw(choice)) }
+}
+
+## A value of `item` or, one time in five, nil.
+fn optional<T>(item: Gen T) -> Gen ?T {
+  build { from =>
+    value: ?T := if from.sometimes(80) { from.draw(item) } else { nil }
+    value
+  }
+}
+
+## Both, as a `Pair` with `first` and `second`.
+fn pair<A, B>(first: Gen A, second: Gen B) -> Gen (Pair A B) {
+  build { from => Pair { first: from.draw(first), second: from.draw(second) } }
+}
+
+## ---- Numbers ----
+
+## Any i64. Near 0 as often as far from it, and sometimes the least or greatest.
+fn int() -> Gen i64 { ints(-9223372036854775808, 9223372036854775807) }
+
+## From `lo` up to but not including `hi`, as `Random.int_in`. The simplest is
+## the one closest to 0.
+fn int_in(lo: i64, hi: i64) -> Gen i64 {
+  if lo >= hi { raise RangeError { message: "gen.int_in: lo must be less than hi" } }
+  ints(lo, hi - 1)
+}
+
+## Any i32.
+fn int32() -> Gen i32 { ints(-2147483648, 2147483647).map { n => n as i32 } }
+
+## Any u8.
+fn byte() -> Gen u8 { ints(0, 255).map { n => n as u8 } }
+
+private fn ints(least: i64, greatest: i64) -> Gen i64 {
+  simplest := if least > 0 { least } elsif greatest < 0 { greatest } else { 0_i64 }
+  below := (simplest as u64).wrapping_sub(least as u64)
+  above := (greatest as u64).wrapping_sub(simplest as u64)
+  build { from =>
+    if above == 0 || (below > 0 && from.sometimes(50)) {
+      (simplest as u64).wrapping_sub(from.distance(below)) as i64
+    } else {
+      (simplest as u64).wrapping_add(from.distance(above)) as i64
+    }
+  }
+}
+
+## A finite f64: whole numbers, fractions, and very small and large ones.
+fn float() -> Gen f64 {
+  whole := ints(-1000, 1000)
+  any_of([
+    whole.map { n => n as f64 },
+    build { from => from.draw(whole) / from.draw(ints(2, 100)) },
+    build { from => (from.draw(ints(-9007199254740992, 9007199254740992)) as f64) * 10.0 ^ (from.draw(ints(-300, 290)) as f64) }
+  ])
+}
+
+## From `lo` up to but not including `hi`, as `Random.float_in`. The simplest is `lo`.
+fn float_in(lo: f64, hi: f64) -> Gen f64 {
+  if !(lo < hi) { raise RangeError { message: "gen.float_in: lo must be less than hi" } }
+  build { from =>
+    value := lo + (hi - lo) * ((from.evenly(9007199254740991) as f64) / 9007199254740992.0)
+    if value < hi { value } else { lo }
+  }
+}
+
+## true or false; false is simpler.
+fn boolean() -> Gen bool { build { from => from.sometimes(50) } }
+
+## ---- Text ----
+
+private COMMON := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,:;-_/\\'\"<>&%$#!?()[]{}\n\t".chars().to_array()
+
+## Two bytes, three, four; no lower case of its own; joins the char before it; and others that programs get wrong.
+private TRICKY := ['é', '中', '💡', 'ß', 'İ', '\u{301}', '\u{200D}', '\u{0}', '\r', '\u{A0}', '\u{202E}', '\u{FEFF}', '\u{FFFD}']
+
+## Any char: usually ASCII, sometimes one that is easy to get wrong, sometimes any.
+fn character() -> Gen char {
+  common := one_of(COMMON)
+  tricky := one_of(TRICKY)
+  build { from =>
+    if !from.sometimes(20) {
+      from.draw(common)
+    } elsif !from.sometimes(50) {
+      from.draw(tricky)
+    } else {
+      ## The surrogates, 0xD800 to 0xDFFF, are not chars.
+      code := from.evenly(0x10F7FF) as i32
+      __able_char_from_codepoint(if code < 0xD800 { code } else { code + 0x800 })
+    }
+  }
+}
+
+## Text of any chars, the empty one included.
+fn text() -> Gen String { array(character()).map { chars => chars.join("") } }
+
+## Text of the chars in `alphabet`: `gen.text_of("abc")`.
+fn text_of(alphabet: String) -> Gen String {
+  array(one_of(alphabet.chars().to_array())).map { chars => chars.join("") }
+}
+
+## ---- Collections ----
+
+## About ten values of `item`, or none, or many.
+fn array<T>(item: Gen T) -> Gen (Array T) { array_sized(item, 0, 1000) }
+
+## From `least` to `most` values of `item`, both included.
+fn array_sized<T>(item: Gen T, least: i64, most: i64) -> Gen (Array T) {
+  if least < 0 || least > most { raise RangeError { message: "gen.array_sized: needs 0 <= least <= most" } }
+  build { from =>
+    values: Array T := []
+    more := true
+    while more && values.len() < most {
+      more = from.part { =>
+        wanted := values.len() < least || from.sometimes(90)
+        if wanted { values.push(from.draw(item)) }
+        wanted
+      }
+    }
+    values
+  }
+}
+
+## Entries made of `key` and `value`.
+fn hash_map<K, V>(key: Gen K, value: Gen V) -> Gen (HashMap K V) where K: Hash + Eq {
+  array(pair(key, value)).map { entries =>
+    map: HashMap K V := HashMap.new()
+    for { first, second } in entries { map.set(first, second) }
+    map
+  }
+}

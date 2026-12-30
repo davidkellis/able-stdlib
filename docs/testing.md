@@ -66,6 +66,101 @@ describe("doubling") { suite =>
 }
 ```
 
+## The same test for many rows
+
+`it_each` makes one example of each row, named after it:
+
+```able
+package leap_test
+
+import able.spec.*
+
+struct Year { number: i64, leap: bool }
+
+fn is_leap(year: i64) -> bool { year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) }
+
+describe("leap years") { suite =>
+  suite.it_each("follow the rule", [
+    Year { number: 2024, leap: true },
+    Year { number: 1900, leap: false },
+    Year { number: 2000, leap: true }
+  ]) { row => expect(is_leap(row.number)).to(eq(row.leap)) }
+}
+```
+
+## Statements about all values
+
+A property holds for every value of a generator (`able.spec.gen`):
+
+```able
+package encoding_test
+
+import able.collections.array
+import able.encoding.hex
+import able.spec.*
+import able.spec.gen
+
+struct Sale { city: String, amount: i64 }
+
+describe("hex") { suite =>
+  suite.property("decodes what it encoded", gen.array(gen.byte())) { bytes =>
+    expect(hex.decode(hex.encode(bytes))!).to(eq(bytes))
+  }
+}
+
+describe("a sale") { suite =>
+  sales := gen.build { from =>
+    Sale { city: from.draw(gen.text()), amount: from.draw(gen.int_in(1, 10_000)) }
+  }
+  suite.property("is never free", sales) { sale => expect(sale.amount).to(be_greater_than(0_i64)) }
+}
+```
+
+It is tried with 100 values, the awkward ones (0, the largest number, the empty
+text, `é`, `💡`) among them. When one fails, simpler values are tried until none
+fails any more. A property "is sorted" of `gen.array(gen.int())` reports:
+
+```
+expected values to be equal, for [0, -1] (expected [0, -1], got [-1, 0]; ABLE_TEST_SEED=185980417 repeats it)
+```
+
+Run `able test` with that environment variable to get the same values again.
+`suite.property_opts(name, inputs, PropertyOptions { cases: 5000, seed: nil })`
+tries more. Hooks run once for the property, not for each value.
+
+| `able.spec.gen` | |
+|---|---|
+| `int()`, `int_in(lo, hi)`, `int32()`, `byte()`, `float()`, `float_in(lo, hi)`, `boolean()` | numbers; `hi` is not included |
+| `text()`, `text_of("abc")`, `character()` | |
+| `array(item)`, `array_sized(item, least, most)`, `hash_map(key, value)`, `pair(a, b)`, `optional(item)` | made of other generators |
+| `one_of(values)`, `any_of(generators)`, `constant(value)` | |
+| `build { from => ... from.draw(other) ... }` | structs, and values that depend on others |
+| `generator.map { ... }`, `generator.filter { ... }` | |
+
+## Files
+
+The parameter of an example's block offers two things. `temp_dir()` is a new
+directory that is removed after the example. `match_snapshot(name)` compares a
+text with the file `snapshots/<name>` beside the test file:
+
+```able
+package page_test
+
+import able.fs
+import able.spec.*
+
+describe("the page") { suite =>
+  suite.it("is written to disk") { t =>
+    file := t.temp_dir() / "page.html"
+    fs.write_text(file, "<h1>Tea</h1>\n")!
+    expect(fs.read_text(file)!).to(t.match_snapshot("page.html"))
+  }
+}
+```
+
+`ABLE_UPDATE_SNAPSHOTS=1 able test` writes these files. Look at what changed
+before you commit them.
+
 ## Before, after, and choosing tests
 
 ```able

@@ -3,9 +3,16 @@ import able.collections.array.{Array}
 import able.core.interfaces.{Error}
 import able.text.string.{String}
 import able.random.{Random}
+import able.fs
+import able.io.path.{Path}
+import able.io.temp
 import able.spec.filters.{matches_request}
-import able.spec.assertions.{AssertionError}
+import able.spec.gen.{Gen}
+import able.spec.outcome.{failure_of}
+import able.spec.property.{PropertyOptions, check_property}
+import able.spec.snapshot.{SnapshotMatcher}
 export * from able.spec.assertions
+export PropertyOptions
 import able.test.protocol.{
   DiscoveryRequest,
   Failure,
@@ -23,7 +30,7 @@ import able.test.protocol.{
   framework_error
 }
 import able.test.registry.{current_test_file, register_framework}
-FRAMEWORK_ID := "able.spec"
+private FRAMEWORK_ID := "able.spec"
 struct SpecFramework {}
 struct SuiteConfig {
   allow_parallel: bool
@@ -40,12 +47,46 @@ struct SuiteState {
   after_each: Array (ExampleContext -> !void),
   before_all: Array (ExampleContext -> !void),
   after_all: Array (ExampleContext -> !void),
+  ## For before_all and after_all.
+  context: ExampleContext,
   config: SuiteConfig
 }
 struct SuiteBuilder {
   state: SuiteState
 }
-struct ExampleContext {}
+
+## What an example and its hooks can ask of the test runner. before_all and
+## after_all share one for the whole suite.
+struct ExampleContext {
+  file: String,
+  temp_dirs: Array Path
+}
+
+methods ExampleContext {
+  private fn of_file(file: String) -> ExampleContext { ExampleContext { file, temp_dirs: [] } }
+
+  ## A new empty directory, removed with its contents after the example (that of
+  ## before_all after the suite).
+  fn temp_dir(self: Self) -> Path {
+    dir := temp.dir()!!
+    self.temp_dirs.push(dir)
+    dir
+  }
+
+  ## Equal to the text in the file `name` of the directory `snapshots` beside
+  ## the test file: `expect(page).to(t.match_snapshot("page.html"))`. Running the
+  ## tests with ABLE_UPDATE_SNAPSHOTS=1 writes the files instead; look at the
+  ## difference before you commit them.
+  fn match_snapshot(self: Self, name: String) -> SnapshotMatcher {
+    SnapshotMatcher { path: Path.new(self.file).parent() / "snapshots" / name }
+  }
+
+  private fn clean_up(self: Self) -> void {
+    for dir in self.temp_dirs { fs.remove_all(dir) or {} }
+    self.temp_dirs.clear()
+  }
+}
+
 struct ExampleDefinition {
   ## Unique among all registered examples.
   id: String,
@@ -60,11 +101,11 @@ struct ExampleDefinition {
   skip: bool,
   focus: bool
 }
-SUITE_STACK: Array SuiteState := Array.new()
-EXAMPLES: Array ExampleDefinition := Array.new()
+private SUITE_STACK: Array SuiteState := Array.new()
+private EXAMPLES: Array ExampleDefinition := Array.new()
 ## Every example ever registered, so a running plan still finds its examples
 ## after a test has cleared the registry.
-EXAMPLES_ARCHIVE: Array ExampleDefinition := Array.new()
+private EXAMPLES_ARCHIVE: Array ExampleDefinition := Array.new()
 struct ExampleOptions {
   tag_names: Array String,
   skipped: bool,
@@ -99,10 +140,6 @@ methods ExampleOptions {
     self
   }
 }
-private fn failure_from_assertion(error: AssertionError) -> Failure {
-  Failure { message: error.message, details: error.details, location: error.location }
-}
-
 fn describe(name: String, body: SuiteBuilder -> void) -> void {
   builder := push_suite(name)
   body(builder)
@@ -127,6 +164,24 @@ methods SuiteBuilder {
   fn it_opts(self: Self, name: String, options: ExampleOptions, body: ExampleContext -> !void) -> void {
     self.register_example(name, options.tag_names, body, options.skipped, options.focused)
   }
+  ## One example for each of `rows`, named after it:
+  ## `suite.it_each("is even", [0, 2, 40]) { n => expect(n % 2).to(eq(0)) }`.
+  fn it_each<Row>(self: Self, name: String, rows: Iterable Row, body: Row -> !void) -> void {
+    for row in rows { self.it(`${name}: ${row}`) { _ => body(row) } }
+  }
+
+  ## `body` holds for all values of `inputs` (`able.spec.gen`). It is tried with
+  ## 100 of them; when one fails, the example reports the simplest that fails
+  ## and the seed that repeats it. Hooks run once, not for each value.
+  fn property<T>(self: Self, name: String, inputs: Gen T, body: T -> !void) -> void {
+    self.property_opts(name, inputs, PropertyOptions.default(), body)
+  }
+
+  ## `property` with another number of values, or a fixed seed.
+  fn property_opts<T>(self: Self, name: String, inputs: Gen T, options: PropertyOptions, body: T -> !void) -> void {
+    self.it(name) { _ => check_property(inputs, options, body) }
+  }
+
   fn describe(self: Self, name: String, body: SuiteBuilder -> void) -> void {
     describe(name, body)
   }
@@ -214,6 +269,7 @@ fn push_suite(name: String) -> SuiteBuilder {
     after_each: [],
     before_all: [],
     after_all: [],
+    context: ExampleContext.of_file(file),
     config: SuiteConfig { allow_parallel: false }
   }
   SUITE_STACK.last() match {
@@ -282,33 +338,12 @@ fn clone_hook_array(source: Array (ExampleContext -> !void)) -> Array (ExampleCo
   }
   result
 }
-## Runs a hook or example body. A returned Error fails it exactly as a raised
-## one does (spec §17.3); an AssertionError keeps its details.
-fn run_test_block(block: ExampleContext -> !void, ctx: ExampleContext) -> ?Failure {
-  failure: ?Failure := nil
-  do {
-    block(ctx) match {
-      case assertion: AssertionError => { failure = failure_from_assertion(assertion) },
-      case err: Error => { failure = Failure { message: err.message(), details: nil, location: nil } },
-      case _ => {}
-    }
-  } rescue {
-    case err: Error => {
-      err.value match {
-        case assertion: AssertionError => { failure = failure_from_assertion(assertion) },
-        case _ => { failure = Failure { message: err.message(), details: nil, location: nil } }
-      }
-      nil
-    }
-  }
-  failure
-}
 fn run_hook_sequence(hooks: Array (ExampleContext -> !void), ctx: ExampleContext) -> ?Failure {
   idx := 0
   loop {
     if idx >= hooks.len() { break }
     hook := hooks.read_slot(idx)
-    failure := run_test_block(hook, ctx)
+    failure := failure_of { => hook(ctx) }
     failure match {
       case nil => {},
       case _ => { return failure }
@@ -322,7 +357,7 @@ fn run_hook_sequence_reverse(hooks: Array (ExampleContext -> !void), ctx: Exampl
   loop {
     if idx < 0 { break }
     hook := hooks.read_slot(idx)
-    failure := run_test_block(hook, ctx)
+    failure := failure_of { => hook(ctx) }
     failure match {
       case nil => {},
       case _ => { return failure }
@@ -336,24 +371,26 @@ fn run_after_all_for_suites(suites: Array SuiteState, reporter: Reporter) -> voi
   loop {
     if idx < 0 { break }
     suite := suites.read_slot(idx)
-    run_hook_sequence_reverse(suite.after_all, ExampleContext {}) match {
+    run_hook_sequence_reverse(suite.after_all, suite.context) match {
       case nil => {},
       case failure: Failure => reporter.emit(framework_error { message: failure.message })
     }
+    suite.context.clean_up()
     idx = idx - 1
   }
 }
 ## Runs one example's before_each hooks, body and after_each hooks.
 fn run_example_body(example: ExampleDefinition) -> ?Failure {
-  ctx := ExampleContext {}
+  ctx := ExampleContext.of_file(example.file)
   failure: ?Failure := run_hook_sequence(example.before_each, ctx)
   if failure == nil {
-    failure = run_test_block(example.body, ctx)
+    failure = failure_of { => example.body(ctx) }
   }
   after_failure := run_hook_sequence_reverse(example.after_each, ctx)
   if failure == nil {
     failure = after_failure
   }
+  ctx.clean_up()
   failure
 }
 ## Runs the before_all hooks of `suite` and the suites around it, outermost
@@ -367,7 +404,7 @@ fn prepare_suites(suite: SuiteState, executed: Array SuiteState) -> ?Failure {
       if failure != nil { return failure }
     }
   }
-  failure := run_hook_sequence(suite.before_all, ExampleContext {})
+  failure := run_hook_sequence(suite.before_all, suite.context)
   if failure != nil { return failure }
   executed.push(suite)
   nil
