@@ -6,9 +6,11 @@ package float
 ## methods; `f64.infinity()`, `f64.nan()`, `f64.epsilon()` and friends are
 ## static methods, so generic code can ask `T.nan()` for any `T: Float`.
 ##
-## `x.to_key()` is a number to sort by, or to find something by in a map:
+## Floats sort as they are, with NaN last. `x.to_key()` is a number to find
+## something by in a `HashMap` or `HashSet`, which plain floats cannot be:
 ##
-##     tallest := people.max_by { person => person.height.to_key() }
+##     seen: HashSet FloatKey := HashSet.new()
+##     seen.add(height.to_key())
 
 import able.core.interfaces.{Display, Eq, Hash, Hasher, Neg, Ord, Ordering}
 import able.kernel.{__able_f32_bits, __able_f64_bits}
@@ -22,7 +24,7 @@ interface Float for T {
   fn is_finite(self: Self) -> bool;
   ## True when the sign bit is set: negative values, -0.0, -inf and negative NaNs.
   fn is_sign_negative(self: Self) -> bool;
-  ## The value with an order and an equality that include NaN; see `FloatKey`.
+  ## The value with an equality and a hash that include NaN; see `FloatKey`.
   fn to_key(self: Self) -> FloatKey;
 
   ## Positive infinity.
@@ -63,12 +65,12 @@ impl Float for f32 {
   fn min_positive() -> f32 { 1.17549435e-38_f32 }
 }
 
-## A number that can order, compare and be found.
+## A number that can be the key of a map.
 ##
-## A plain float has none of `Ord`, `Eq` and `Hash`, because NaN is neither
-## less than, equal to nor greater than anything. Here NaN equals NaN and
-## comes after every number, also after infinity; -0.0 equals 0.0. `-key`
-## sorts from large to small, with NaN at the end as well.
+## A plain float has neither `Eq` nor `Hash`, because NaN is not equal to
+## itself and could not be found again. Here NaN equals NaN, and -0.0 equals
+## 0.0, as in the order that `cmp` gives floats. `-key` sorts from large to
+## small, with NaN at the end as well.
 struct FloatKey { value: f64 }
 
 impl Eq for FloatKey {
@@ -78,12 +80,7 @@ impl Eq for FloatKey {
 }
 
 impl Ord for FloatKey {
-  fn cmp(self: Self, other: FloatKey) -> Ordering {
-    if self.value < other.value { return Less }
-    if self.value > other.value { return Greater }
-    if self == other { return Equal }
-    if self.value.is_nan() { Greater } else { Less }
-  }
+  fn cmp(self: Self, other: FloatKey) -> Ordering { self.value.cmp(other.value) }
   fn partial_cmp(self: Self, other: FloatKey) -> Ordering { self.cmp(other) }
 }
 

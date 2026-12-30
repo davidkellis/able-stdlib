@@ -35,22 +35,26 @@ these are the largest finite values; `f64.infinity()` is in `able.numbers.float`
 
 ## Sorting and looking up floats (`able.numbers.float`)
 
-An `f64` can be NaN, which is neither less than, equal to nor greater than
-anything, so floats have no `Ord`, `Eq` or `Hash`. `to_key()` gives a number
-that has them:
+Floats sort like other numbers, with NaN after everything. NaN is not equal
+to itself, so floats have no `Eq` or `Hash` and cannot be the keys of a
+`HashMap`. `to_key()` gives a number that can:
 
 ```able
 import able.collections.array
-import able.numbers.float
+import able.collections.hash_map
+import able.numbers.float.{FloatKey}
 
 struct Person { name: String, height: f64 }
 
 fn main() -> void {
   people := [Person { name: "Ann", height: 1.71 }, Person { name: "Bo", height: 1.84 }, Person { name: "Cy", height: 1.65 }]
-  print(people.sorted_by { person => person.height.to_key() }.map { person => person.name })
-  print(people.sorted_by { person => -person.height.to_key() }.map { person => person.name })
-  tallest := people.max_by { person => person.height.to_key() } or { return }
+  print(people.sorted_by { person => person.height }.map { person => person.name })
+  print(people.sorted_by { person => -person.height }.map { person => person.name })
+  tallest := people.max_by { person => person.height } or { return }
   print(tallest.name)
+  by_height: HashMap FloatKey String := HashMap.new()
+  for person in people { by_height[person.height.to_key()] = person.name }
+  print(by_height.get(1.84.to_key()))
 }
 ```
 
@@ -58,9 +62,12 @@ fn main() -> void {
 [Cy, Ann, Bo]
 [Bo, Ann, Cy]
 Bo
+Bo
 ```
 
-NaN comes after every number, and -0.0 is the same key as 0.0.
+NaN is the same key as NaN, and -0.0 the same as 0.0. Between two floats `<`
+and `==` are those of IEEE 754, false with NaN; `a.cmp(b)` is the order used
+for sorting.
 
 ## Decimal numbers (`able.numbers.decimal`)
 

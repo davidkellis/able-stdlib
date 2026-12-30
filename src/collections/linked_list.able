@@ -221,14 +221,14 @@ impl Hash for LinkedList T where T: Hash {
 }
 
 ## `[a, b, ...]`, first to last. O(n).
-impl Display for LinkedList T where T: Display {
+impl Display for LinkedList T {
   fn to_string(self: Self) -> String {
     text := "["
     first := true
     self.each(fn(value: T) -> void {
       if !first { text = text + ", " }
       first = false
-      text = text + value.to_string()
+      text = text + `${value}`
     })
     text + "]"
   }

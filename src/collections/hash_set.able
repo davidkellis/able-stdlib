@@ -213,6 +213,6 @@ impl Hash for HashSet T where T: Hash + Eq {
 }
 
 ## `{v, ...}` in iteration order. O(n).
-impl Display for HashSet T where T: Hash + Eq + Display {
-  fn to_string(self: Self) -> String { `{${self.join(", ")}}` }
+impl Display for HashSet T where T: Hash + Eq {
+  fn to_string(self: Self) -> String { `{${self.lazy().map { value => `${value}` }.join(", ")}}` }
 }

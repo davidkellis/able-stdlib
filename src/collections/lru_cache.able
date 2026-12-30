@@ -66,6 +66,6 @@ impl Map K V for LruCache K V where K: Hash + Eq {
 }
 
 ## `{k: v, ...}` from the least to the most recently used. O(n).
-impl Display for LruCache K V where K: Hash + Eq + Display, V: Display {
+impl Display for LruCache K V where K: Hash + Eq {
   fn to_string(self: Self) -> String { self.entries.to_string() }
 }

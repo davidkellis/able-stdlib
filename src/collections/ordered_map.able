@@ -231,7 +231,7 @@ impl Hash for OrderedMap K V where K: Hash + Eq, V: Hash {
 }
 
 ## `{k: v, ...}`. O(n).
-impl Display for OrderedMap K V where K: Hash + Eq + Display, V: Display {
+impl Display for OrderedMap K V where K: Hash + Eq {
   fn to_string(self: Self) -> String {
     inside := self.lazy().map { entry => `${entry.key}: ${entry.value}` }.join(", ")
     `{${inside}}`

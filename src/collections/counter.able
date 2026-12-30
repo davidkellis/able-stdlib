@@ -101,7 +101,7 @@ impl Extend T for Counter T where T: Hash + Eq {
 impl Clone for Counter T where T: Hash + Eq { fn clone(self: Self) -> Counter T { Counter { counts: self.counts.clone() } } }
 
 ## `{a: 3, b: 1}`, the commonest first. O(n log n).
-impl Display for Counter T where T: Hash + Eq + Display {
+impl Display for Counter T where T: Hash + Eq {
   fn to_string(self: Self) -> String {
     inside := self.most_common().lazy().map { entry => `${entry.key}: ${entry.value}` }.join(", ")
     `{${inside}}`

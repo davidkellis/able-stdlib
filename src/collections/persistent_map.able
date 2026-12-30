@@ -268,14 +268,14 @@ impl Clone for PersistentMap K V where K: Hash + Eq {
 }
 
 ## `{k: v, ...}` in iteration order. O(n).
-impl Display for PersistentMap K V where K: Hash + Eq + Display, V: Display {
+impl Display for PersistentMap K V where K: Hash + Eq {
   fn to_string(self: Self) -> String {
     text := "{"
     first := true
     hamt_each_pair(self.root, fn(key: K, value: V) -> void {
       if !first { text = text + ", " }
       first = false
-      text = text + key.to_string() + ": " + value.to_string()
+      text = text + `${key}: ${value}`
     })
     text + "}"
   }
@@ -489,14 +489,14 @@ impl Hash for PersistentSet T where T: Hash + Eq {
 }
 
 ## `{v, ...}` in iteration order. O(n).
-impl Display for PersistentSet T where T: Hash + Eq + Display {
+impl Display for PersistentSet T where T: Hash + Eq {
   fn to_string(self: Self) -> String {
     text := "{"
     first := true
     hamt_each_key(self.entries.root, fn(value: T) -> void {
       if !first { text = text + ", " }
       first = false
-      text = text + value.to_string()
+      text = text + `${value}`
     })
     text + "}"
   }

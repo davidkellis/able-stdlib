@@ -143,6 +143,6 @@ impl Hash for PersistentQueue T where T: Hash {
 }
 
 ## `[front, ..., back]`. O(n).
-impl Display for PersistentQueue T where T: Display {
+impl Display for PersistentQueue T {
   fn to_string(self: Self) -> String { self.to_vector().to_string() }
 }

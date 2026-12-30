@@ -197,6 +197,6 @@ impl Hash for TreeSet T where T: Ord + Hash {
 }
 
 ## `{v, ...}` in ascending order. O(n).
-impl Display for TreeSet T where T: Ord + Display {
+impl Display for TreeSet T where T: Ord {
   fn to_string(self: Self) -> String { sorted_keys_text(self.map.root) }
 }
