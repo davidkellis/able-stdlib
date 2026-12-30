@@ -143,3 +143,95 @@ Alan 1912
 `encode` writes plain values before tables, since they would otherwise fall
 into the table above them, and does not keep comments or layout. TOML has no
 null: leave out the key of a field that is nil.
+
+## Binary data (`able.encoding.binary`)
+
+`BinaryWriter` and `BinaryReader` write and read numbers in a stream, any
+`io.Writer` and `io.Reader`. The byte order is given once, and the type of
+each number says how many bytes it has: every integer of up to 64 bits,
+`f32` and `f64`.
+
+```able
+import able.encoding.binary.{BigEndian, BinaryReader, BinaryWriter}
+import able.encoding.hex
+import able.io.{BytesReader, BytesWriter, decode_utf8, string_to_bytes}
+
+struct Portion { name: String, grams: f32 }
+
+fn main() -> !void {
+  sink := BytesWriter.new()
+  writer := BinaryWriter.new(sink, BigEndian)
+  for { name, grams } in [Portion { name: "tea", grams: 2.5 }, Portion { name: "sugar", grams: 4.0 }] {
+    text := string_to_bytes(name)
+    writer.write_varint(text.len() as u64)!
+    writer.write_bytes(text)!
+    writer.write(grams)!
+  }
+  writer.flush()!
+  print(hex.encode(sink.to_bytes()))
+
+  reader := BinaryReader.new(BytesReader.new(sink.to_bytes()), BigEndian)
+  while !reader.at_end()! {
+    name := decode_utf8(reader.read_bytes(reader.read_varint()! as i64)!)!
+    print(`${name}: ${reader.read<f32>()!} g`)
+  }
+}
+```
+
+```
+037465614020000005737567617240800000
+tea: 2.5 g
+sugar: 4.0 g
+```
+
+Data that ends too soon is an `IOError` of kind `EOF`. The reader asks its
+source for no more bytes than it needs, so wrap a file in a `BufferedReader`;
+the writer gathers its bytes until `flush`. Varints are unsigned LEB128, and
+`read_signed_varint` the zigzag form, both as in Protocol Buffers.
+
+For an array in memory there are functions that take a place:
+
+```able
+import able.encoding.binary.{LittleEndian, append, read_at, write_at}
+
+fn main() -> !void {
+  packet: Array u8 := []
+  append(packet, 0_u16, LittleEndian)
+  append(packet, -1.5, LittleEndian)
+  write_at(packet, 0, packet.len() as u16, LittleEndian)!
+  print(packet)
+  print(read_at<f64>(packet, 2, LittleEndian)!)
+  print(read_at<u32>(packet, 8, LittleEndian) match { case error: Error => error.message(), case n: u32 => `${n}` })
+}
+```
+
+```
+[10, 0, 0, 0, 0, 0, 0, 0, 248, 191]
+-1.5
+4 bytes at offset 8 are not inside an array of 10
+```
+
+## Base32 (`able.encoding.base32`)
+
+For keys that people type. `decode` takes either case, with or without
+padding, and refuses everything else with a `DecodeError`; `encode_hex` and
+`decode_hex` use the alphabet whose texts sort as the bytes do. `base64` and
+`hex` work the same way.
+
+```able
+import able.encoding.base32
+import able.encoding.hex
+
+fn main() -> !void {
+  secret := hex.decode("48656c6c6f21deadbeef")!
+  print(base32.encode_unpadded(secret))
+  print(base32.decode("jbswy3dpehpk3pxp")! == secret)
+  print(base32.decode("jbsw y3dp") match { case error: Error => error.message(), case _ => "fine" })
+}
+```
+
+```
+JBSWY3DPEHPK3PXP
+true
+illegal base32 data at input byte 4
+```

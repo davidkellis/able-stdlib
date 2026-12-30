@@ -1,0 +1,79 @@
+package base32_specs
+
+## Vectors from RFC 4648 §10, the others from Python's `base64.b32encode`.
+
+import able.encoding.base32
+import able.encoding.base64.{DecodeError}
+import able.encoding.hex
+import able.io.{decode_utf8, string_to_bytes}
+import able.random.{Random}
+import able.spec.*
+
+struct Vector { plain: String, encoded: String, encoded_hex: String }
+
+VECTORS: Array Vector := [
+  Vector { plain: "", encoded: "", encoded_hex: "" },
+  Vector { plain: "f", encoded: "MY======", encoded_hex: "CO======" },
+  Vector { plain: "fo", encoded: "MZXQ====", encoded_hex: "CPNG====" },
+  Vector { plain: "foo", encoded: "MZXW6===", encoded_hex: "CPNMU===" },
+  Vector { plain: "foob", encoded: "MZXW6YQ=", encoded_hex: "CPNMUOG=" },
+  Vector { plain: "fooba", encoded: "MZXW6YTB", encoded_hex: "CPNMUOJ1" },
+  Vector { plain: "foobar", encoded: "MZXW6YTBOI======", encoded_hex: "CPNMUOJ1E8======" }
+]
+
+fn problem(text: String) -> String {
+  base32.decode(text) match {
+    case error: DecodeError => error.message,
+    case _: Error => "another error",
+    case bytes: Array u8 => `decoded ${hex.encode(bytes)}`
+  }
+}
+
+describe("able.encoding.base32") { suite =>
+  suite.it("agrees with RFC 4648") { _ =>
+    for vector in VECTORS {
+      bytes := string_to_bytes(vector.plain)
+      expect(base32.encode(bytes)).to(eq(vector.encoded))
+      expect(base32.encode_string(vector.plain)).to(eq(vector.encoded))
+      expect(base32.encode_hex(bytes)).to(eq(vector.encoded_hex))
+      expect(decode_utf8(base32.decode(vector.encoded)!!)!!).to(eq(vector.plain))
+      expect(decode_utf8(base32.decode_hex(vector.encoded_hex)!!)!!).to(eq(vector.plain))
+    }
+    expect(base32.encode(hex.decode("fafbfcfdfeff616263")!!)).to(eq("7L57Z7P675QWEYY="))
+  }
+
+  suite.it("reads keys as people type them") { _ =>
+    secret := hex.decode("48656c6c6f21deadbeef")!!
+    expect(base32.encode_unpadded(secret)).to(eq("JBSWY3DPEHPK3PXP"))
+    expect(base32.encode_unpadded([102_u8])).to(eq("MY"))
+    expect(base32.decode("jbswy3dpehpk3pxp")!!).to(eq(secret))
+    expect(base32.decode("my")!!).to(eq([102_u8]))
+    expect(base32.decode_hex("co")!!).to(eq([102_u8]))
+  }
+
+  suite.it("refuses anything else") { _ =>
+    expect(problem("MZXW 6YTB")).to(eq("illegal base32 data at input byte 4"))
+    expect(problem("MZXW6YT1")).to(eq("illegal base32 data at input byte 7"))
+    expect(problem("MZXé")).to(eq("illegal base32 data at input byte 3"))
+    ## Lengths that no bytes have.
+    for text in ["M", "MZX", "MZXW6Y", "MZXW6YTBO"] {
+      expect(problem(text)).to(eq(`illegal base32 data at input byte ${text.len_bytes()}`))
+    }
+    ## Padding that is short, long, misplaced or alone.
+    expect(problem("MY=====")).to(eq("illegal base32 data at input byte 7"))
+    expect(problem("MY==============")).to(eq("illegal base32 data at input byte 16"))
+    expect(problem("MY==MY==")).to(eq("illegal base32 data at input byte 4"))
+    expect(problem("========")).to(eq("illegal base32 data at input byte 8"))
+    expect(problem("MZXW6YTB========")).to(eq("illegal base32 data at input byte 16"))
+  }
+
+  suite.it("reads what it writes") { _ =>
+    random := Random.seeded(4)
+    for count in 0...100 {
+      bytes := (0...count).lazy().map { _ => random.int_in(0, 255) as u8 }.to_array()
+      expect(base32.decode(base32.encode(bytes))!!).to(eq(bytes))
+      expect(base32.decode_hex(base32.encode_hex(bytes))!!).to(eq(bytes))
+      expect(base32.decode(base32.encode_unpadded(bytes))!!).to(eq(bytes))
+    }
+  }
+}

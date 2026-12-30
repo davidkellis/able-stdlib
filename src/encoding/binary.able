@@ -1,0 +1,304 @@
+package binary
+
+## Numbers as bytes, for file formats and network protocols: every integer
+## of up to 64 bits and both floats, in either byte order, and varints.
+##
+##     reader := BinaryReader.new(file, BigEndian)
+##     width := reader.read<u32>()!
+##     scale := reader.read<f32>()!
+##
+## The type says how many bytes there are. `BinaryReader` and `BinaryWriter`
+## go through a stream from front to back; `read_at`, `write_at` and `append`
+## work on an `Array u8` in memory.
+
+import able.collections.array
+import able.core.errors.{RangeError}
+import able.io.{EOF, IOError, Reader, Writer}
+import able.kernel.{Array}
+
+prelude go {
+import "math"
+}
+
+## The most significant byte first, as in network protocols, PNG and Java.
+struct BigEndian;
+## The least significant byte first, as in the memory of most computers, and
+## in ZIP, WAV and Protocol Buffers.
+struct LittleEndian;
+union ByteOrder = BigEndian | LittleEndian
+
+## A number with a fixed count of bytes, at most 8.
+interface FixedWidth for T {
+  fn byte_count() -> i64;
+  ## The bits in the low bytes of the result; the others may hold anything.
+  fn to_bits(self: Self) -> u64;
+  ## The number of the low bytes of `bits`; the others are 0.
+  fn from_bits(bits: u64) -> T;
+}
+
+impl FixedWidth for u8 {
+  fn byte_count() -> i64 { 1 }
+  fn to_bits(self: Self) -> u64 { self as u64 }
+  fn from_bits(bits: u64) -> u8 { bits as u8 }
+}
+impl FixedWidth for i8 {
+  fn byte_count() -> i64 { 1 }
+  fn to_bits(self: Self) -> u64 { self as u64 }
+  fn from_bits(bits: u64) -> i8 { bits as i8 }
+}
+impl FixedWidth for u16 {
+  fn byte_count() -> i64 { 2 }
+  fn to_bits(self: Self) -> u64 { self as u64 }
+  fn from_bits(bits: u64) -> u16 { bits as u16 }
+}
+impl FixedWidth for i16 {
+  fn byte_count() -> i64 { 2 }
+  fn to_bits(self: Self) -> u64 { self as u64 }
+  fn from_bits(bits: u64) -> i16 { bits as i16 }
+}
+impl FixedWidth for u32 {
+  fn byte_count() -> i64 { 4 }
+  fn to_bits(self: Self) -> u64 { self as u64 }
+  fn from_bits(bits: u64) -> u32 { bits as u32 }
+}
+impl FixedWidth for i32 {
+  fn byte_count() -> i64 { 4 }
+  fn to_bits(self: Self) -> u64 { self as u64 }
+  fn from_bits(bits: u64) -> i32 { bits as i32 }
+}
+impl FixedWidth for u64 {
+  fn byte_count() -> i64 { 8 }
+  fn to_bits(self: Self) -> u64 { self }
+  fn from_bits(bits: u64) -> u64 { bits }
+}
+impl FixedWidth for i64 {
+  fn byte_count() -> i64 { 8 }
+  fn to_bits(self: Self) -> u64 { self as u64 }
+  fn from_bits(bits: u64) -> i64 { bits as i64 }
+}
+## IEEE 754 single precision. A NaN keeps its bits.
+impl FixedWidth for f32 {
+  fn byte_count() -> i64 { 4 }
+  fn to_bits(self: Self) -> u64 { f32_bits(self) as u64 }
+  fn from_bits(bits: u64) -> f32 { f32_of_bits(bits as i32) }
+}
+## IEEE 754 double precision. A NaN keeps its bits.
+impl FixedWidth for f64 {
+  fn byte_count() -> i64 { 8 }
+  fn to_bits(self: Self) -> u64 { f64_bits(self) as u64 }
+  fn from_bits(bits: u64) -> f64 { f64_of_bits(bits as i64) }
+}
+
+extern go fn f64_bits(value: f64) -> i64 { return int64(math.Float64bits(value)) }
+extern java fn f64_bits(value: f64) -> i64 { return Double.doubleToRawLongBits(value); }
+extern go fn f64_of_bits(bits: i64) -> f64 { return math.Float64frombits(uint64(bits)) }
+extern java fn f64_of_bits(bits: i64) -> f64 { return Double.longBitsToDouble(bits); }
+extern go fn f32_bits(value: f32) -> i32 { return int32(math.Float32bits(value)) }
+extern java fn f32_bits(value: f32) -> i32 { return Float.floatToRawIntBits(value); }
+extern go fn f32_of_bits(bits: i32) -> f32 { return math.Float32frombits(uint32(bits)) }
+extern java fn f32_of_bits(bits: i32) -> f32 { return Float.intBitsToFloat(bits); }
+
+## The number whose bytes begin at `offset`: `read_at<u16>(bytes, 4, BigEndian)!`.
+## Returns RangeError when they are not all inside `bytes`. O(1).
+fn read_at<T>(bytes: Array u8, offset: i64, order: ByteOrder) -> !T where T: FixedWidth {
+  check_range(bytes, offset, T.byte_count())!
+  T.from_bits(bits_at(bytes, offset, T.byte_count(), order))
+}
+
+## Writes `value` over the bytes from `offset` on, for example a length that
+## is known only at the end. Returns RangeError when they are not all inside
+## `bytes`, and then changes nothing. O(1).
+fn write_at<T>(bytes: Array u8, offset: i64, value: T, order: ByteOrder) -> !void where T: FixedWidth {
+  count := T.byte_count()
+  check_range(bytes, offset, count)!
+  bits := value.to_bits()
+  for index in 0...count { bytes.write_slot(offset + index, byte_of(bits, index, count, order)) }
+}
+
+## Adds the bytes of `value` at the end of `bytes`. Amortized O(1).
+fn append<T>(bytes: Array u8, value: T, order: ByteOrder) -> void where T: FixedWidth {
+  bits := value.to_bits()
+  for index in 0...T.byte_count() { bytes.push(byte_of(bits, index, T.byte_count(), order)) }
+}
+
+private fn check_range(bytes: Array u8, offset: i64, count: i64) -> !void {
+  if offset < 0 || offset > bytes.len() - count {
+    return RangeError { message: `${count} bytes at offset ${offset} are not inside an array of ${bytes.len()}` }
+  }
+  void
+}
+
+private fn bits_at(bytes: Array u8, offset: i64, count: i64, order: ByteOrder) -> u64 {
+  bits := 0_u64
+  order match {
+    case BigEndian => for index in 0...count { bits = (bits .<< 8) .| (bytes.read_slot(offset + index) as u64) },
+    case LittleEndian => for index in 0...count { bits = (bits .<< 8) .| (bytes.read_slot(offset + count - 1 - index) as u64) }
+  }
+  bits
+}
+
+private fn byte_of(bits: u64, index: i64, count: i64, order: ByteOrder) -> u8 {
+  place := order match {
+    case BigEndian => count - 1 - index,
+    case LittleEndian => index
+  }
+  ((bits .>> (place * 8)) .& 255) as u8
+}
+
+## Reads numbers from any `io.Reader`, one after the other. It asks the source
+## for only the bytes it needs, so put a `BufferedReader` around a file.
+##
+## Every method returns an `IOError` of kind `EOF` when the data ends too soon.
+struct BinaryReader {
+  source: Reader,
+  order: ByteOrder,
+  ## Bytes of the source that are not used yet: at most the one that `at_end`
+  ## looked at, between two calls.
+  ahead: Array u8,
+  ## How many bytes have been read.
+  position: i64
+}
+
+methods BinaryReader {
+  fn new(source: Reader, order: ByteOrder) -> BinaryReader {
+    BinaryReader { source, order, ahead: Array.with_capacity(8), position: 0 }
+  }
+
+  ## The next number: `reader.read<u16>()!`. O(1).
+  fn read<T>(self: Self) -> !T where T: FixedWidth {
+    count := T.byte_count()
+    self.fill(count)!
+    value := T.from_bits(bits_at(self.ahead, 0, count, self.order))
+    self.use_up(count)
+    value
+  }
+
+  ## The next `count` bytes. O(count). Returns RangeError for a negative count.
+  fn read_bytes(self: Self, count: i64) -> !Array u8 {
+    if count < 0 { return RangeError { message: `cannot read ${count} bytes` } }
+    if count == 0 { return [] }
+    self.fill(count)!
+    bytes := self.ahead
+    self.ahead = Array.with_capacity(8)
+    self.position = self.position + count
+    bytes
+  }
+
+  ## Passes over `count` bytes. O(count) time, O(1) space.
+  fn skip(self: Self, count: i64) -> !void {
+    left := count
+    while left > 0 {
+      step := if left > 65536 { 65536_i64 } else { left }
+      self.read_bytes(step)!
+      left = left - step
+    }
+  }
+
+  ## An unsigned varint: seven bits to a byte, the lowest first, and the top
+  ## bit set in all but the last (LEB128, as in Protocol Buffers and
+  ## WebAssembly). Returns RangeError when it does not fit into a u64.
+  fn read_varint(self: Self) -> !u64 {
+    value := 0_u64
+    shift := 0
+    loop {
+      byte := self.read<u8>()!
+      if shift == 63 && byte > 1 { return RangeError { message: "a varint of more than 64 bits" } }
+      value = value .| (((byte .& 127) as u64) .<< shift)
+      if byte < 128 { return value }
+      shift = shift + 7
+    }
+  }
+
+  ## A signed varint in zigzag form (0, -1, 1, -2, ...), the `sint64` of
+  ## Protocol Buffers.
+  fn read_signed_varint(self: Self) -> !i64 {
+    value := self.read_varint()!
+    half := (value .>> 1) as i64
+    if (value .& 1) == 0 { half } else { -half - 1 }
+  }
+
+  ## Whether the data has ended. May wait for the source.
+  fn at_end(self: Self) -> !bool {
+    self.ahead.len() == 0 && self.source.read(self.ahead, 1)! == 0
+  }
+
+  ## Has at least `count` bytes in `ahead`.
+  private fn fill(self: Self, count: i64) -> !void {
+    while self.ahead.len() < count {
+      if self.source.read(self.ahead, count - self.ahead.len())! == 0 {
+        return IOError {
+          kind: EOF {},
+          message: `the data ends at byte ${self.position + self.ahead.len()}, inside ${count} bytes from ${self.position}`,
+          path: nil
+        }
+      }
+    }
+  }
+
+  private fn use_up(self: Self, count: i64) -> void {
+    self.ahead.clear()
+    self.position = self.position + count
+  }
+}
+
+## Writes numbers to any `io.Writer`, one after the other. They are gathered
+## in memory and passed on when there are enough of them, so call `flush` at
+## the end.
+struct BinaryWriter {
+  sink: Writer,
+  order: ByteOrder,
+  pending: Array u8
+}
+
+private WRITE_CHUNK := 8192_i64
+
+methods BinaryWriter {
+  fn new(sink: Writer, order: ByteOrder) -> BinaryWriter {
+    BinaryWriter { sink, order, pending: Array.with_capacity(64) }
+  }
+
+  ## Writes a number in as many bytes as its type has: `writer.write(80_u16)!`.
+  ## Amortized O(1).
+  fn write<T>(self: Self, value: T) -> !void where T: FixedWidth {
+    append(self.pending, value, self.order)
+    self.pass_on(WRITE_CHUNK)
+  }
+
+  ## O(bytes.len()).
+  fn write_bytes(self: Self, bytes: Array u8) -> !void {
+    self.pending.push_all(bytes)
+    self.pass_on(WRITE_CHUNK)
+  }
+
+  ## Writes what `BinaryReader.read_varint` reads: 1 byte below 128, 10 at most.
+  fn write_varint(self: Self, value: u64) -> !void {
+    left := value
+    while left > 127 {
+      self.pending.push(((left .& 127) .| 128) as u8)
+      left = left .>> 7
+    }
+    self.pending.push(left as u8)
+    self.pass_on(WRITE_CHUNK)
+  }
+
+  ## Writes what `BinaryReader.read_signed_varint` reads: 1 byte from -64 to 63.
+  fn write_signed_varint(self: Self, value: i64) -> !void {
+    ## `.^` with -1 turns every bit around.
+    self.write_varint(((value .<< 1) .^ (value .>> 63)) as u64)
+  }
+
+  ## Passes everything on to the sink, and flushes that.
+  fn flush(self: Self) -> !void {
+    self.pass_on(1)!
+    self.sink.flush()
+  }
+
+  private fn pass_on(self: Self, least: i64) -> !void {
+    if self.pending.len() >= least {
+      bytes := self.pending
+      self.pending = Array.with_capacity(64)
+      self.sink.write(bytes)!
+    }
+    void
+  }
+}

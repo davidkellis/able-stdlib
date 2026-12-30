@@ -101,7 +101,7 @@ needs no import. [docs/collections.md](docs/collections.md) says which is which.
 | `cli`, `log` | options and subcommands with help; structured logging | [cli](docs/cli.md), [log](docs/log.md) |
 | `time` | `Duration`, `Instant`, `SystemTime`, `DateTime`, ISO 8601, `sleep` | |
 | `json` | JSON values, your own types, streams, JSON Lines | [json](docs/json.md) |
-| `encoding.*` | `csv`, `toml`, `base64`, `hex`, `url` | [encoding](docs/encoding.md) |
+| `encoding.*` | `csv`, `toml`, `binary`, `base32`, `base64`, `hex`, `url` | [encoding](docs/encoding.md) |
 | `compress.*` | `gzip`, `zlib`, `deflate`, `zip` | [compress](docs/compress.md) |
 | `crypto.*`, `hash.crc32`, `uuid` | digests, HMAC, secure random bytes; checksums; UUIDs v4 and v7 | [crypto](docs/crypto.md) |
 | `net`, `net.url`, `net.http` | addresses, TCP, UDP; URLs; an HTTP server, router and client | |

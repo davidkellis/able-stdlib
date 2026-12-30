@@ -1,0 +1,182 @@
+package binary_specs
+
+## Expected bytes from Python's `struct`; varints from the Protocol Buffers
+## documentation and a few lines of Python.
+
+import able.collections.array
+import able.encoding.binary.{BigEndian, BinaryReader, BinaryWriter, ByteOrder, FixedWidth, LittleEndian, append, read_at, write_at}
+import able.encoding.hex
+import able.io.{BytesReader, BytesWriter, EOF, IOError, Reader, Writer}
+import able.spec.*
+
+## The bytes of `value` in both orders, once each has been read back.
+fn both<T>(value: T) -> String where T: FixedWidth + PartialEq T + Display {
+  big: Array u8 := []
+  append(big, value, BigEndian)
+  little: Array u8 := []
+  append(little, value, LittleEndian)
+  expect(read_at<T>(big, 0, BigEndian)!! == value).to(be_truthy())
+  expect(read_at<T>(little, 0, LittleEndian)!! == value).to(be_truthy())
+  `${hex.encode(big)} ${hex.encode(little)}`
+}
+
+fn reader(text: String, order: ByteOrder) -> BinaryReader { BinaryReader.new(BytesReader.new(hex.decode(text)!!), order) }
+
+fn written(work: BinaryWriter -> !void) -> String {
+  sink := BytesWriter.new()
+  writer := BinaryWriter.new(sink, BigEndian)
+  work(writer)!!
+  writer.flush()!!
+  hex.encode(sink.to_bytes())
+}
+
+## A source that gives one byte at a time, as a slow connection may.
+struct Trickle { inner: BytesReader }
+impl Reader for Trickle {
+  fn read(self: Self, into: Array u8, max: i64) -> !i64 { self.inner.read(into, if max > 1 { 1 } else { max }) }
+}
+
+struct FullDisk {}
+impl Writer for FullDisk {
+  fn write(self: Self, bytes: Array u8) -> !void { RangeError { message: "disk full" } }
+  fn flush(self: Self) -> !void { void }
+}
+
+fn ends_early<T>(result: !T) -> bool {
+  result match {
+    case error: IOError => error.kind match { case EOF => true, case _ => false },
+    case _ => false
+  }
+}
+
+describe("read_at, write_at and append") { suite =>
+  suite.it("write and read every type in both orders") { _ =>
+    expect(both(200_u8)).to(eq("c8 c8"))
+    expect(both(-1_i8)).to(eq("ff ff"))
+    expect(both(-128_i8)).to(eq("80 80"))
+    expect(both(0x1234_u16)).to(eq("1234 3412"))
+    expect(both(-2_i16)).to(eq("fffe feff"))
+    expect(both(4000000000_u32)).to(eq("ee6b2800 00286bee"))
+    expect(both(-2147483648_i32)).to(eq("80000000 00000080"))
+    expect(both(18446744073709551615_u64)).to(eq("ffffffffffffffff ffffffffffffffff"))
+    expect(both(72623859790382856_i64)).to(eq("0102030405060708 0807060504030201"))
+    expect(both(-9223372036854775808_i64)).to(eq("8000000000000000 0000000000000080"))
+    expect(both(-1.5_f32)).to(eq("bfc00000 0000c0bf"))
+    expect(both(3.141592653589793)).to(eq("400921fb54442d18 182d4454fb210940"))
+  }
+
+  suite.it("keep the bits of floats that are no numbers") { _ =>
+    bytes := hex.decode("7ff8000000000abc80000000000000007fc00abc")!!
+    copy: Array u8 := []
+    append(copy, read_at<f64>(bytes, 0, BigEndian)!!, BigEndian)
+    append(copy, read_at<f64>(bytes, 8, BigEndian)!!, BigEndian)
+    append(copy, read_at<f32>(bytes, 16, BigEndian)!!, BigEndian)
+    expect(copy).to(eq(bytes))
+  }
+
+  suite.it("stay inside the array") { _ =>
+    bytes := hex.decode("0102030405")!!
+    expect(read_at<u16>(bytes, 3, BigEndian)!!).to(eq(0x0405_u16))
+    for offset in [-1_i64, 4, 5, 9223372036854775807] {
+      expect(read_at<u16>(bytes, offset, BigEndian)).to(fail_with(`2 bytes at offset ${offset} are not inside an array of 5`))
+      expect(write_at(bytes, offset, 9_u16, BigEndian)).to(fail_with(`2 bytes at offset ${offset} are not inside an array of 5`))
+    }
+    expect(read_at<u64>(bytes, 0, BigEndian)).to(fail_with("8 bytes at offset 0 are not inside an array of 5"))
+    write_at(bytes, 1, 0xaabb_u16, LittleEndian)!!
+    expect(hex.encode(bytes)).to(eq("01bbaa0405"))
+  }
+}
+
+describe("BinaryReader") { suite =>
+  suite.it("reads numbers one after the other") { _ =>
+    source := reader("00000280fffd073e800000", BigEndian)
+    expect(source.read<u32>()!!).to(eq(640_u32))
+    expect(source.read<i16>()!!).to(eq(-3_i16))
+    expect(source.at_end()!!).to(eq(false))
+    expect(source.position).to(eq(6_i64))
+    expect(source.read<u8>()!!).to(eq(7_u8))
+    expect(source.read<f32>()!!).to(eq(0.25_f32))
+    expect(source.at_end()!!).to(eq(true))
+    expect(source.position).to(eq(11_i64))
+  }
+
+  suite.it("takes bytes as they come") { _ =>
+    source := BinaryReader.new(Trickle { inner: BytesReader.new(hex.decode("0100000002030405")!!) }, LittleEndian)
+    expect(source.read<i32>()!!).to(eq(1))
+    expect(source.at_end()!!).to(eq(false))
+    expect(source.read_bytes(0)!!.len()).to(eq(0_i64))
+    expect(source.read_bytes(2)!!).to(eq([2_u8, 3]))
+    expect(source.at_end()!!).to(eq(false))
+    source.skip(1)!!
+    expect(source.read<u8>()!!).to(eq(5_u8))
+  }
+
+  suite.it("tells when the data ends too soon") { _ =>
+    expect(ends_early(reader("010203", BigEndian).read<u32>())).to(be_truthy())
+    expect(ends_early(reader("010203", BigEndian).read_bytes(4))).to(be_truthy())
+    expect(ends_early(reader("010203", BigEndian).skip(100000))).to(be_truthy())
+    expect(ends_early(reader("8080", BigEndian).read_varint())).to(be_truthy())
+    source := reader("010203", BigEndian)
+    source.read<u8>()!!
+    expect(source.read<u32>()).to(fail_with("the data ends at byte 3, inside 4 bytes from 1"))
+    expect(source.read_bytes(-1)).to(fail_with("cannot read -1 bytes"))
+  }
+}
+
+describe("varints") { suite =>
+  suite.it("agree with Protocol Buffers") { _ =>
+    known := #{
+      "00": 0_u64, "7f": 127_u64, "8001": 128_u64, "ac02": 300_u64, "808001": 16384_u64,
+      "ffffffffffffffffff01": 18446744073709551615_u64
+    }
+    for { key, value } in known {
+      expect(written { writer => writer.write_varint(value) }).to(eq(key))
+      expect(reader(key, BigEndian).read_varint()!!).to(eq(value))
+    }
+    signed := #{
+      "00": 0_i64, "01": -1_i64, "02": 1_i64, "7f": -64_i64, "8001": 64_i64,
+      "feffffffffffffffff01": 9223372036854775807_i64, "ffffffffffffffffff01": -9223372036854775808_i64
+    }
+    for { key, value } in signed {
+      expect(written { writer => writer.write_signed_varint(value) }).to(eq(key))
+      expect(reader(key, BigEndian).read_signed_varint()!!).to(eq(value))
+    }
+  }
+
+  suite.it("have at most 64 bits") { _ =>
+    for text in ["ffffffffffffffffff02", "8080808080808080808001", "ffffffffffffffffffff01"] {
+      expect(reader(text, BigEndian).read_varint()).to(fail_with("a varint of more than 64 bits"))
+    }
+    ## Longer than needed, but not too large.
+    expect(reader("808000", BigEndian).read_varint()!!).to(eq(0_u64))
+  }
+}
+
+describe("BinaryWriter") { suite =>
+  suite.it("writes numbers one after the other") { _ =>
+    text := written { writer =>
+      writer.write(640_u32)!
+      writer.write(-3_i16)!
+      writer.write_bytes([7_u8])!
+      writer.write(0.25_f32)
+    }
+    expect(text).to(eq("00000280fffd073e800000"))
+  }
+
+  suite.it("writes more than it gathers") { _ =>
+    sink := BytesWriter.new()
+    writer := BinaryWriter.new(sink, LittleEndian)
+    for n in 0...10000 { writer.write(n as i32)!! }
+    expect(sink.len() > 0).to(be_truthy())
+    writer.flush()!!
+    source := BinaryReader.new(BytesReader.new(sink.to_bytes()), LittleEndian)
+    expect((0...10000).all { n => source.read<i32>()!! == (n as i32) }).to(be_truthy())
+    expect(source.at_end()!!).to(eq(true))
+  }
+
+  suite.it("gives the errors of its sink") { _ =>
+    writer := BinaryWriter.new(FullDisk {}, BigEndian)
+    writer.write(1_u8)!!
+    expect(writer.flush()).to(fail_with("disk full"))
+  }
+}

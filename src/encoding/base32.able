@@ -1,0 +1,99 @@
+package base32
+
+## Base32 (RFC 4648): text of letters and digits only, for keys that people
+## read aloud or type, such as the secrets of one-time passwords. Every
+## function is O(n).
+
+import able.core.iteration
+import able.encoding.base64.{DecodeError}
+import able.kernel.{Array, __able_String_from_builtin}
+import able.text.string.{String}
+
+private BASE32_PAD := 61_u8
+private BASE32_DIGITS := __able_String_from_builtin("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567")
+private BASE32_HEX_DIGITS := __able_String_from_builtin("0123456789ABCDEFGHIJKLMNOPQRSTUV")
+## For each byte its five bits, or -1.
+private BASE32_VALUES := digit_values(BASE32_DIGITS)
+private BASE32_HEX_VALUES := digit_values(BASE32_HEX_DIGITS)
+
+private fn digit_values(digits: Array u8) -> Array i32 {
+  values: Array i32 := Array.with_capacity(256)
+  for _ in 0...256 { values.push(-1) }
+  for index in 0...32 {
+    digit := digits.read_slot(index) as i64
+    values.write_slot(digit, index as i32)
+    if digit >= 65 { values.write_slot(digit + 32, index as i32) }
+  }
+  values
+}
+
+## `bytes` as base32 with `=` padding (RFC 4648 §6).
+fn encode(bytes: Array u8) -> String { encode_with(bytes, BASE32_DIGITS, true) }
+
+## `encode` without the padding, as one-time password secrets have it.
+fn encode_unpadded(bytes: Array u8) -> String { encode_with(bytes, BASE32_DIGITS, false) }
+
+## The UTF-8 bytes of `value` as base32.
+fn encode_string(value: String) -> String { encode(__able_String_from_builtin(value)) }
+
+## `bytes` in the "extended hex" alphabet, `0` to `9` and `A` to `V`, with
+## padding (RFC 4648 §7). Its texts sort as the bytes do.
+fn encode_hex(bytes: Array u8) -> String { encode_with(bytes, BASE32_HEX_DIGITS, true) }
+
+## The bytes that `value` encodes, in either case, with or without padding.
+## Returns `DecodeError`, with the offset of the problem in bytes, for any
+## other character, spaces and line ends included, or a bad length.
+fn decode(value: String) -> !Array u8 { decode_with(__able_String_from_builtin(value), BASE32_VALUES) }
+
+## `decode` for the "extended hex" alphabet.
+fn decode_hex(value: String) -> !Array u8 { decode_with(__able_String_from_builtin(value), BASE32_HEX_VALUES) }
+
+private fn encode_with(bytes: Array u8, digits: Array u8, padded: bool) -> String {
+  out: Array u8 := Array.with_capacity((bytes.len() + 4) // 5 * 8)
+  ## The low `count` bits of `bits` are still to be written.
+  bits := 0
+  count := 0
+  for byte in bytes {
+    bits = ((bits .& 31) .<< 8) .| (byte as i32)
+    count = count + 8
+    while count >= 5 {
+      count = count - 5
+      out.push(digits.read_slot(((bits .>> count) .& 31) as i64))
+    }
+  }
+  if count > 0 { out.push(digits.read_slot(((bits .<< (5 - count)) .& 31) as i64)) }
+  if padded { while out.len() % 8 != 0 { out.push(BASE32_PAD) } }
+  String.from_bytes_unchecked(out)
+}
+
+private fn decode_with(text: Array u8, values: Array i32) -> !Array u8 {
+  out: Array u8 := Array.with_capacity(text.len() // 8 * 5 + 5)
+  bits := 0
+  count := 0
+  at := 0_i64
+  while at < text.len() {
+    digit := values.read_slot(text.read_slot(at) as i64)
+    if digit < 0 { break }
+    bits = ((bits .& 255) .<< 5) .| digit
+    count = count + 5
+    if count >= 8 {
+      count = count - 8
+      out.push(((bits .>> count) .& 255) as u8)
+    }
+    at = at + 1
+  }
+  digits := at
+  while at < text.len() && text.read_slot(at) == BASE32_PAD { at = at + 1 }
+  if at < text.len() { return corrupt(at) }
+  ## Whole bytes leave a group of 0, 2, 4, 5 or 7 digits.
+  whole := (digits % 8) match {
+    case 1 => false,
+    case 3 => false,
+    case 6 => false,
+    case _ => true
+  }
+  if !whole || (at > digits && (at % 8 != 0 || at - digits > 6)) { return corrupt(at) }
+  out
+}
+
+private fn corrupt(at: i64) -> DecodeError { DecodeError { message: `illegal base32 data at input byte ${at}` } }
