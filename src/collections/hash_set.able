@@ -3,7 +3,7 @@ import able.kernel.{Array, KernelHasher, Hasher}
 import able.collections.array
 import able.collections.hash_map.*
 import able.collections.set.{Set}
-import able.core.interfaces.{Clone, Default, Extend, Hash, Eq}
+import able.core.interfaces.{Clone, Default, Display, Extend, Hash, Eq}
 import able.core.iteration.{Iterable, Iterator, Enumerable}
 
 ## A mutable hash set of Hash + Eq values. Iteration currently follows insertion order.
@@ -210,4 +210,9 @@ impl Hash for HashSet T where T: Hash + Eq {
     hasher.write_i32(self.len() as i32)
     hasher.write_u64(combined)
   }
+}
+
+## `{v, ...}` in iteration order. O(n).
+impl Display for HashSet T where T: Hash + Eq + Display {
+  fn to_string(self: Self) -> String { `{${self.join(", ")}}` }
 }

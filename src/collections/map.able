@@ -12,7 +12,12 @@ export MapEntry
 ## of `get`, `set`, `remove` and iteration, so they cost a small number of
 ## those calls each. Concrete maps also offer lazy `keys()` and `values()`;
 ## generic code reaches them through iteration (`m.lazy().map { e => e.key }`).
+##
+## In a map whose values may be nil (`HashMap String ?i64`) a key that holds
+## nil is present, like any other. Only `get` and `remove` give nil in both
+## cases; `contains` tells them apart.
 interface Map K V for M : Iterable (MapEntry K V) {
+  ## The value for `key`; nil when the key is absent, or holds nil.
   fn get(self: Self, key: K) -> ?V;
   fn set(self: Self, key: K, value: V) -> void;
   ## Removes the key, returning its value if it was present.
@@ -21,11 +26,12 @@ interface Map K V for M : Iterable (MapEntry K V) {
   fn len(self: Self) -> i64;
   fn is_empty(self: Self) -> bool { self.len() == 0 }
 
-  ## The value for `key`, or `fallback` when the key is absent. One lookup.
+  ## The value for `key`, or `fallback` when the key is absent. One lookup
+  ## (two when it gives nil and values may be nil).
   fn get_or(self: Self, key: K, fallback: V) -> V {
     self.get(key) match {
-      case nil => fallback,
-      case value: V => value
+      case value: V => if value == nil && !self.contains(key) { fallback } else { value },
+      case nil => fallback
     }
   }
 
@@ -33,13 +39,12 @@ interface Map K V for M : Iterable (MapEntry K V) {
   ## returns it. One lookup, plus one store when absent.
   fn get_or_insert_with(self: Self, key: K, make: () -> V) -> V {
     self.get(key) match {
-      case nil => {
-        made := make()
-        self.set(key, made)
-        made
-      },
-      case value: V => value
+      case value: V => { if value != nil || self.contains(key) { return value } },
+      case nil => {}
     }
+    made := make()
+    self.set(key, made)
+    made
   }
 
   ## Stores `f(current)` for `key`, where `current` is nil when the key is
@@ -67,8 +72,11 @@ interface Map K V for M : Iterable (MapEntry K V) {
   fn merge(self: Self, other: Iterable (MapEntry K V), combine: (V, V) -> V) -> void {
     for entry: MapEntry K V in other {
       self.get(entry.key) match {
-        case nil => self.set(entry.key, entry.value),
-        case current: V => self.set(entry.key, combine(current, entry.value))
+        case current: V => {
+          absent := current == nil && !self.contains(entry.key)
+          self.set(entry.key, if absent { entry.value } else { combine(current, entry.value) })
+        },
+        case nil => self.set(entry.key, entry.value)
       }
     }
   }

@@ -3,7 +3,7 @@ package lru_cache
 import able.collections.map.{Map, MapEntry}
 import able.collections.ordered_map.{OrderedMap}
 import able.core.errors.{RangeError}
-import able.core.interfaces.{Eq, Hash}
+import able.core.interfaces.{Display, Eq, Hash}
 
 ## A map with room for `limit` entries. When it is full, a new key takes the
 ## place of the one that was used least recently:
@@ -33,7 +33,8 @@ methods LruCache K V where K: Hash + Eq {
   fn is_empty(self: Self) -> bool { self.entries.is_empty() }
   fn contains(self: Self, key: K) -> bool { self.entries.contains(key) }
 
-  ## The value of `key`, which is now the most recently used.
+  ## The value of `key`, which is now the most recently used; nil when the
+  ## key is absent, or holds nil: `contains` tells which.
   fn get(self: Self, key: K) -> ?V { self.entries.move_to_last(key) }
 
   ## The value of `key` without using it.
@@ -62,4 +63,9 @@ impl Map K V for LruCache K V where K: Hash + Eq {
   fn remove(self: Self, key: K) -> ?V { self.remove(key) }
   fn contains(self: Self, key: K) -> bool { self.contains(key) }
   fn len(self: Self) -> i64 { self.len() }
+}
+
+## `{k: v, ...}` from the least to the most recently used. O(n).
+impl Display for LruCache K V where K: Hash + Eq + Display, V: Display {
+  fn to_string(self: Self) -> String { self.entries.to_string() }
 }

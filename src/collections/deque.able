@@ -2,7 +2,7 @@ package deque
 import able.kernel.{Array}
 import able.collections.array
 import able.core.interfaces.{Clone, Default, Extend}
-import able.kernel.{PartialEq, Eq, Hash, Hasher}
+import able.kernel.{Display, PartialEq, Eq, Hash, Hasher}
 import able.core.iteration.{Iterable, Iterator, Enumerable}
 
 ## A mutable double-ended queue on a growable ring buffer, front to back.
@@ -232,4 +232,9 @@ private fn deque_elements_equal<T>(left: Deque T, right: Deque T) -> bool where 
     i = i + 1
   }
   true
+}
+
+## `[front, ..., back]`. O(n).
+impl Display for Deque T where T: Display {
+  fn to_string(self: Self) -> String { `[${self.join(", ")}]` }
 }

@@ -1,6 +1,6 @@
 import able.core.interfaces.{Error}
 import able.core.iteration.{Iterable, Iterator, IteratorEnd}
-import able.kernel.{Channel::KernelChannel, send, receive, try_receive, await_receive, await_send, close, is_closed}
+import able.kernel.{Array, Channel::KernelChannel, send, receive, receive_into, try_receive, await_receive, await_send, close, is_closed}
 
 struct ChannelClosed {}
 struct ChannelNil {}
@@ -8,7 +8,9 @@ struct ChannelSendOnClosed {}
 struct ChannelTimeout {}
 
 struct ChannelIterator T {
-  channel: Channel T
+  channel: Channel T,
+  ## Room for the value being handed over.
+  received: Array T
 }
 
 ## Re-export kernel Channel under the stdlib namespace.
@@ -36,16 +38,16 @@ impl Error for ChannelTimeout {
 }
 
 private fn channel_each<T>(channel: Channel T, visit: T -> void) -> void {
-  loop {
-    channel.receive() match {
-      case nil => { break },
-      case received: T => visit(received)
-    }
+  received: Array T := Array.with_capacity(1)
+  while channel.receive_into(received) {
+    value := received.read_slot(0)
+    received.clear()
+    visit(value)
   }
 }
 
 private fn channel_iterator<T>(channel: Channel T) -> ChannelIterator T {
-  ChannelIterator T { channel: channel }
+  ChannelIterator T { channel: channel, received: Array.with_capacity(1) }
 }
 
 methods Channel T {
@@ -88,10 +90,9 @@ impl Iterable T for Channel T {
 ## Blocks until a value arrives; ends once the channel is closed and drained.
 impl Iterator T for ChannelIterator T {
   fn next(self: Self) -> T | IteratorEnd {
-    received := self.channel.receive()
-    received match {
-      case nil => IteratorEnd {},
-      case value: T => value
-    }
+    if !self.channel.receive_into(self.received) { return IteratorEnd {} }
+    value := self.received.read_slot(0)
+    self.received.clear()
+    value
   }
 }

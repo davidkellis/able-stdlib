@@ -1,0 +1,253 @@
+package nil_element_specs
+
+import able.spec.*
+import able.collections.array
+import able.collections.deque.{Deque}
+import able.collections.hash_map
+import able.collections.hash_map.{HashMap}
+import able.collections.heap.{Heap}
+import able.collections.lazy_seq.{LazySeq}
+import able.collections.linked_list.{LinkedList}
+import able.collections.list.{List}
+import able.collections.lru_cache.{LruCache}
+import able.collections.map.{Map, MapEntry}
+import able.collections.ordered_map.{OrderedMap}
+import able.collections.persistent_map.{PersistentMap}
+import able.collections.persistent_queue.{PersistentQueue}
+import able.collections.persistent_sorted_map.{PersistentSortedMap}
+import able.collections.queue.{Queue}
+import able.collections.tree_map.{TreeMap}
+import able.collections.vector.{Vector}
+import able.concurrency.{Channel, parallel_map}
+import able.core.iteration.{Iterable, Iterator, IteratorEnd}
+import able.core.interfaces.{Equal, Greater, Less, Ordering}
+
+## nil is an element or value like any other in a collection of `?T`: it is
+## never lost, never the end, and never taken for an absent one.
+
+fn sample() -> Array ?i64 { [nil, 1, nil, nil, 2, nil] }
+
+## Every way to walk a collection of the sample gives all six elements.
+fn walks_all(items: Iterable ?i64) -> void {
+  expect(items.to_array()).to(eq(sample()))
+  visited: Array ?i64 := []
+  items.each { value => visited.push(value) }
+  expect(visited).to(eq(sample()))
+  looped: Array ?i64 := []
+  for value in items { looped.push(value) }
+  expect(looped).to(eq(sample()))
+  expect(items.count { value => value == nil }).to(eq(4_i64))
+  expect(items.lazy().map { value => value }.to_array()).to(eq(sample()))
+}
+
+## What a mutable map must do with a key that holds nil.
+fn keeps_nil_values(map: Map String ?i64) -> void {
+  map.set("held", nil)
+  map.set("one", 1)
+  expect(map.len()).to(eq(2_i64))
+  expect(map.contains("held")).to(eq(true))
+  expect(map.get("held")).to(eq(nil))
+
+  expect(map.get_or("held", 7)).to(eq(nil))
+  expect(map.get_or("one", 7)).to(eq(1_i64))
+  expect(map.get_or("absent", 7)).to(eq(7_i64))
+
+  expect(map.get_or_insert_with("held") { => 8 }).to(eq(nil))
+  expect(map.get_or_insert_with("new") { => 8 }).to(eq(8_i64))
+  expect(map.get_or_insert_with("new nil") { => nil }).to(eq(nil))
+  expect(map.contains("new nil")).to(eq(true))
+  expect(map.len()).to(eq(4_i64))
+
+  incoming: Array (MapEntry String ?i64) := [MapEntry { key: "held", value: 5 }, MapEntry { key: "one", value: nil }, MapEntry { key: "merged", value: nil }]
+  map.merge(incoming) { mine, theirs => (mine or { 100 }) + (theirs or { 1000 }) }
+  expect(map.get("held")).to(eq(105_i64))
+  expect(map.get("one")).to(eq(1001_i64))
+  expect(map.contains("merged")).to(eq(true))
+  expect(map.get("merged")).to(eq(nil))
+
+  expect(map.update("merged") { value => value }).to(eq(nil))
+  map.retain { entry => entry.value == nil }
+  expect(map.lazy().map { entry => entry.key }.to_array().sorted()).to(eq(["merged", "new nil"]))
+  map.remove("merged")
+  expect(map.contains("merged")).to(eq(false))
+}
+
+fn nil_last(a: ?i64, b: ?i64) -> Ordering {
+  a match {
+    case nil => if b == nil { Equal } else { Greater },
+    case x: i64 => b match { case nil => Less, case y: i64 => x.cmp(y) }
+  }
+}
+
+fn found(outcome: !(?i64)) -> String {
+  outcome match { case error: Error => error.message(), case nil => "nil", case value: i64 => value.to_string() }
+}
+
+describe("collections with nil elements") { suite =>
+  suite.it("walk every element") { _ctx =>
+    walks_all(sample())
+    walks_all(Vector.from(sample()))
+    walks_all(List.from(sample()))
+    walks_all(LinkedList.from(sample()))
+    walks_all(Deque.from(sample()))
+    walks_all(Queue.from(sample()))
+    walks_all(PersistentQueue.from(sample()))
+    walks_all(LazySeq.from(sample()))
+  }
+
+  suite.it("map and filter every element") { _ctx =>
+    expect(Vector.from(sample()).map { value => value }.to_array()).to(eq(sample()))
+    expect(List.from(sample()).map { value => value }.to_array()).to(eq(sample()))
+    expect(LinkedList.from(sample()).filter { value => value == nil }.len()).to(eq(4_i64))
+    expect(Deque.from(sample()).drop(2).len()).to(eq(4_i64))
+    expect(LazySeq.from(sample()).take(4).len()).to(eq(4_i64))
+  }
+
+  suite.it("take elements out of vectors and queues") { _ctx =>
+    vector := Vector.from(sample())
+    popped := vector.pop()!!
+    expect(popped.value).to(eq(nil))
+    expect(popped.rest.len()).to(eq(5_i64))
+    expect(vector.update(0) { value => value or { 9 } }.get(0)).to(eq(9_i64))
+    expect(vector.update(6) { _ => 9 }.len()).to(eq(6_i64))
+
+    waiting := PersistentQueue.from(sample()).enqueue(nil)
+    taken := 0
+    while !waiting.is_empty() {
+      waiting = waiting.dequeue()!!.rest
+      taken = taken + 1
+    }
+    expect(taken).to(eq(7))
+    expect(waiting.dequeue() == nil).to(eq(true))
+
+    queue := Queue.from(sample())
+    expect(queue.dequeue()).to(eq(nil))
+    expect(queue.len()).to(eq(5_i64))
+    deque := Deque.from(sample())
+    expect(deque.pop_back()).to(eq(nil))
+    expect(deque.pop_back()).to(eq(2_i64))
+    expect(deque.len()).to(eq(4_i64))
+    linked := LinkedList.from(sample())
+    expect(linked.pop_front()).to(eq(nil))
+    expect(linked.len()).to(eq(5_i64))
+  }
+
+  suite.it("read lazily") { _ctx =>
+    lazy_items := LazySeq.from(sample())
+    expect(lazy_items.is_empty()).to(eq(false))
+    expect(lazy_items.get(4)).to(eq(2_i64))
+    expect(lazy_items.len()).to(eq(6_i64))
+    expect(lazy_items.tail().to_array().len()).to(eq(5_i64))
+    none: Array ?i64 := []
+    expect(LazySeq.from(none).is_empty()).to(eq(true))
+    expect(LazySeq.from(none).tail().len()).to(eq(0_i64))
+  }
+
+  suite.it("arrive through a channel") { _ctx =>
+    ## Closed before the first receive: the nils sent are not the end.
+    for walk in 0..2 {
+      channel: Channel ?i64 := Channel.new(10)
+      for value in sample() { channel.send(value) }
+      channel.close()
+      received: Array ?i64 := []
+      walk match {
+        case 0 => { for value in channel { received.push(value) } },
+        case 1 => channel.each { value => received.push(value) },
+        case _ => { received = channel.lazy().to_array() }
+      }
+      expect(received).to(eq(sample()))
+    }
+  }
+
+  suite.it("order nil as told") { _ctx =>
+    heap: Heap ?i64 := Heap.new_with(nil_last)
+    for value in sample() { heap.push(value) }
+    expect(heap.pop()).to(eq(1_i64))
+    expect(heap.pop()).to(eq(2_i64))
+    expect(heap.pop()).to(eq(nil))
+    expect(heap.len()).to(eq(3_i64))
+    expect(sample().max_with(nil_last)).to(eq(nil))
+    expect(sample().min_with(nil_last)).to(eq(1_i64))
+    nil_first := { a: ?i64, b: ?i64 => nil_last(b, a) }
+    expect(sample().min_with(nil_first)).to(eq(nil))
+  }
+
+  suite.it("adapt and combine") { _ctx =>
+    six := sample()
+    expect(six.lazy().filter { value => value == nil }.to_array().len()).to(eq(4_i64))
+    expect(six.lazy().take(3).to_array()).to(eq([nil, 1_i64, nil]))
+    expect(six.lazy().drop(4).to_array()).to(eq([2_i64, nil]))
+    expect(six.lazy().take_while { value => value != 2 }.to_array().len()).to(eq(4_i64))
+    expect(six.lazy().drop_while { value => value == nil }.to_array().len()).to(eq(5_i64))
+    expect(six.lazy().flat_map { value => [value, value] }.to_array().len()).to(eq(12_i64))
+    expect(six.lazy().zip(six).to_array().len()).to(eq(6_i64))
+    expect(six.lazy().enumerate().to_array().len()).to(eq(6_i64))
+    expect(six.lazy().chain(six).to_array().len()).to(eq(12_i64))
+    expect(six.lazy().step_by(2).to_array()).to(eq([nil, nil, 2_i64]))
+    expect(six.lazy().chunks(4).map { chunk => chunk.len() }.to_array()).to(eq([4_i64, 2]))
+    expect(six.lazy().windows(2).to_array().len()).to(eq(5_i64))
+    expect(six.reduce { a, b => if a == nil && b == nil { 50 } else { nil } }).to(eq(50_i64))
+    nils: Array ?i64 := [nil, nil]
+    expect(nils.reduce { _a, _b => 3 }).to(eq(3_i64))
+    expect(six.fold(0_i64) { total, value => total + (value or { 10 }) }).to(eq(43_i64))
+    expect(six.partition { value => value == nil }.matching.len()).to(eq(4_i64))
+    expect(six.group_by { value => value == nil }.get(true)!!.len()).to(eq(4_i64))
+    expect(parallel_map(six, 3) { value => value }).to(eq(six))
+  }
+}
+
+describe("maps with nil values") { suite =>
+  suite.it("know a key that holds nil") { _ctx =>
+    hashed: HashMap String ?i64 := HashMap.new()
+    keeps_nil_values(hashed)
+    sorted: TreeMap String ?i64 := TreeMap.new()
+    keeps_nil_values(sorted)
+    ordered: OrderedMap String ?i64 := OrderedMap.new()
+    keeps_nil_values(ordered)
+    cached: LruCache String ?i64 := LruCache.new(10)
+    keeps_nil_values(cached)
+  }
+
+  suite.it("index a key that holds nil") { _ctx =>
+    hashed: HashMap String ?i64 := HashMap.new()
+    hashed.set("held", nil)
+    expect(found(hashed["held"])).to(eq("nil"))
+    expect(found(hashed["absent"])).to(eq("key absent is not in the map"))
+    ordered: OrderedMap String ?i64 := OrderedMap.new()
+    ordered.set("held", nil)
+    expect(found(ordered["held"])).to(eq("nil"))
+    expect(found(ordered["absent"])).to(eq("key absent is not in the map"))
+  }
+
+  suite.it("walk and transform every entry") { _ctx =>
+    hashed: HashMap String ?i64 := HashMap.new()
+    hashed.set("a", nil)
+    hashed.set("b", 2)
+    expect(hashed.values().to_array()).to(eq([nil, 2_i64]))
+    expect(hashed.map_values { value => value }.len()).to(eq(2_i64))
+    expect(hashed.filter { entry => entry.value == nil }.contains("a")).to(eq(true))
+    expect(hashed == hashed.clone()).to(eq(true))
+  }
+
+  suite.it("persist nil values") { _ctx =>
+    empty: PersistentMap String ?i64 := PersistentMap.new()
+    map := empty.set("held", nil)
+    expect(map.len()).to(eq(1_i64))
+    expect(map.contains("held")).to(eq(true))
+    expect(map.get_or("held", 3)).to(eq(nil))
+    expect(map.get_or("absent", 3)).to(eq(3_i64))
+    incoming: Array (MapEntry String ?i64) := [MapEntry { key: "held", value: 5 }]
+    expect(map.merge(incoming) { mine, theirs => if mine == nil { theirs } else { 0 } }.get("held")).to(eq(5_i64))
+    expect(map.remove("held").len()).to(eq(0_i64))
+    builder := empty.builder()
+    builder.set("held", nil)
+    expect(builder.contains("held")).to(eq(true))
+    expect(builder.finish().values().to_array().len()).to(eq(1_i64))
+
+    sorted_empty: PersistentSortedMap String ?i64 := PersistentSortedMap.new()
+    sorted_map := sorted_empty.set("held", nil)
+    expect(sorted_map.set_if_absent("held", 1).get("held")).to(eq(nil))
+    expect(sorted_map.values().to_array().len()).to(eq(1_i64))
+    expect(sorted_map.remove("held").is_empty()).to(eq(true))
+  }
+}

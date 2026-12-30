@@ -1,7 +1,7 @@
 package heap
 
 import able.collections.array
-import able.core.interfaces.{Default, Extend, Less, Ord, Ordering}
+import able.core.interfaces.{Default, Display, Extend, Less, Ord, Ordering}
 import able.kernel.{Array}
 
 ## A mutable binary heap on an Array: `pop` and `peek` give the smallest
@@ -110,4 +110,10 @@ impl Extend T for Heap T where T: Ord {
     self.push(value)
     self
   }
+}
+
+## `[a, b, ...]`: the value that `pop` gives next, then the others in no
+## particular order. O(n).
+impl Display for Heap T where T: Display {
+  fn to_string(self: Self) -> String { `[${self.join(", ")}]` }
 }

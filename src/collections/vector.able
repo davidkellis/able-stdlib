@@ -222,6 +222,11 @@ methods Vector T {
   ## The element at `index`; nil when out of range. O(log32 n).
   fn get(self: Self, index: i64) -> ?T {
     if index < 0 || index >= self.count { return nil }
+    self.read_slot(index)
+  }
+
+  ## The element at `index`, which must be in range. O(log32 n).
+  fn read_slot(self: Self, index: i64) -> T {
     offset := vector_tail_offset(self.count)
     if index >= offset { return self.tail.read_slot(index - offset) }
     vector_leaf_at(self.root, self.shift, index).read_slot(index .& 31)
@@ -251,10 +256,8 @@ methods Vector T {
   ## A new vector with `f(current)` at `index`; this vector when `index` is
   ## out of range. O(log32 n).
   fn update(self: Self, index: i64, f: T -> T) -> Vector T {
-    self.get(index) match {
-      case nil => self,
-      case current: T => self.set(index, f(current))
-    }
+    if index < 0 || index >= self.count { return self }
+    self.set(index, f(self.read_slot(index)))
   }
 
   ## A new vector with `value` at the end. O(log32 n): copies the tail (up
@@ -274,10 +277,8 @@ methods Vector T {
 
   ## The last element and the vector without it. O(log32 n).
   fn pop(self: Self) -> ?Popped T (Vector T) {
-    self.last() match {
-      case nil => nil,
-      case value: T => Popped { value: value, rest: self.without_last() }
-    }
+    if self.count == 0 { return nil }
+    Popped { value: self.read_slot(self.count - 1), rest: self.without_last() }
   }
 
   ## The vector without its last element (itself when empty). O(log32 n).

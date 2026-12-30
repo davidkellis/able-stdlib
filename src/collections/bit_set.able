@@ -2,7 +2,7 @@ package bit_set
 import able.kernel.{Array, KernelHasher, Eq, Hash, Hasher}
 import able.collections.array
 import able.collections.set.{Set}
-import able.core.interfaces.{Default, Extend, Clone}
+import able.core.interfaces.{Default, Display, Extend, Clone}
 import able.core.iteration.{Iterable, Iterator}
 
 ## A mutable set of non-negative i64 values stored as one bit each in 64-bit
@@ -287,4 +287,9 @@ impl Hash for BitSet {
     hasher.write_i32(self.len() as i32)
     hasher.write_u64(combined)
   }
+}
+
+## `{v, ...}` in ascending order. O(values + words).
+impl Display for BitSet {
+  fn to_string(self: Self) -> String { `{${self.join(", ")}}` }
 }

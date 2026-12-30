@@ -44,7 +44,8 @@ methods TreeMap K V where K: Ord {
   ## O(1).
   fn is_empty(self: Self) -> bool { self.size == 0 }
 
-  ## The value stored under `key`. O(log n).
+  ## The value stored under `key`; nil when the key is absent, or holds nil:
+  ## `contains` tells which. O(log n).
   fn get(self: Self, key: K) -> ?V { sorted_get(self.root, key) }
 
   ## True when the map holds `key`. O(log n).
