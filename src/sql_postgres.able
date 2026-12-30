@@ -1,0 +1,494 @@
+package sql
+
+## PostgreSQL, spoken to directly. Statements go through the extended query
+## protocol: prepared once for each connection, arguments and results as text.
+
+import able.collections.array
+import able.collections.lru_cache.{LruCache}
+import able.core.interfaces.{Error}
+import able.encoding.binary.{BigEndian, append}
+import able.encoding.hex
+import able.kernel.{Array, __able_String_from_builtin}
+import able.numbers.decimal.{Decimal}
+import able.numbers.parse
+import able.text.string.{String}
+import able.time.{DateTime, Duration, Instant}
+import able.uuid.{Uuid}
+
+private PG_STATEMENTS := 64
+## How many rows the server sends at a time.
+private PG_ROWS := 500
+
+## A statement that the server has prepared.
+private struct PgStatement {
+  name: String,
+  parameters: i64,
+  columns: Array String,
+  types: Array i64
+}
+
+private struct PostgresConnection {
+  stream: PgStream,
+  address: PgAddress,
+  backend: PgBackend,
+  statements: LruCache String PgStatement,
+  ## How many statements had a name so far.
+  named: i64,
+  ## 'I' no transaction, 'T' in one, 'E' in one that has failed.
+  state: char,
+  ## The cursor whose rows are still at the server or on the way.
+  active: ?PgCursor,
+  used_at: Instant
+}
+
+private fn postgres_pool(url: String, options: DatabaseOptions) -> !ConnectionPool {
+  address := pg_address(url)!
+  ConnectionPool.new(options, false) { => postgres_connect(address, options) }
+}
+
+private fn postgres_connect(address: PgAddress, options: DatabaseOptions) -> !SqlConnection {
+  tcp := pg_reach(address, options.connect_timeout)!
+  ready := false
+  do {
+    tcp.set_nodelay(true)!
+    tcp.set_read_timeout(options.connect_timeout)!
+    stream := PgStream.new(tcp)
+    backend := pg_login(stream, address, options.read_only)!
+    tcp.set_read_timeout(nil)!
+    connection := PostgresConnection {
+      stream,
+      address,
+      backend,
+      statements: LruCache.new(PG_STATEMENTS),
+      named: 0,
+      state: 'I',
+      active: nil,
+      used_at: Instant.now()
+    }
+    ready = true
+    connection
+  } ensure { if !ready { tcp.close() or { void } } }
+}
+
+## What the server answered to a batch of messages.
+private struct PgAnswer {
+  rows: Array (Array SqlValue),
+  affected: i64,
+  ## Whether the statement has more rows.
+  suspended: bool
+}
+
+methods PostgresConnection {
+  ## The statement of `sql`, prepared, in one exchange when it is new.
+  private fn statement(self: Self, sql: String) -> !PgStatement {
+    if known: PgStatement = self.statements.get(sql) { return known }
+    self.named = self.named + 1
+    name := `able_${self.named}`
+    stream := self.stream
+    if self.statements.len() >= PG_STATEMENTS { self.forget_oldest() }
+    stream.put("P") { out =>
+      pg_put_text(out, name)
+      pg_put_text(out, sql)
+      append<i16>(out, 0, BigEndian)
+    }
+    stream.put("D") { out =>
+      out.push(pg_byte("S"))
+      pg_put_text(out, name)
+    }
+    self.put_sync()
+    stream.send()!
+    made := PgStatement { name, parameters: 0, columns: [], types: [] }
+    self.until_ready { message =>
+      message.kind match {
+        case 't' => { made.parameters = message.number<u16>()! as i64 },
+        case 'T' => pg_columns(message, made)!,
+        case _ => {}
+      }
+      void
+    }!
+    self.statements.set(sql, made)
+    made
+  }
+
+  private fn forget_oldest(self: Self) -> void {
+    oldest: ?String := nil
+    for { key } in self.statements { oldest = key; break }
+    if key: String = oldest { self.forget(key) }
+  }
+
+  ## The server learns of it with the next messages.
+  private fn forget(self: Self, sql: String) -> void {
+    if unused: PgStatement = self.statements.remove(sql) {
+      self.stream.put("C") { out =>
+        out.push(pg_byte("S"))
+        pg_put_text(out, unused.name)
+      }
+    }
+  }
+
+  private fn put_sync(self: Self) -> void { self.stream.put("S") { _ => void } }
+
+  private fn put_execute(self: Self, most: i32) -> void {
+    self.stream.put("E") { out =>
+      out.push(0_u8)
+      append<i32>(out, most, BigEndian)
+    }
+  }
+
+  private fn put_bind(self: Self, statement: PgStatement, args: Array SqlValue) -> void {
+    self.stream.put("B") { out =>
+      ## The portal without a name, and every value as text.
+      out.push(0_u8)
+      pg_put_text(out, statement.name)
+      append<i16>(out, 0, BigEndian)
+      append<u16>(out, args.len() as u16, BigEndian)
+      for arg in args {
+        pg_argument(arg) match {
+          case nil => append<i32>(out, -1, BigEndian),
+          case text: String => {
+            bytes := __able_String_from_builtin(text)
+            append<i32>(out, bytes.len() as i32, BigEndian)
+            out.push_all(bytes)
+          }
+        }
+      }
+      append<i16>(out, 0, BigEndian)
+    }
+  }
+
+  ## Prepares and binds. What must happen before anything new can begin.
+  private fn begin_run(self: Self, sql: String, args: Array SqlValue) -> !PgStatement {
+    self.free()!
+    statement := self.statement(sql)!
+    if statement.parameters != args.len() { return sql_error(Misuse, `the statement takes ${statement.parameters} arguments, got ${args.len()}`) }
+    self.put_bind(statement, args)
+    statement
+  }
+
+  ## Lets the cursor that is running keep its remaining rows in memory.
+  private fn free(self: Self) -> !void {
+    if cursor: PgCursor = self.active { cursor.read_ahead()! }
+    void
+  }
+
+  ## Reads messages up to "ready" and returns the first error among them.
+  private fn until_ready(self: Self, handle: PgMessage -> !void) -> !void {
+    failure: ?Error := nil
+    loop {
+      message := self.stream.receive()!
+      message.kind match {
+        case 'E' => {
+          failed := pg_failure(message)!
+          if failed.is_fatal {
+            self.stream.leave()
+            return failed.error
+          }
+          if failure == nil { failure = failed.error }
+        },
+        case 'Z' => {
+          self.state = pg_letter(message.number<u8>()!)
+          break
+        },
+        case 'G' => {
+          self.stream.put("f") { out => pg_put_text(out, "able.sql cannot copy") }
+          self.stream.send()!
+        },
+        case 'H' => { failure = sql_error(Misuse, "able.sql cannot copy") },
+        case _ => { if failure == nil { handle(message) match { case error: Error => { failure = error }, case _ => {} } } }
+      }
+    }
+    self.used_at = Instant.now()
+    failure match { case error: Error => error, case nil => void }
+  }
+
+  ## Runs `work` again when the server says that a table has changed since the
+  ## statement was prepared.
+  private fn with_fresh_statement<T>(self: Self, sql: String, work: () -> !T) -> !T {
+    outcome := work()
+    outcome match {
+      case error: SqlError => {
+        if error.code == "0A000" || error.code == "26000" {
+          self.forget(sql)
+          if self.state == 'I' && !self.stream.broken { return work() }
+        }
+      },
+      case _ => {}
+    }
+    outcome
+  }
+}
+
+private fn pg_columns(message: PgMessage, statement: PgStatement) -> !void {
+  for _ in 0...(message.number<i16>()!) {
+    statement.columns.push(message.text()!)
+    message.bytes(6)!
+    statement.types.push(message.number<u32>()! as i64)
+    message.bytes(8)!
+  }
+  void
+}
+
+impl SqlConnection for PostgresConnection {
+  fn start(self: Self, sql: String, args: Array SqlValue) -> !SqlCursor {
+    self.with_fresh_statement(sql) { =>
+      statement := self.begin_run(sql, args)!
+      cursor := PgCursor { connection: self, statement, rows: [], at: 0, has_more: true, ended: false }
+      self.active = cursor
+      cursor.fetch(PG_ROWS)!
+      cursor
+    }
+  }
+
+  fn execute(self: Self, sql: String, args: Array SqlValue) -> !Executed {
+    self.with_fresh_statement(sql) { =>
+      self.begin_run(sql, args)!
+      self.put_execute(0)
+      self.put_sync()
+      self.stream.send()!
+      affected := 0_i64
+      self.until_ready { message =>
+        if message.kind == 'C' { affected = pg_affected(message.text()!) }
+        void
+      }!
+      Executed { rows_affected: affected, last_id: nil }
+    }
+  }
+
+  fn execute_script(self: Self, sql: String) -> !void {
+    self.free()!
+    self.stream.put("Q") { out => pg_put_text(out, sql) }
+    self.stream.send()!
+    self.until_ready { _ => void }
+  }
+
+  fn check(self: Self, sql: String) -> !void {
+    self.free()!
+    self.statement(sql)!
+    void
+  }
+
+  fn begin_text(self: Self) -> String { "begin" }
+
+  fn check_transaction(self: Self) -> !void {
+    if self.stream.broken { return sql_error(ConnectionLost, "the connection was lost") }
+    self.state match {
+      case 'E' => sql_error(Other, "an earlier error has ended the transaction: put what may fail into a transaction of its own inside it"),
+      case 'I' => sql_error(Other, "the transaction was ended by a statement in it"),
+      case _ => void
+    }
+  }
+
+  fn finish_cursors(self: Self) -> void { if cursor: PgCursor = self.active { cursor.finish() } }
+
+  fn is_idle(self: Self) -> bool { !self.stream.broken && self.state == 'I' && self.active == nil }
+
+  fn recover(self: Self) -> bool {
+    self.finish_cursors()
+    if !self.stream.broken && self.state != 'I' { self.execute_script("rollback") or { void } }
+    self.is_idle()
+  }
+
+  ## A server or a firewall may have dropped a connection that was not used
+  ## for a while.
+  fn is_alive(self: Self) -> bool {
+    if self.used_at.elapsed() < Duration.from_secs(30) { return true }
+    self.ping() match { case _: Error => false, case _ => true }
+  }
+
+  fn close(self: Self) -> void {
+    if self.stream.broken && !self.stream.gone {
+      ## The server may still compute for it.
+      spawn { self.request_cancel() }
+    } elsif !self.stream.broken {
+      self.stream.put("X") { _ => void }
+      self.stream.send() or { void }
+    }
+    self.stream.tcp.close() or { void }
+  }
+}
+
+methods PostgresConnection {
+  private fn ping(self: Self) -> !void {
+    self.stream.tcp.set_read_timeout(Duration.from_secs(5))!
+    self.put_sync()
+    self.stream.send()!
+    self.until_ready { _ => void }!
+    self.stream.tcp.set_read_timeout(nil)
+  }
+
+  ## Asks the server, on a connection made for that, to stop what it does.
+  private fn request_cancel(self: Self) -> void {
+    tcp := pg_reach(self.address, Duration.from_secs(5)) or { return }
+    stream := PgStream.new(tcp)
+    stream.put(nil) { out =>
+      append<i32>(out, 80877102, BigEndian)
+      append<i32>(out, self.backend.process, BigEndian)
+      out.push_all(self.backend.secret)
+    }
+    stream.send() or { void }
+    tcp.close() or { void }
+  }
+}
+
+## The number at the end of `UPDATE 3` or `INSERT 0 1`; 0 for a SELECT.
+private fn pg_affected(tag: String) -> i64 {
+  if tag.starts_with("SELECT") || tag.starts_with("FETCH") { return 0 }
+  i64.parse(tag.split(" ").last() or { "" }) or { 0_i64 }
+}
+
+private struct PgCursor {
+  connection: PostgresConnection,
+  statement: PgStatement,
+  ## Rows that have arrived; those before `at` were read.
+  rows: Array (Array SqlValue),
+  at: i64,
+  ## Whether the server has more. It then waits for what to do.
+  has_more: bool,
+  ended: bool
+}
+
+methods PgCursor {
+  ## Gets up to `most` more rows, or with 0 all. After the last one the
+  ## connection is free.
+  private fn fetch(self: Self, most: i32) -> !void {
+    connection := self.connection
+    stream := connection.stream
+    connection.put_execute(most)
+    ## Flush: answer now, and keep the portal.
+    stream.put("H") { _ => void }
+    stream.send()!
+    copies := false
+    loop {
+      message := stream.receive()!
+      message.kind match {
+        case 'D' => self.rows.push(pg_row(message, self.statement.types)!),
+        case 's' => { return void },
+        case 'E' => {
+          failed := pg_failure(message)!
+          self.has_more = false
+          connection.active = nil
+          if failed.is_fatal { stream.leave() } else { self.sync() or { void } }
+          return failed.error
+        },
+        ## The end of the statement, or of an empty one.
+        case 'C' => {
+          self.complete()!
+          return if copies { sql_error(Misuse, "able.sql cannot copy") } else { void }
+        },
+        case 'I' => { return self.complete() },
+        case 'G' => {
+          stream.put("f") { out => pg_put_text(out, "able.sql cannot copy") }
+          stream.send()!
+        },
+        case 'H' => { copies = true },
+        case _ => {}
+      }
+    }
+  }
+
+  ## Outside a transaction this commits, and may fail in doing so.
+  private fn complete(self: Self) -> !void {
+    self.has_more = false
+    self.connection.active = nil
+    self.sync()
+  }
+
+  private fn sync(self: Self) -> !void {
+    self.connection.put_sync()
+    self.connection.stream.send()!
+    self.connection.until_ready { _ => void }
+  }
+
+  private fn read_ahead(self: Self) -> !void {
+    self.rows = self.rows.slice(self.at, self.rows.len())!
+    self.at = 0
+    if self.has_more { self.fetch(0) } else { void }
+  }
+}
+
+impl SqlCursor for PgCursor {
+  fn columns(self: Self) -> Array String { self.statement.columns }
+
+  fn next(self: Self) -> !(?(Array SqlValue)) {
+    if self.ended { return sql_error(Misuse, "the transaction of these rows has ended") }
+    if self.at >= self.rows.len() {
+      if !self.has_more { return nil }
+      self.rows = []
+      self.at = 0
+      self.fetch(PG_ROWS)!
+      if self.rows.is_empty() { return nil }
+    }
+    self.at = self.at + 1
+    self.rows.read_slot(self.at - 1)
+  }
+
+  fn finish(self: Self) -> void {
+    if self.ended { return }
+    self.ended = true
+    self.rows = []
+    if self.has_more {
+      self.has_more = false
+      self.connection.active = nil
+      if !self.connection.stream.broken { self.sync() or { void } }
+    }
+  }
+}
+
+## ---- Values ----
+
+private fn pg_argument(value: SqlValue) -> ?String {
+  value match {
+    case SqlNull => nil,
+    case bytes: Array u8 => `\\x${hex.encode(bytes)}`,
+    case _ => value_text(value)
+  }
+}
+
+private fn pg_row(message: PgMessage, types: Array i64) -> !Array SqlValue {
+  count := message.number<i16>()! as i64
+  if count != types.len() { return pg_garbled("a row with other columns than announced") }
+  values: Array SqlValue := Array.with_capacity(count)
+  for index in 0...count {
+    length := message.number<i32>()! as i64
+    if length < 0 { values.push(SqlNull) } else { values.push(pg_value(pg_text(message.bytes(length)!)!, types.read_slot(index))) }
+  }
+  values
+}
+
+## A value by the number of its type. What has no Able type here, or no value
+## in it ("NaN" as a decimal, "infinity" as a time), stays text.
+private fn pg_value(text: String, type_id: i64) -> SqlValue {
+  type_id match {
+    ## text and varchar
+    case 25 => text,
+    case 1043 => text,
+    ## int8, int2, int4, oid
+    case 20 => i64.parse(text) or { return text },
+    case 21 => i64.parse(text) or { return text },
+    case 23 => i64.parse(text) or { return text },
+    case 26 => i64.parse(text) or { return text },
+    case 16 => text == "t",
+    ## float4, float8
+    case 700 => pg_float(text),
+    case 701 => pg_float(text),
+    case 1700 => Decimal.parse(text) or { return text },
+    case 17 => {
+      digits := text.strip_prefix("\\x") or { return text }
+      hex.decode(digits) or { return text }
+    },
+    ## timestamp, timestamptz
+    case 1114 => sql_time(text) or { return text },
+    case 1184 => sql_time(text) or { return text },
+    case 2950 => Uuid.parse(text) or { return text },
+    case _ => text
+  }
+}
+
+private fn pg_float(text: String) -> SqlValue {
+  text match {
+    case "Infinity" => 1.0 / 0.0,
+    case "-Infinity" => -1.0 / 0.0,
+    case "NaN" => 0.0 / 0.0,
+    case _ => f64.parse(text) or { return text }
+  }
+}

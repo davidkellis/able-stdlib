@@ -64,8 +64,10 @@ methods Database {
       case text: String => {
         if file: String = text.strip_prefix("sqlite:") {
           sqlite_pool(file.strip_prefix("//") or { file }, chosen)
+        } elsif text.starts_with("postgres://") || text.starts_with("postgresql://") {
+          postgres_pool(text, chosen)!
         } else {
-          return sql_error(Misuse, "a database URL starts with \"sqlite:\"")
+          return sql_error(Misuse, "a database URL starts with \"sqlite:\" or \"postgres://\"")
         }
       }
     }

@@ -282,8 +282,9 @@ describe("able.sql errors on SQLite") { suite =>
       read_only := DatabaseOptions { ...DatabaseOptions.default(), read_only: true }
       expect(kind_of(Database.open(dir / "a.db", read_only)) == ConnectionLost).to(be_truthy())
       expect(fs.exists(dir / "a.db")).to(eq(false))
+      expect(kind_of(Database.open("notes.db")) == Misuse).to(be_truthy())
       fs.write_text(dir / "text.db", "This is a text, and no database. ".repeat(100))!
-      expect(Database.open(dir / "text.db")).to(fail_with("file is not a database"))
+      expect(Database.open(dir / "text.db")).to(fail_with(`cannot open ${dir / "text.db"}: file is not a database`))
       expect(kind_of(Database.open("notes.db")) == Misuse).to(be_truthy())
       void
     }

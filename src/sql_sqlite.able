@@ -34,10 +34,7 @@ private fn sqlite_connect(file: String, options: DatabaseOptions) -> !SqlConnect
   ## SQLITE_OPEN_NOMUTEX with READONLY, or with READWRITE and CREATE.
   flags := if options.read_only { 0x8001 } else { 0x8006 }
   handle := sqlite_open(file, flags, options.sqlite_library or { "" }) match {
-    case error: Error => {
-      failure := sqlite_error(error)
-      return SqlError { ...failure, message: `cannot open ${file}: ${failure.message}` }
-    },
+    case error: Error => { return cannot_open(file, error) },
     case opened: IoHandle => opened
   }
   connection := SqliteConnection {
@@ -49,16 +46,30 @@ private fn sqlite_connect(file: String, options: DatabaseOptions) -> !SqlConnect
   }
   ready := false
   do {
-    connection.execute_script("pragma foreign_keys = on")!
-    ## Only a new file gets a write-ahead log, with which readers and a writer
-    ## do not block each other: the mode stays with the file.
-    if !options.read_only && connection.is_new()! { connection.execute_script("pragma journal_mode = wal")! }
-    ready = true
-    connection
+    connection.set_up() match {
+      case error: Error => cannot_open(file, error),
+      case _ => {
+        ready = true
+        connection
+      }
+    }
   } ensure { if !ready { connection.close() } }
 }
 
+private fn cannot_open(file: String, error: Error) -> SqlError {
+  failure := sqlite_error(error)
+  SqlError { ...failure, message: `cannot open ${file}: ${failure.message}` }
+}
+
 methods SqliteConnection {
+  private fn set_up(self: Self) -> !void {
+    self.execute_script("pragma foreign_keys = on")!
+    ## Only a new file gets a write-ahead log, with which readers and a writer
+    ## do not block each other: the mode stays with the file.
+    if self.is_new()! && !self.read_only { self.execute_script("pragma journal_mode = wal")! }
+    void
+  }
+
   ## Reading this also finds out whether the file is a database.
   private fn is_new(self: Self) -> !bool {
     cursor := self.start("select count(*) from sqlite_master", [])!
@@ -231,6 +242,8 @@ impl SqlConnection for SqliteConnection {
 
   fn finish_cursors(self: Self) -> void { while cursor: SqliteCursor = self.cursors.last() { cursor.finish() } }
 
+  fn is_alive(self: Self) -> bool { true }
+
   fn is_idle(self: Self) -> bool { sqlite_state(self.handle, 3) match { case state: i64 => state == 1, case _ => false } }
 
   fn recover(self: Self) -> bool {
@@ -300,7 +313,7 @@ private fn is_insert(sql: String) -> bool {
 
 ## The SqlError for a failure "code<TAB>message" of a call into the library.
 private fn sqlite_error(error: Error) -> SqlError {
-  if known: SqlError = error { return known }
+  error match { case known: SqlError => { return known }, case _ => {} }
   [number, message] := error.message().split_limit("\t", 2) else { return SqlError { kind: Other, message: error.message(), code: "", cause: error } }
   code := i64.parse(number) or { -1_i64 }
   kind: SqlErrorKind := code match {

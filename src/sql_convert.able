@@ -2,7 +2,7 @@ package sql
 
 import able.core.interfaces.{Error}
 import able.core.options.{Optional}
-import able.kernel.{Array}
+import able.kernel.{Array, __able_String_from_builtin}
 import able.numbers.decimal.{Decimal}
 import able.numbers.parse
 import able.text.string.{String}
@@ -175,9 +175,16 @@ impl FromSql for SystemTime { fn from_sql(value: SqlValue) -> !SystemTime { Date
 
 private fn sql_time(text: String) -> !DateTime {
   parse_iso8601_local(text) match {
-    case error: Error => parse_iso8601_local(`${text}Z`) match { case parsed: ParsedTime => parsed.to_utc(), case _: Error => error },
+    case error: Error => parse_iso8601_local(completed_offset(text)) match { case parsed: ParsedTime => parsed.to_utc(), case _: Error => error },
     case parsed: ParsedTime => parsed.to_utc()
   }
+}
+
+## Databases leave out the offset, or its minutes: "2026-12-30 09:00:00+02".
+private fn completed_offset(text: String) -> String {
+  bytes := __able_String_from_builtin(text)
+  sign := if bytes.len() > 3 { bytes.read_slot(bytes.len() - 3) } else { 0_u8 }
+  if sign == 43_u8 || sign == 45_u8 { `${text}:00` } else { `${text}Z` }
 }
 
 ## From a UUID, its text or its 16 bytes.

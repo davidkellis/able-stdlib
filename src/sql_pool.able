@@ -24,6 +24,8 @@ private interface SqlConnection for Self {
   fn check_transaction(self: Self) -> !void
   ## Ends the cursors that are still open.
   fn finish_cursors(self: Self) -> void
+  ## Whether it still works after a time of not being used.
+  fn is_alive(self: Self) -> bool
   ## Whether it works and no transaction is open.
   fn is_idle(self: Self) -> bool
   ## Ends what is still open; whether others can use the connection then.
@@ -93,11 +95,21 @@ methods ConnectionPool {
     self.wait_for_permit()!
     taken := false
     do {
-      kept := with_lock(self.lock) { => self.idle.pop() }
+      kept := self.next_idle()
       connection := kept match { case found: SqlConnection => found, case nil => (self.connect)()! }
       taken = true
       connection
     } ensure { if !taken { self.permits.try_send(true) } }
+  }
+
+  ## The connection used last, so that the others can be left alone.
+  private fn next_idle(self: Self) -> ?SqlConnection {
+    loop {
+      kept := with_lock(self.lock) { => self.idle.pop() }
+      connection := kept or { return nil }
+      if connection.is_alive() { return connection }
+      connection.close()
+    }
   }
 
   private fn wait_for_permit(self: Self) -> !void {

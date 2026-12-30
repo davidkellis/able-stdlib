@@ -1,7 +1,6 @@
 # SQL databases (`able.sql`)
 
-One API for SQLite files and PostgreSQL servers. (PostgreSQL is not there yet:
-what this page says of it is what is planned.) Each example is a whole
+One API for SQLite files and PostgreSQL servers. Each example is a whole
 program; what it prints follows it.
 
 ```able
@@ -222,3 +221,32 @@ of the system. When it is missing `Database.open` says so;
   can be read as a `DateTime` too.
 - A statement runs on the thread of its task. Very long queries take a
   processor away from other tasks, as other computing does.
+
+## PostgreSQL
+
+The URL is `postgres://user:password@host:5432/name`; a special character in the
+password is written as `%XX`. Without a user the name of the one who runs the
+program counts, and without a database one that is called like the user.
+`?application_name=till` shows in the server's list of sessions.
+
+**Connections are not encrypted yet.** Whoever can listen on the network reads
+the statements and the data, so use it on one machine or in a network that you
+trust. A URL that demands encryption (`sslmode=require`, `verify-ca`,
+`verify-full`) is refused. The password itself is not sent: logging in works
+with `scram-sha-256` and `md5`, and with a password in clear text only on the
+same machine.
+
+- The server finds out the types of arguments from the statement. Where it
+  cannot, say it: `select $1::bigint`.
+- `execute` has no `last_id`. Ask for it:
+  `db.query_one("insert into notes (text) values ($1) returning id", [text])!.read<i64>(0)!`.
+- `bool`, integers, floats, `numeric`, `bytea`, `timestamp`, `timestamptz` and `uuid`
+  arrive as their Able types, everything else as text: a `date` can be read as a
+  `DateTime`, `jsonb` as a `String` for `json.parse`, an array as `{1,2}`. A
+  `timestamp` without a zone is taken for UTC.
+- After an error in a transaction the server refuses all further statements
+  in it. Put a statement that may fail into a `tx.transaction { part => ... }` of
+  its own.
+- A query sends 500 rows at a time. In a transaction, a statement that runs while
+  rows are unread first reads the rest of them into memory.
+- `copy`, `listen` and Unix sockets are not supported.
