@@ -2,9 +2,10 @@ package persistent_sorted_map
 
 import able.kernel.{Array, PartialEq, Eq, Hash, Hasher}
 import able.collections.array
+import able.collections.hash_map.{MissingKeyError}
 import able.collections.map.{MapEntry}
 import able.core.iteration.{Iterable, Iterator, Popped}
-import able.core.interfaces.{Ord, Clone, Default, Extend, Display, Equal}
+import able.core.interfaces.{Ord, Clone, Default, Extend, Display, Equal, Index}
 import able.collections.sorted_tree.{
   SortedNode, SortedLeaf, SortedBranch, SortedSplit,
   SortedEntries, SortedKeys, SortedValues,
@@ -144,6 +145,16 @@ impl Iterable (MapEntry K V) for PersistentSortedMap K V where K: Ord {
 
   ## O(1) per entry.
   fn iterator(self: Self) -> (Iterator (MapEntry K V)) { SortedEntries { cursor: sorted_cursor(self.root) } }
+}
+
+## `map[key]` is an error when the key is absent; `get` gives nil then.
+impl Index K V for PersistentSortedMap K V where K: Ord {
+  fn get(self: Self, key: K) -> !V {
+    self.get(key) match {
+      case value: V => if value == nil && !self.contains(key) { MissingKeyError { key } } else { value },
+      case nil => MissingKeyError { key }
+    }
+  }
 }
 
 impl Default for PersistentSortedMap K V where K: Ord {

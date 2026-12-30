@@ -2,9 +2,10 @@ package persistent_map
 
 import able.kernel.{Array, KernelHasher, PartialEq, Hasher}
 import able.collections.array
+import able.collections.hash_map.{MissingKeyError}
 import able.collections.map.{MapEntry}
 import able.core.iteration.{Iterable, Iterator, Enumerable}
-import able.core.interfaces.{Hash, Eq, Clone, Default, Extend, Display}
+import able.core.interfaces.{Hash, Eq, Clone, Default, Extend, Display, Index}
 import able.collections.hamt.{
   HamtNode, HamtEdit, HamtEntries, HamtKeys, HamtValues,
   hamt_empty, hamt_frozen, hamt_status, hamt_hash, hamt_get, hamt_contains, hamt_entry_at,
@@ -240,6 +241,16 @@ private fn persistent_map_entries_equal<K, V>(left: PersistentMap K V, right: Pe
     }
   })
   equal
+}
+
+## `map[key]` is an error when the key is absent; `get` gives nil then.
+impl Index K V for PersistentMap K V where K: Hash + Eq {
+  fn get(self: Self, key: K) -> !V {
+    self.get(key) match {
+      case value: V => if value == nil && !self.contains(key) { MissingKeyError { key } } else { value },
+      case nil => MissingKeyError { key }
+    }
+  }
 }
 
 impl Default for PersistentMap K V where K: Hash + Eq {

@@ -471,6 +471,9 @@ step through the leaves in O(1) amortized per entry. Changing a mutable tree
 while one of its iterators is in use leaves that iterator's results
 unspecified.
 
+`map[key]` is the value, or a `MissingKeyError` when the key is absent;
+`map[key] = value` stores one in a mutable map. All maps read this way.
+
 Maps return entries from navigation: `map.floor(k)` is `?MapEntry K V`, so
 `map.floor(k)?.key` is the key. Sets return values.
 
