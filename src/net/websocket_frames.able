@@ -1,0 +1,335 @@
+package websocket
+
+## Frames: section 5 of RFC 6455.
+
+import able.collections.array
+import able.concurrency.{AtomicBool, Mutex, with_lock}
+import able.core.interfaces.{Error}
+import able.crypto.random
+import able.encoding.binary.{BigEndian, append, read_at}
+import able.kernel.{Array, __able_String_from_builtin}
+import able.net.{Closed::NetClosed, NetError, NetStream, TimedOut::NetTimedOut}
+import able.text.string.{String}
+import able.time.{Duration}
+
+private INPUT := 16384_i64
+## The most that the answer to a handshake may have.
+private HEAD_LIMIT := 65536_i64
+
+## A frame without its content, of which `length` bytes follow.
+private struct FrameHead { is_last: bool, kind: u8, length: i64, mask: ?(Array u8) }
+
+## The connection below a WebSocket.
+private struct Link {
+  stream: NetStream,
+  ## A client masks what it sends, and a server does not.
+  is_client: bool,
+  limit: i64,
+  ping_after: ?Duration,
+  ## Bytes that have arrived and were not used yet: buffer[start, end).
+  buffer: Array u8,
+  start: i64,
+  end: i64,
+  ## Whole frames only: held while one is written.
+  sending: Mutex,
+  close_sent: bool,
+  close_received: ?CloseReason,
+  receiving: AtomicBool,
+  ## The handshake is over.
+  open: bool,
+  ## The peer was asked and has sent nothing since.
+  asked: bool,
+  ended: bool
+}
+
+methods Link {
+  private fn new(stream: NetStream, is_client: bool, limit: i64, ping_after: ?Duration) -> Link {
+    Link {
+      stream, is_client, limit, ping_after,
+      buffer: [], start: 0, end: 0,
+      sending: Mutex.new(), close_sent: false, close_received: nil,
+      receiving: AtomicBool.new(false), open: !is_client, asked: false, ended: false
+    }
+  }
+
+  private fn finish(self: Self) -> void {
+    self.ended = true
+    self.stream.close() or {}
+  }
+
+  ## ---- Reading ----
+
+  ## Waits for more bytes; asks the peer for a sign of life in between.
+  private fn arrive<T>(self: Self, read: () -> !T) -> !T {
+    loop {
+      read() match {
+        case error: NetError => {
+          silent := error.kind match { case NetTimedOut {} => true, case _ => false }
+          if !silent || self.close_sent { return self.lost(error) }
+          if !self.open { return network_error(error) }
+          if self.asked { return WebSocketError { kind: TimedOut, message: "the peer of the WebSocket does not answer", status: nil, cause: error } }
+          self.asked = true
+          self.write_frame(PING, [])!
+        },
+        case error: Error => { return error },
+        case value: T => {
+          self.asked = false
+          return value
+        }
+      }
+    }
+  }
+
+  private fn lost(self: Self, cause: ?Error) -> WebSocketError {
+    message := cause match { case nil => "the WebSocket ended without being closed", case error: Error => `the WebSocket was lost: ${error.message()}` }
+    WebSocketError { kind: ConnectionLost, message, status: nil, cause }
+  }
+
+  ## Fills the buffer, which has been used up.
+  private fn fill(self: Self) -> !void {
+    if self.buffer.len() != INPUT { self.buffer = Array.filled(INPUT, 0_u8) }
+    self.start = 0
+    self.end = 0
+    self.end = self.arrive { => self.stream.read_into(self.buffer) }!
+    if self.end == 0 { return self.lost(nil) }
+    void
+  }
+
+  private fn byte(self: Self) -> !u8 {
+    if self.start == self.end { self.fill()! }
+    self.start = self.start + 1
+    self.buffer.read_slot(self.start - 1)
+  }
+
+  ## Adds the next `count` bytes to `out`.
+  private fn take(self: Self, out: Array u8, count: i64) -> !void {
+    missing := count
+    while missing > 0 {
+      if self.start == self.end && missing >= INPUT {
+        most := if missing > 65536 { 65536_i64 } else { missing }
+        bytes := self.arrive { => self.stream.read(most) }!
+        if bytes.is_empty() { return self.lost(nil) }
+        out.push_all(bytes)
+        missing = missing - bytes.len()
+        continue
+      }
+      if self.start == self.end { self.fill()! }
+      ready := self.end - self.start
+      stop := self.start + (if ready < missing { ready } else { missing })
+      missing = missing - (stop - self.start)
+      while self.start < stop {
+        out.push(self.buffer.read_slot(self.start))
+        self.start = self.start + 1
+      }
+    }
+    void
+  }
+
+  ## The lines up to an empty one, without their ends.
+  private fn head(self: Self) -> !Array String {
+    lines: Array String := []
+    line: Array u8 := []
+    for _ in 0...HEAD_LIMIT {
+      byte := self.byte()!
+      if byte != 10_u8 { line.push(byte); continue }
+      if line.last() == 13_u8 { line.pop() }
+      if line.is_empty() { return lines }
+      lines.push(String.from_bytes(line) or { return handshake_failed("the server sent a malformed header", nil) })
+      line = []
+    }
+    handshake_failed("the server sent too many headers", nil)
+  }
+
+  ## The next frame's head, after checking everything that can be checked.
+  private fn frame_head(self: Self) -> !FrameHead {
+    first := self.byte()!
+    second := self.byte()!
+    kind := first .& 15_u8
+    is_last := first >= 128_u8
+    if (first .& 112_u8) != 0_u8 { return self.violated("a reserved bit is set") }
+    if kind != CONTINUATION && kind != TEXT && kind != BINARY && kind != CLOSE && kind != PING && kind != PONG {
+      return self.violated(`a frame of unknown kind ${kind}`)
+    }
+    if (second >= 128_u8) == self.is_client {
+      return self.violated(if self.is_client { "the server masked a frame" } else { "the client did not mask a frame" })
+    }
+    length := (second .& 127_u8) as i64
+    if kind >= CLOSE && (length > 125 || !is_last) { return self.violated("a control frame is too long or in parts") }
+    if length == 126 {
+      digits: Array u8 := []
+      self.take(digits, 2)!
+      length = read_at<u16>(digits, 0, BigEndian)! as i64
+      if length < 126 { return self.violated("a length is not written in the shortest way") }
+    } elsif length == 127 {
+      digits: Array u8 := []
+      self.take(digits, 8)!
+      length = read_at<i64>(digits, 0, BigEndian)!
+      if length < 65536 { return self.violated("a length is not written in the shortest way") }
+    }
+    mask: ?(Array u8) := nil
+    if !self.is_client {
+      key: Array u8 := []
+      self.take(key, 4)!
+      mask = key
+    }
+    FrameHead { is_last, kind, length, mask }
+  }
+
+  ## Adds the content of the frame to `out`.
+  private fn content(self: Self, head: FrameHead, out: Array u8) -> !void {
+    from := out.len()
+    self.take(out, head.length)!
+    if key: Array u8 = head.mask { apply_mask(out, from, key) }
+    void
+  }
+
+  ## The next message; nil when either side has closed.
+  private fn next_message(self: Self) -> !(?Message) {
+    if self.ended { return nil }
+    self.read_message() match {
+      case error: Error => {
+        self.finish()
+        ## What goes wrong after this side has closed interests nobody.
+        if self.close_sent && !is_offence(error) { nil } else { error }
+      },
+      case nil => {
+        self.finish()
+        nil
+      },
+      case message: Message => message
+    }
+  }
+
+  private fn read_message(self: Self) -> !(?Message) {
+    data: Array u8 := []
+    kind := CONTINUATION
+    loop {
+      head := self.frame_head()!
+      if head.kind >= CLOSE {
+        control: Array u8 := []
+        self.content(head, control)!
+        if head.kind == PING { self.answer_ping(control)! }
+        if head.kind == CLOSE {
+          self.closed_by_peer(control)!
+          return nil
+        }
+        continue
+      }
+      if head.kind == CONTINUATION && kind == CONTINUATION { return self.violated("a message goes on that never began") }
+      if head.kind != CONTINUATION && kind != CONTINUATION { return self.violated("a message begins inside another one") }
+      if head.kind != CONTINUATION { kind = head.kind }
+      if head.length > self.limit - data.len() {
+        self.send_close(1009, "")
+        return socket_error(MessageTooLarge, `a message has more than ${self.limit} bytes`)
+      }
+      self.content(head, data)!
+      if !head.is_last { continue }
+      if kind == BINARY { return data }
+      return String.from_bytes(data) match {
+        case text: String => text,
+        case _ => {
+          self.send_close(1007, "")
+          socket_error(ProtocolViolation, "a text message is not UTF-8")
+        }
+      }
+    }
+  }
+
+  private fn violated(self: Self, how: String) -> WebSocketError {
+    self.send_close(1002, "")
+    socket_error(ProtocolViolation, `the peer broke the WebSocket protocol: ${how}`)
+  }
+
+  private fn closed_by_peer(self: Self, content: Array u8) -> !void {
+    if content.is_empty() {
+      self.close_received = CloseReason { code: 1005, reason: "" }
+      self.send_close(1000, "")
+      return void
+    }
+    code := (read_at<u16>(content, 0, BigEndian) or { return self.violated("a close frame of one byte") }) as i32
+    if !may_close_with(code) { return self.violated(`it closed with code ${code}`) }
+    reason := String.from_bytes(content.slice(2, content.len())!) match {
+      case text: String => text,
+      case _ => {
+        self.send_close(1007, "")
+        return socket_error(ProtocolViolation, "the reason for closing is not UTF-8")
+      }
+    }
+    self.close_received = CloseReason { code, reason }
+    self.send_close(code, "")
+    void
+  }
+
+  ## ---- Writing ----
+
+  private fn send(self: Self, kind: u8, content: Array u8) -> !void {
+    if self.close_sent || self.ended { return socket_error(Closed, "the WebSocket is closed") }
+    self.write_frame(kind, content)
+  }
+
+  ## After this side has closed it may not send anything.
+  private fn answer_ping(self: Self, content: Array u8) -> !void {
+    if self.close_sent { void } else { self.write_frame(PONG, content) }
+  }
+
+  ## The farewell, once. Whether it arrives does not matter any more.
+  private fn send_close(self: Self, code: i32, reason: String) -> void {
+    content: Array u8 := []
+    append<u16>(content, code as u16, BigEndian)
+    content.push_all(__able_String_from_builtin(reason))
+    self.write_frame(CLOSE, content) or {}
+  }
+
+  private fn write_frame(self: Self, kind: u8, content: Array u8) -> !void {
+    length := content.len()
+    head: Array u8 := Array.with_capacity(if self.is_client || length <= INPUT { length + 14 } else { 14_i64 })
+    head.push(128_u8 .| kind)
+    masked := if self.is_client { 128_u8 } else { 0_u8 }
+    if length < 126 {
+      head.push(masked .| (length as u8))
+    } elsif length < 65536 {
+      head.push(masked .| 126_u8)
+      append<u16>(head, length as u16, BigEndian)
+    } else {
+      head.push(masked .| 127_u8)
+      append<i64>(head, length, BigEndian)
+    }
+    apart := !self.is_client && length > INPUT
+    if self.is_client {
+      key := random.bytes(4)
+      head.push_all(key)
+      from := head.len()
+      head.push_all(content)
+      apply_mask(head, from, key)
+    } elsif !apart { head.push_all(content) }
+    with_lock(self.sending) { =>
+      if self.close_sent {
+        if kind == CLOSE { return void }
+        return socket_error(Closed, "the WebSocket is closed")
+      }
+      if kind == CLOSE { self.close_sent = true }
+      self.stream.write(head) or { error => return self.lost(error) }
+      if apart { self.stream.write(content) or { error => return self.lost(error) } }
+      void
+    }
+  }
+}
+
+private fn is_offence(error: Error) -> bool {
+  error match {
+    case { kind }: WebSocketError => kind match { case ProtocolViolation => true, case MessageTooLarge => true, case _ => false },
+    case _ => false
+  }
+}
+
+## Masks the bytes from `from` on, or takes the mask off.
+private fn apply_mask(bytes: Array u8, from: i64, key: Array u8) -> void {
+  for index in from...bytes.len() {
+    bytes.write_slot(index, bytes.read_slot(index) .^ key.read_slot((index - from) .& 3_i64))
+  }
+}
+
+## The codes that may be sent: section 7.4 of the RFC and IANA's list.
+private fn may_close_with(code: i32) -> bool {
+  (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999)
+}

@@ -115,3 +115,57 @@ that it is still valid, and that it is for this host. TLS 1.2 and 1.3 are spoken
   Ed25519, or comes with its certificate from a PKCS#12 file by
   `Identity.from_pkcs12(bytes, password)`.
 - `TlsListenerOptions.client_roots` makes a server ask clients for a certificate.
+
+## WebSocket
+
+A WebSocket carries messages both ways, each a `String` or an `Array u8`. The
+handler of an HTTP request returns `WebSocket.accept(request) { socket => ... }`,
+and the block then has the connection:
+
+```able
+import able.net.{SocketAddr}
+import able.net.http.{Router, Server}
+import able.net.websocket.{WebSocket}
+
+fn main() -> !void {
+  router := Router.new().get("/shout") { request =>
+    WebSocket.accept(request) { socket =>
+      for message in socket {
+        message match {
+          case text: String => socket.send(`${text}!`)!,
+          case bytes: Array u8 => socket.send(bytes)!
+        }
+      }
+      void
+    }
+  }
+  server := Server.bind(SocketAddr.localhost(0)) { request => router.handle(request) }!
+  spawn { server.serve() }
+
+  socket := WebSocket.connect(`ws://localhost:${server.local_addr().port}/shout`)!
+  socket.send("hello")!
+  print(socket.receive()!)
+  socket.close()!
+  server.close()!
+}
+```
+
+```
+hello!
+```
+
+- A `for` loop over the socket ends when either side closes; `receive` then
+  fails with an error of kind `Closed`. `close_with(4000, "reason")` says why, and
+  `close_reason()` has what the peer said.
+- Any task may send. One at a time receives; it also answers the peer when that
+  asks whether this side is still there, so let one task receive even if you
+  only send.
+- After 30 s without a sign of life `receive` asks the peer in turn, and gives up
+  after 30 s more. `ping_after` in the options changes that.
+- A message of more than 16 MiB ends the connection; see `max_message_bytes`.
+- A browser lets every page connect to every server, and sends the cookies of its
+  user. `accept` therefore refuses pages of other hosts, unless
+  `AcceptOptions.allowed_origins` names them.
+- `WebSocketOptions` has headers for the request, subprotocols, and the `tls` settings
+  for `wss` URLs.
+- Messages are not compressed (`permessage-deflate` is not supported).

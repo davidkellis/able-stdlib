@@ -1,0 +1,402 @@
+package websocket
+
+## Messages both ways over one connection, as browsers speak it: WebSocket,
+## RFC 6455. The frames are in websocket_frames.able.
+##
+##     socket := WebSocket.connect("wss://chat.example/room")!
+##     socket.send("hello")!
+##     for message in socket {
+##       message match {
+##         case text: String => print(text),
+##         case bytes: Array u8 => print(`${bytes.len()} bytes`)
+##       }
+##     }
+##     socket.close()!
+##
+## A server answers a request of `able.net.http` with `WebSocket.accept`.
+##
+## Messages are not compressed: the extension permessage-deflate is neither
+## offered nor accepted, which every peer has to cope with.
+
+import able.collections.array
+import able.concurrency.{AtomicBool, Mutex, with_lock}
+import able.core.interfaces.{Error}
+import able.core.iteration.{Iterable, Iterator, IteratorEnd}
+import able.crypto.random
+import able.crypto.sha1
+import able.encoding.base64
+import able.io.{Close}
+import able.kernel.{Array, __able_String_from_builtin}
+import able.net.{NetError, NetStream, TcpStream, TimedOut::NetTimedOut}
+import able.net.http.{Headers, Request, Response, Upgraded, reason_phrase}
+import able.net.tls.{TlsOptions, TlsStream}
+import able.net.url.{Url}
+import able.numbers.parse
+import able.text.string.{String}
+import able.time.{Duration, Instant, sleep}
+
+private DEFAULT_LIMIT := 16777216_i64
+private CLOSE_WAIT := Duration.from_secs(5)
+
+## The kinds of frames.
+private CONTINUATION := 0_u8
+private TEXT := 1_u8
+private BINARY := 2_u8
+private CLOSE := 8_u8
+private PING := 9_u8
+private PONG := 10_u8
+
+## What is sent and received: text, or bytes.
+union Message = String | Array u8
+
+## The server did not agree to speak WebSocket. `status` of the error is what
+## it answered instead.
+struct HandshakeFailed {}
+## The peer sent what the protocol does not allow. The connection is closed.
+struct ProtocolViolation {}
+## A message was longer than `max_message_bytes`. The connection is closed.
+struct MessageTooLarge {}
+## The connection ended without a farewell.
+struct ConnectionLost {}
+struct TimedOut {}
+## The socket is closed, by this side or the other.
+struct Closed {}
+struct InvalidInput {}
+union WebSocketErrorKind = HandshakeFailed | ProtocolViolation | MessageTooLarge | ConnectionLost | TimedOut | Closed | InvalidInput
+
+## The error of every operation here. `cause` is the NetError when the network
+## failed.
+struct WebSocketError {
+  kind: WebSocketErrorKind,
+  message: String,
+  status: ?i32,
+  cause: ?Error
+}
+
+impl Error for WebSocketError {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { self.cause }
+}
+
+private fn socket_error(kind: WebSocketErrorKind, message: String) -> WebSocketError {
+  WebSocketError { kind, message, status: nil, cause: nil }
+}
+
+## Settings for a client.
+struct WebSocketOptions {
+  ## Sent with the request, such as Authorization, Cookie or Origin.
+  headers: Headers,
+  ## Subprotocols that the client speaks, the best first. The server's choice
+  ## is in `socket.protocol`.
+  protocols: Array String,
+  ## Longer messages end the connection. 16 MiB by default.
+  max_message_bytes: i64,
+  ## How long `receive` waits before it asks the peer whether it is still
+  ## there. Without an answer in the same time again it fails with TimedOut.
+  ## 30 s by default; nil never asks.
+  ping_after: ?Duration,
+  connect_timeout: ?Duration,
+  ## For wss URLs.
+  tls: TlsOptions
+}
+
+impl Default for WebSocketOptions {
+  fn default() -> WebSocketOptions {
+    WebSocketOptions {
+      headers: Headers.new(),
+      protocols: [],
+      max_message_bytes: DEFAULT_LIMIT,
+      ping_after: Duration.from_secs(30),
+      connect_timeout: Duration.from_secs(10),
+      tls: TlsOptions.default()
+    }
+  }
+}
+
+## Settings for a server. `protocols`, `max_message_bytes` and `ping_after`
+## are as in WebSocketOptions.
+struct AcceptOptions {
+  protocols: Array String,
+  ## Pages of other sites that may connect, such as "https://example.com"; "*"
+  ## stands for all. A browser sends the cookies of its user along whatever
+  ## page it shows, so by default only pages of the same host may. Programs
+  ## that are no browsers send no origin and are let in.
+  allowed_origins: Array String,
+  max_message_bytes: i64,
+  ping_after: ?Duration
+}
+
+impl Default for AcceptOptions {
+  fn default() -> AcceptOptions {
+    AcceptOptions { protocols: [], allowed_origins: [], max_message_bytes: DEFAULT_LIMIT, ping_after: Duration.from_secs(30) }
+  }
+}
+
+## Why the peer closed: 1000 for a normal end, 1001 when it goes away, 1005
+## when it did not say; 4000 to 4999 are free for programs.
+struct CloseReason { code: i32, reason: String }
+
+## One end of a WebSocket connection. Any task may send; one at a time
+## receives. Close it when done.
+##
+## The peer's questions whether this side is still there are answered by
+## `receive`, so a program that only sends should have a task that receives.
+struct WebSocket {
+  ## The subprotocol that both sides agreed on.
+  protocol: ?String,
+  link: Link
+}
+
+methods WebSocket {
+  ## Connects to a ws or wss URL.
+  fn connect(url: String) -> !WebSocket { WebSocket.connect_with(url, WebSocketOptions.default()) }
+
+  ## As `connect`, with `options`.
+  fn connect_with(url: String, options: WebSocketOptions) -> !WebSocket {
+    target := Url.parse(url) or { error => return socket_error(InvalidInput, error.message()) }
+    if (target.scheme != "ws" && target.scheme != "wss") || target.host == "" {
+      return socket_error(InvalidInput, `not a ws or wss URL: ${url}`)
+    }
+    nonce := base64.encode(random.bytes(16))
+    request := opening_request(target, nonce, options)!
+    stream := reach(target, options)!
+    done := false
+    do {
+      stream.set_nodelay(true) or {}
+      link := Link.new(stream, true, options.max_message_bytes, options.ping_after)
+      stream.set_read_timeout(options.connect_timeout) or { error => return network_error(error) }
+      stream.write_string(request) or { error => return network_error(error) }
+      headers := check_answer(link, nonce, options.protocols)!
+      stream.set_read_timeout(options.ping_after) or { error => return network_error(error) }
+      link.open = true
+      done = true
+      WebSocket { protocol: headers.get("Sec-WebSocket-Protocol"), link }
+    } ensure { if !done { stream.close() or {} } }
+  }
+
+  ## The answer of a server to a request that asks for a WebSocket. Return it
+  ## from the handler; `body` then runs with the socket, which is closed when it
+  ## ends:
+  ##
+  ##     router.get("/echo") { request =>
+  ##       WebSocket.accept(request) { socket =>
+  ##         for message in socket { socket.send(message)! }
+  ##         void
+  ##       }
+  ##     }
+  ##
+  ## An error of `body` tells the client that the server has failed (1011).
+  ## A request that asks for something else, or comes from a page of another
+  ## host, is refused and `body` does not run.
+  fn accept(request: Request, body: WebSocket -> !void) -> Response {
+    WebSocket.accept_with(request, AcceptOptions.default(), body)
+  }
+
+  ## As `accept`, with `options`.
+  fn accept_with(request: Request, options: AcceptOptions, body: WebSocket -> !void) -> Response {
+    if refusal: Response = refused(request, options) { return refusal }
+    protocol := chosen_protocol(request, options.protocols)
+    response := Response.new(101)
+      .header("Upgrade", "websocket")
+      .header("Sec-WebSocket-Accept", accept_key(request.headers.get("Sec-WebSocket-Key") or { "" }))
+    if name: String = protocol { response.header("Sec-WebSocket-Protocol", name) }
+    response.on_upgrade = { connection: Upgraded =>
+      stream := connection.stream
+      stream.set_read_timeout(options.ping_after) or {}
+      link := Link.new(stream, false, options.max_message_bytes, options.ping_after)
+      link.buffer = connection.early
+      link.end = connection.early.len()
+      socket := WebSocket { protocol, link }
+      code := do { body(socket) match { case _: Error => 1011, case _ => 1000 } } rescue { case _ => 1011 }
+      socket.close_with(code, "") or {}
+    }
+    response
+  }
+
+  ## Sends a text or bytes as one message. Waits while the peer does not take
+  ## it. Fails with Closed after either side has closed.
+  fn send(self: Self, message: Message) -> !void {
+    message match {
+      case text: String => self.link.send(TEXT, __able_String_from_builtin(text)),
+      case bytes: Array u8 => self.link.send(BINARY, bytes)
+    }
+  }
+
+  ## Waits for the next message. Fails with Closed when the peer has closed or
+  ## this side has; a `for` loop over the socket ends then instead. After any
+  ## error the connection is of no more use.
+  fn receive(self: Self) -> !Message {
+    self.receive_or_end() match {
+      case nil => {
+        why := self.close_reason() match {
+          case nil => "",
+          case { code, reason }: CloseReason => if reason == "" { ` by the peer (${code})` } else { ` by the peer (${code}: ${reason})` }
+        }
+        socket_error(Closed, `the WebSocket was closed${why}`)
+      },
+      case error: Error => error,
+      case text: String => text,
+      case bytes: Array u8 => bytes
+    }
+  }
+
+  private fn receive_or_end(self: Self) -> !(?Message) {
+    if self.link.receiving.swap(true) { return socket_error(InvalidInput, "another task is receiving from this WebSocket") }
+    do { self.link.next_message() } ensure { self.link.receiving.store(false) }
+  }
+
+  ## Why the peer closed, once it has.
+  fn close_reason(self: Self) -> ?CloseReason { self.link.close_received }
+
+  ## Closes and says why. `code` is 1000, one of 1001 to 1014 that may be sent,
+  ## or 3000 to 4999; `reason` has at most 123 bytes. Waits up to 5 s for the
+  ## peer to close as well; what it still sends is dropped. When another task
+  ## is receiving, that one gets the rest and this does not wait. Closing again
+  ## does nothing.
+  fn close_with(self: Self, code: i32, reason: String) -> !void {
+    if !may_close_with(code) { return socket_error(InvalidInput, `a WebSocket cannot be closed with code ${code}`) }
+    if __able_String_from_builtin(reason).len() > 123 { return socket_error(InvalidInput, "the reason for closing has more than 123 bytes") }
+    link := self.link
+    link.send_close(code, reason)
+    if link.ended { return void }
+    link.stream.set_read_timeout(CLOSE_WAIT) or {}
+    if link.receiving.swap(true) {
+      spawn { sleep(CLOSE_WAIT); link.finish() }
+      return void
+    }
+    do {
+      began := Instant.now()
+      while began.elapsed() < CLOSE_WAIT {
+        link.next_message() match { case nil => { break }, case _: Error => { break }, case _ => {} }
+      }
+      void
+    } ensure {
+      link.finish()
+      link.receiving.store(false)
+    }
+  }
+}
+
+## Closes with 1000, the normal end; see `close_with`.
+impl Close for WebSocket {
+  fn close(self: Self) -> !void { self.close_with(1000, "") }
+}
+
+## The messages until the peer closes. An error raises.
+impl Iterable Message for WebSocket {
+  fn iterator(self: Self) -> (Iterator Message) { Messages { socket: self } }
+}
+
+private struct Messages { socket: WebSocket }
+
+impl Iterator Message for Messages {
+  fn next(self: Self) -> Message | IteratorEnd {
+    self.socket.receive_or_end() match {
+      case nil => IteratorEnd {},
+      case error: Error => { raise error },
+      case text: String => text,
+      case bytes: Array u8 => bytes
+    }
+  }
+}
+
+## ---- The handshake ----
+
+## Proves that the server understood the request: section 4.2.2 of the RFC.
+private fn accept_key(nonce: String) -> String { base64.encode(sha1.digest_string(`${nonce}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)) }
+
+private fn network_error(error: Error) -> WebSocketError {
+  kind: WebSocketErrorKind := error match { case NetError { kind: NetTimedOut {} } => TimedOut, case _ => ConnectionLost }
+  WebSocketError { kind, message: error.message(), status: nil, cause: error }
+}
+
+private fn reach(target: Url, options: WebSocketOptions) -> !NetStream {
+  port := target.port_or_default() or { 80 }
+  if target.scheme == "ws" {
+    stream: NetStream := TcpStream.connect_host(target.host, port, options.connect_timeout) or { error => return network_error(error) }
+    return stream
+  }
+  settings := TlsOptions { ...options.tls, connect_timeout: options.connect_timeout }
+  stream: NetStream := TlsStream.connect_with(target.host, port, settings) or { error => return network_error(error) }
+  stream
+}
+
+private fn opening_request(target: Url, nonce: String, options: WebSocketOptions) -> !String {
+  host := if target.host.contains(":") { `[${target.host}]` } else { target.host }
+  place := target.port match { case nil => host, case port: i32 => `${host}:${port}` }
+  lines := [
+    `GET ${target.request_target()} HTTP/1.1`, `Host: ${place}`, "Upgrade: websocket", "Connection: Upgrade",
+    `Sec-WebSocket-Key: ${nonce}`, "Sec-WebSocket-Version: 13"
+  ]
+  if !options.protocols.is_empty() { lines.push(`Sec-WebSocket-Protocol: ${options.protocols.join(", ")}`) }
+  if user: String = target.username {
+    if !options.headers.contains("Authorization") {
+      lines.push(`Authorization: Basic ${base64.encode_string(`${user}:${target.password or { "" }}`)}`)
+    }
+  }
+  for { name, value } in options.headers { lines.push(`${name}: ${value}`) }
+  ## A line end in a header would let its author write headers of his own.
+  for line in lines {
+    for byte in __able_String_from_builtin(line) {
+      if byte < 32_u8 && byte != 9_u8 { return socket_error(InvalidInput, "a header of the request has a control character") }
+    }
+  }
+  `${lines.join("\r\n")}\r\n\r\n`
+}
+
+private fn handshake_failed(why: String, status: ?i32) -> WebSocketError {
+  WebSocketError { kind: HandshakeFailed, message: `no WebSocket: ${why}`, status, cause: nil }
+}
+
+## Reads the server's answer and returns its headers.
+private fn check_answer(link: Link, nonce: String, offered: Array String) -> !Headers {
+  lines := link.head()!
+  first := (lines.first() or { "" }).split_limit(" ", 3)
+  status := i32.parse(first[1] or { "" }) or { -1 }
+  if !first[0]!!.starts_with("HTTP/1.") || status < 0 { return handshake_failed("the server does not speak HTTP/1.1", nil) }
+  if status != 101 { return handshake_failed(`the server answered ${status} ${reason_phrase(status)}`.trim_end(), status) }
+  headers := Headers.new()
+  for line in lines.drop(1) {
+    [name, value] := line.split_limit(":", 2) else { return handshake_failed("the server sent a malformed header", status) }
+    headers.add(name, value.trim())
+  }
+  if !names_token(headers, "Upgrade", "websocket") || !names_token(headers, "Connection", "upgrade") {
+    return handshake_failed("the server switched to another protocol", status)
+  }
+  if headers.get("Sec-WebSocket-Accept") != accept_key(nonce) { return handshake_failed("the server answered another request", status) }
+  if headers.contains("Sec-WebSocket-Extensions") { return handshake_failed("the server uses an extension that was not offered", status) }
+  if name: String = headers.get("Sec-WebSocket-Protocol") {
+    if !offered.contains(name) { return handshake_failed(`the server chose the subprotocol "${name}", which was not offered`, status) }
+  }
+  headers
+}
+
+## Whether the header has `token` in its list, in any case of letters.
+private fn names_token(headers: Headers, name: String, token: String) -> bool {
+  headers.get_all(name).any { value => value.split(",").any { part => part.trim().to_lower() == token } }
+}
+
+private fn refused(request: Request, options: AcceptOptions) -> ?Response {
+  headers := request.headers
+  if request.method != "GET" || !names_token(headers, "Upgrade", "websocket") || !names_token(headers, "Connection", "upgrade") {
+    return Response.text(426, "this address speaks WebSocket").header("Upgrade", "websocket")
+  }
+  if headers.get("Sec-WebSocket-Version") != "13" {
+    return Response.text(426, "only version 13 of WebSocket is supported").header("Upgrade", "websocket").header("Sec-WebSocket-Version", "13")
+  }
+  key := base64.decode(headers.get("Sec-WebSocket-Key") or { "" }) or { [] }
+  if key.len() != 16 { return Response.text(400, "malformed Sec-WebSocket-Key") }
+  origin := headers.get("Origin") or { return nil }
+  if options.allowed_origins.contains("*") || options.allowed_origins.contains(origin) { return nil }
+  host := origin.split_limit("://", 2)[1] or { "" }
+  if host != "" && host.to_lower() == (headers.get("Host") or { "" }).to_lower() { return nil }
+  Response.text(403, "this page may not connect")
+}
+
+private fn chosen_protocol(request: Request, spoken: Array String) -> ?String {
+  asked: Array String := []
+  for value in request.headers.get_all("Sec-WebSocket-Protocol") {
+    for part in value.split(",") { asked.push(part.trim()) }
+  }
+  spoken.find { name => asked.contains(name) }
+}

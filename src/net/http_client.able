@@ -80,7 +80,7 @@ methods Client {
       headers.add(pairs.read_slot(index), pairs.read_slot(index + 1))
       index = index + 2
     }
-    Response { status: http_host_status(handle), headers, body: http_host_body(handle) }
+    Response { status: http_host_status(handle), headers, body: http_host_body(handle), on_upgrade: nil }
   }
 }
 

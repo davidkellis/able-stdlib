@@ -12,8 +12,10 @@ package http
 ##   `max_body_bytes` (413 otherwise; trailers are ignored);
 ## - a connection idle longer than `idle_timeout` is closed;
 ## - "Expect: 100-continue" is answered with 100 Continue.
-## Not supported: TLS, HTTP/2, upgrades (101), streaming bodies (requests
-## and responses are fully buffered).
+## - a response with `on_upgrade` hands the connection over to another
+##   protocol, such as WebSocket.
+## Not supported: TLS, HTTP/2, streaming bodies (requests and responses are
+## fully buffered).
 ## Responses always carry Content-Length (none for 1xx/204/304); a handler's
 ## own Content-Length, Transfer-Encoding and Connection fields are replaced.
 ## They carry the Date, unless the handler set one.
@@ -23,7 +25,7 @@ import able.kernel.{Array, __able_String_from_builtin}
 import able.collections.array
 import able.text.string.{String}
 import able.time.{Duration, SystemTime}
-import able.net.{TcpListener, TcpStream, SocketAddr, NetError, Closed}
+import able.net.{TcpListener, TcpStream, NetStream, SocketAddr, NetError, Closed}
 
 ## Limits for `Server`. `ServerOptions.default()` allows 64 KiB of head,
 ## 16 MiB of body and 60 s of idleness.
@@ -91,7 +93,7 @@ methods Server {
 
 ## Bytes read from a connection and not yet consumed: buffer[start, len).
 private struct ConnReader {
-  stream: TcpStream,
+  stream: NetStream,
   buffer: Array u8,
   start: i64
 }
@@ -184,7 +186,7 @@ private struct ReadReject { status: i32, message: String }
 
 ## Serves requests on `stream` until the client closes, asks to close, or
 ## breaks the protocol, then closes the stream.
-private fn serve_connection(stream: TcpStream, handler: Request -> Response, options: ServerOptions) -> void {
+private fn serve_connection(stream: NetStream, handler: Request -> Response, options: ServerOptions) -> void {
   stream.set_nodelay(true) or {}
   stream.set_read_timeout(options.idle_timeout) or {}
   peer := stream.peer_addr()
@@ -210,6 +212,12 @@ private fn serve_connection(stream: TcpStream, handler: Request -> Response, opt
     write_response(stream, response, request.method, keep_alive, date) match {
       case _: Error => { break },
       case _ => {}
+    }
+    if take_over: (Upgraded -> void) = response.on_upgrade {
+      stream.set_read_timeout(nil) or {}
+      early := reader.take(reader.available()) or { [] }
+      take_over(Upgraded { stream, early }) rescue { case _ => {} }
+      break
     }
     if !keep_alive { break }
   }
@@ -388,7 +396,7 @@ private fn parse_chunk_size(text: String) -> ?i64 {
 }
 
 ## Writes `response` for a request with `method`.
-private fn write_response(stream: TcpStream, response: Response, method: String, keep_alive: bool, date: DateField) -> !void {
+private fn write_response(stream: NetStream, response: Response, method: String, keep_alive: bool, date: DateField) -> !void {
   status := response.status
   bodiless := (status >= 100 && status < 200) || status == 204 || status == 304
   head := `HTTP/1.1 ${status} ${reason_phrase(status)}\r\n`
@@ -403,7 +411,9 @@ private fn write_response(stream: TcpStream, response: Response, method: String,
   }
   if status >= 200 && !response.headers.contains("Date") { head = `${head}Date: ${date.now()}\r\n` }
   if !bodiless { head = `${head}Content-Length: ${response.body.len()}\r\n` }
-  if !keep_alive { head = `${head}Connection: close\r\n` }
+  if status == 101 {
+    head = `${head}Connection: Upgrade\r\n`
+  } elsif !keep_alive { head = `${head}Connection: close\r\n` }
   head = `${head}\r\n`
   bytes := __able_String_from_builtin(head)
   send_body := !bodiless && method != "HEAD" && !response.body.is_empty()

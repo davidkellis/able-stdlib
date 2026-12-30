@@ -1,0 +1,550 @@
+package net_websocket_specs
+
+## WebSocket over HTTPS is tested in https.test.able. The bytes of frames are those of RFC 6455, section 5.7, or written by hand
+## after section 5.2. The JDK's WebSocket client is the independent peer of the
+## server.
+
+import able.collections.array
+import able.concurrency.{parallel_map}
+import able.core.interfaces.{Error}
+import able.crypto.sha1
+import able.encoding.base64
+import able.encoding.hex
+import able.kernel.{Array, __able_String_from_builtin}
+import able.net.{SocketAddr, TcpListener, TcpStream}
+import able.net.http.{Headers, Request, Response, Router, Server}
+import able.net.websocket.{
+  AcceptOptions, Closed, CloseReason, ConnectionLost, HandshakeFailed, InvalidInput, Message, MessageTooLarge, ProtocolViolation,
+  TimedOut, WebSocket, WebSocketError, WebSocketOptions
+}
+import able.spec.*
+import able.text.string
+import able.time.{Duration, sleep}
+
+prelude java {
+// A client of java.net.http that writes down what happens.
+final class JdkPeer implements java.net.http.WebSocket.Listener {
+  final java.util.concurrent.BlockingQueue<String> seen = new java.util.concurrent.LinkedBlockingQueue<>();
+  final StringBuilder text = new StringBuilder();
+  final java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+  java.net.http.WebSocket socket;
+
+  static JdkPeer connect(String url, String protocol) {
+    JdkPeer peer = new JdkPeer();
+    java.net.http.WebSocket.Builder builder = java.net.http.HttpClient.newHttpClient().newWebSocketBuilder();
+    if (!protocol.isEmpty()) builder.subprotocols(protocol);
+    peer.socket = builder.buildAsync(java.net.URI.create(url), peer).join();
+    return peer;
+  }
+
+  @Override public java.util.concurrent.CompletionStage<?> onText(java.net.http.WebSocket socket, CharSequence data, boolean last) {
+    text.append(data);
+    if (last) { seen.add("text " + text); text.setLength(0); }
+    socket.request(1);
+    return null;
+  }
+  @Override public java.util.concurrent.CompletionStage<?> onBinary(java.net.http.WebSocket socket, java.nio.ByteBuffer data, boolean last) {
+    byte[] part = new byte[data.remaining()];
+    data.get(part);
+    bytes.writeBytes(part);
+    if (last) {
+      byte[] all = bytes.toByteArray();
+      java.util.zip.CRC32 sum = new java.util.zip.CRC32();
+      sum.update(all);
+      seen.add("binary " + all.length + " " + sum.getValue());
+      bytes.reset();
+    }
+    socket.request(1);
+    return null;
+  }
+  @Override public java.util.concurrent.CompletionStage<?> onPong(java.net.http.WebSocket socket, java.nio.ByteBuffer data) {
+    seen.add("pong " + java.nio.charset.StandardCharsets.UTF_8.decode(data));
+    socket.request(1);
+    return null;
+  }
+  @Override public java.util.concurrent.CompletionStage<?> onClose(java.net.http.WebSocket socket, int code, String reason) {
+    seen.add("close " + code + " " + reason);
+    return null;
+  }
+  @Override public void onError(java.net.http.WebSocket socket, Throwable error) { seen.add("error " + error); }
+}
+}
+extern java fn jdk_connect(url: String, protocol: String) -> !IoHandle { return JdkPeer.connect(url, protocol); }
+extern java fn jdk_protocol(peer: IoHandle) -> String { return ((JdkPeer) peer).socket.getSubprotocol(); }
+extern java fn jdk_text(peer: IoHandle, text: String, is_last: bool) -> !void { ((JdkPeer) peer).socket.sendText(text, is_last).join(); }
+extern java fn jdk_bytes(peer: IoHandle, count: i64) -> !String {
+  byte[] all = new byte[(int) count];
+  new java.util.Random(count).nextBytes(all);
+  java.util.zip.CRC32 sum = new java.util.zip.CRC32();
+  sum.update(all);
+  ((JdkPeer) peer).socket.sendBinary(java.nio.ByteBuffer.wrap(all), true).join();
+  return "binary " + count + " " + sum.getValue();
+}
+extern java fn jdk_ping(peer: IoHandle, text: String) -> !void {
+  ((JdkPeer) peer).socket.sendPing(java.nio.ByteBuffer.wrap(text.getBytes(java.nio.charset.StandardCharsets.UTF_8))).join();
+}
+extern java fn jdk_close(peer: IoHandle, code: i32, reason: String) -> !void { ((JdkPeer) peer).socket.sendClose(code, reason).join(); }
+extern java fn jdk_seen(peer: IoHandle) -> !String {
+  String seen = ((JdkPeer) peer).seen.poll(10, java.util.concurrent.TimeUnit.SECONDS);
+  return seen == null ? "nothing" : seen;
+}
+
+fn kind_of(error: Error) -> String {
+  error match {
+    case { kind }: WebSocketError => kind match {
+      case HandshakeFailed => "handshake failed",
+      case ProtocolViolation => "violation",
+      case MessageTooLarge => "too large",
+      case ConnectionLost => "lost",
+      case TimedOut => "timed out",
+      case Closed => "closed",
+      case InvalidInput => "invalid"
+    },
+    case _ => `not a WebSocketError: ${error.message()}`
+  }
+}
+
+fn failure<T>(outcome: !T) -> String { outcome match { case error: Error => kind_of(error), case _ => "no error" } }
+
+## Runs `body` with the port of a server that gives each WebSocket to `serve`.
+fn with_server<T>(options: AcceptOptions, serve: WebSocket -> !void, body: i32 -> !T) -> !T {
+  router := Router.new().get("/socket") { request => WebSocket.accept_with(request, options, serve) }
+  server := Server.bind(SocketAddr.localhost(0)) { request => router.handle(request) }!
+  spawn { server.serve() }
+  do { body(server.local_addr().port) } ensure { server.close() or {} }
+}
+
+fn echo(socket: WebSocket) -> !void {
+  for message in socket { socket.send(message)! }
+  void
+}
+
+fn small() -> AcceptOptions { AcceptOptions { ...AcceptOptions.default(), max_message_bytes: 1000 } }
+
+REQUEST := "GET /socket HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+
+fn head_of(tcp: TcpStream) -> !String {
+  text := ""
+  while !text.ends_with("\r\n\r\n") {
+    byte := tcp.read(1)!
+    if byte.is_empty() { return text }
+    text = `${text}${String.from_bytes(byte)!}`
+  }
+  text
+}
+
+## Sends `frames`, in hex, after the handshake, and gives what comes back until
+## the server closes, in hex.
+fn exchange(port: i32, frames: String) -> !String {
+  tcp := TcpStream.connect(SocketAddr.localhost(port))!
+  tcp.write_string(`${REQUEST}\r\n`)!
+  head_of(tcp)!
+  tcp.write(hex.decode(frames.replace(" ", ""))!)!
+  tcp.set_read_timeout(Duration.from_secs(10))!
+  answer := hex.encode(tcp.read_to_end()!)
+  tcp.close()!
+  answer
+}
+
+## A server made by hand: after the handshake `script` has the connection.
+fn with_peer<T>(answer: String -> String, script: TcpStream -> !void, body: String -> !T) -> !T {
+  listener := TcpListener.bind(SocketAddr.localhost(0))!
+  spawn {
+    tcp := listener.accept()!
+    do {
+      request := head_of(tcp)!
+      key := request.lines().filter_map { line => line.strip_prefix("Sec-WebSocket-Key: ") }.first() or { "" }
+      tcp.write_string(answer(base64.encode(sha1.digest_string(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`))))!
+      script(tcp)
+    } ensure { tcp.close() or {} }
+  }
+  do { body(`ws://127.0.0.1:${listener.local_addr().port}/`) } ensure { listener.close() or {} }
+}
+
+fn good_answer(key: String) -> String {
+  `HTTP/1.1 101 Switching Protocols\r\nupgrade: WebSocket\r\nconnection: upgrade\r\nsec-websocket-accept: ${key}\r\n\r\n`
+}
+
+## Bytes from the peer, `count` of them, in hex.
+fn got(tcp: TcpStream, count: i64) -> !String {
+  bytes: Array u8 := []
+  while bytes.len() < count {
+    more := tcp.read(count - bytes.len())!
+    if more.is_empty() { break }
+    bytes.push_all(more)
+  }
+  hex.encode(bytes)
+}
+
+fn part(text: String, from: i64, to: i64) -> String { String.from_bytes_unchecked(__able_String_from_builtin(text).slice(from, to)!!) }
+
+## What the client reports when the server sends `frames`.
+fn received(frames: String) -> !String {
+  with_peer(good_answer, { tcp => tcp.write(hex.decode(frames.replace(" ", ""))!)!; tcp.read_to_end()!; void }) { url =>
+    socket := WebSocket.connect_with(url, WebSocketOptions { ...WebSocketOptions.default(), max_message_bytes: 1000 })!
+    outcome := socket.receive() match {
+      case error: Error => kind_of(error),
+      case text: String => `text ${text}`,
+      case bytes: Array u8 => `binary ${hex.encode(bytes)}`
+    }
+    socket.close()!
+    outcome
+  }
+}
+
+describe("able.net.websocket handshake") { suite =>
+  suite.it("answers as the example of the RFC") { _ =>
+    with_server(AcceptOptions.default(), echo) { port =>
+      tcp := TcpStream.connect(SocketAddr.localhost(port))!
+      tcp.write_string(`${REQUEST}\r\n`)!
+      head := head_of(tcp)!
+      expect(head.starts_with("HTTP/1.1 101 Switching Protocols\r\n")).to(be_truthy())
+      expect(head.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n")).to(be_truthy())
+      expect(head.contains("Connection: Upgrade\r\n")).to(be_truthy())
+      expect(head.contains("Content-Length")).to(eq(false))
+      expect(head.contains("Sec-WebSocket-Protocol")).to(eq(false))
+      tcp.close()
+    }
+  }
+
+  suite.it("takes frames that come together with the request") { _ =>
+    with_server(AcceptOptions.default(), echo) { port =>
+      tcp := TcpStream.connect(SocketAddr.localhost(port))!
+      bytes := __able_String_from_builtin(`${REQUEST}\r\n`)
+      bytes.push_all(hex.decode("818537fa213d7f9f4d5158")!)
+      tcp.write(bytes)!
+      head_of(tcp)!
+      expect(got(tcp, 7)!).to(eq("810548656c6c6f"))
+      tcp.close()
+    }
+  }
+
+  suite.it("refuses what is no request for a WebSocket") { _ =>
+    accept := { request: Request => WebSocket.accept(request) { _ => void } }
+    asking := { =>
+      Request.get("/socket").header("Host", "a.example:8080").header("Upgrade", "websocket").header("Connection", "Upgrade")
+        .header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==").header("Sec-WebSocket-Version", "13")
+    }
+    expect(accept(asking()).status).to(eq(101))
+    expect(accept(Request.get("/socket")).status).to(eq(426))
+    without := { name: String, value: String =>
+      request := asking()
+      request.headers.set(name, value)
+      accept(request)
+    }
+    expect(without("Upgrade", "h2c").status).to(eq(426))
+    expect(without("Connection", "keep-alive").status).to(eq(426))
+    expect(without("Sec-WebSocket-Version", "8").headers.get("Sec-WebSocket-Version")).to(eq("13"))
+    expect(without("Sec-WebSocket-Key", "c2hvcnQ=").status).to(eq(400))
+    expect(without("Sec-WebSocket-Key", "***").status).to(eq(400))
+    ## Pages of other hosts.
+    expect(without("Origin", "http://a.example:8080").status).to(eq(101))
+    expect(without("Origin", "http://a.example").status).to(eq(403))
+    expect(without("Origin", "https://evil.example").status).to(eq(403))
+    expect(without("Origin", "null").status).to(eq(403))
+    chosen := { origins: Array String => WebSocket.accept_with(asking().header("Origin", "https://b.example"), AcceptOptions { ...AcceptOptions.default(), allowed_origins: origins }) { _ => void } }
+    expect(chosen(["https://b.example"]).status).to(eq(101))
+    expect(chosen(["*"]).status).to(eq(101))
+    expect(chosen(["https://c.example"]).status).to(eq(403))
+    void
+  }
+
+  suite.it("sends headers, protocols and a login") { _ =>
+    seen := ""
+    server := Server.bind(SocketAddr.localhost(0)) { request =>
+      seen = `${request.target} ${request.headers.get("Host")} ${request.headers.get("X-Test")} ${request.headers.get("Authorization")}`
+      WebSocket.accept_with(request, AcceptOptions { ...AcceptOptions.default(), protocols: ["chat.v2", "chat.v1"] }, echo)
+    }!
+    spawn { server.serve() }
+    port := server.local_addr().port
+    headers := Headers.new()
+    headers.add("X-Test", "yes")
+    options := WebSocketOptions { ...WebSocketOptions.default(), headers, protocols: ["chat.v1", "chat.v2"] }
+    socket := WebSocket.connect_with(`ws://ann:pw@localhost:${port}/a%20b?q=1`, options)!
+    expect(socket.protocol).to(eq("chat.v2"))
+    ## From `printf ann:pw | base64`.
+    expect(seen).to(eq(`/a%20b?q=1 localhost:${port} yes Basic YW5uOnB3`))
+    socket.close()!
+    plain := WebSocket.connect(`ws://localhost:${port}`)!
+    expect(plain.protocol).to(be_nil())
+    plain.close()!
+    headers.set("X-Test", "a\r\nX-More: b")
+    expect(failure(WebSocket.connect_with(`ws://localhost:${port}`, options))).to(eq("invalid"))
+    server.close()
+  }
+
+  suite.it("reports what is wrong with the server") { _ =>
+    nothing: TcpStream -> !void := { _ => void }
+    for { first::answer, second::expected } in [
+      Pair { first: "HTTP/1.1 403 Forbidden\r\n\r\n", second: "no WebSocket: the server answered 403 Forbidden" },
+      Pair { first: "220 mail\r\n\r\n", second: "no WebSocket: the server does not speak HTTP/1.1" },
+      Pair { first: good_answer("wrong"), second: "no WebSocket: the server answered another request" },
+      Pair { first: good_answer("KEY").replace("WebSocket", "h2c"), second: "no WebSocket: the server switched to another protocol" },
+      Pair { first: good_answer("KEY").replace("\r\n\r\n", "\r\nSec-WebSocket-Protocol: x\r\n\r\n"), second: "no WebSocket: the server chose the subprotocol \"x\", which was not offered" },
+      Pair { first: good_answer("KEY").replace("\r\n\r\n", "\r\nSec-WebSocket-Extensions: permessage-deflate\r\n\r\n"), second: "no WebSocket: the server uses an extension that was not offered" },
+      Pair { first: "HTTP/1.1 101 Switching", second: "the WebSocket ended without being closed" }
+    ] {
+      with_peer({ key => answer.replace("KEY", key) }, nothing) { url =>
+        expect(WebSocket.connect(url)).to(fail_with(expected))
+        void
+      }!
+    }
+    with_server(AcceptOptions.default(), echo) { port =>
+      missing := WebSocket.connect(`ws://localhost:${port}/nowhere`)
+      expect(missing match { case error: WebSocketError => error.status, case _ => nil }).to(eq(404))
+      expect(failure(missing)).to(eq("handshake failed"))
+      void
+    }!
+    expect(failure(WebSocket.connect("http://localhost/"))).to(eq("invalid"))
+    expect(failure(WebSocket.connect("ws://"))).to(eq("invalid"))
+    listener := TcpListener.bind(SocketAddr.localhost(0))!
+    hasty := WebSocketOptions { ...WebSocketOptions.default(), connect_timeout: Duration.from_millis(50) }
+    expect(failure(WebSocket.connect_with(`ws://127.0.0.1:${listener.local_addr().port}`, hasty))).to(eq("timed out"))
+    listener.close()
+  }
+}
+
+describe("able.net.websocket frames") { suite =>
+  suite.it("reads the examples of the RFC at a client") { _ =>
+    expect(received("810548656c6c6f")!).to(eq("text Hello"))
+    expect(received("010348656c 80026c6f")!).to(eq("text Hello"))
+    expect(received("820400ff1080")!).to(eq("binary 00ff1080"))
+    expect(received("8100")!).to(eq("text "))
+    ## A ping between the parts, and an empty part.
+    expect(received("0202aabb 890548656c6c6f 0000 8001cc")!).to(eq("binary aabbcc"))
+    void
+  }
+
+  suite.it("reads the examples of the RFC at a server") { _ =>
+    with_server(small(), echo) { port =>
+      ## Hello, then a close with 1000 (masked with zeros).
+      expect(exchange(port, "818537fa213d7f9f4d5158 888200000000 03e8")!).to(eq("810548656c6c6f880203e8"))
+      ## A ping, answered between the parts of a message.
+      expect(exchange(port, "0181000000004f 898537fa213d7f9f4d5158 8081000000004b 888000000000")!).to(eq("8a0548656c6c6f81024f4b880203e8"))
+      void
+    }
+  }
+
+  suite.it("ends the connection when the protocol is broken") { _ =>
+    with_server(small(), echo) { port =>
+      for { first::frames, second::close } in [
+        ## Not masked; reserved bits; unknown kinds.
+        Pair { first: "810548656c6c6f", second: "03ea" }, Pair { first: "c180 00000000", second: "03ea" }, Pair { first: "9180 00000000", second: "03ea" },
+        Pair { first: "8380 00000000", second: "03ea" }, Pair { first: "8b80 00000000", second: "03ea" },
+        ## Control frames in parts, or of 126 bytes.
+        Pair { first: "0980 00000000", second: "03ea" }, Pair { first: "89fe 007e 00000000", second: "03ea" },
+        ## A part of nothing; a message inside another one.
+        Pair { first: "8080 00000000", second: "03ea" }, Pair { first: "0180 00000000 8180 00000000", second: "03ea" },
+        ## Lengths that could be shorter, and a negative one.
+        Pair { first: "82fe 007d 00000000", second: "03ea" }, Pair { first: "82ff 000000000000ffff 00000000", second: "03ea" }, Pair { first: "82ff 8000000000000000 00000000", second: "03ea" },
+        ## Closing with one byte, with codes that nobody may send, and with no UTF-8.
+        Pair { first: "8881 00000000 03", second: "03ea" }, Pair { first: "8882 00000000 03e7", second: "03ea" }, Pair { first: "8882 00000000 03ed", second: "03ea" },
+        Pair { first: "8882 00000000 03ee", second: "03ea" }, Pair { first: "8882 00000000 0bb7", second: "03ea" }, Pair { first: "8882 00000000 1388", second: "03ea" },
+        Pair { first: "8883 00000000 03e8ff", second: "03ef" },
+        ## Text that is not UTF-8: a lone byte, a surrogate, one cut at the end.
+        Pair { first: "8181 00000000 ff", second: "03ef" }, Pair { first: "8183 00000000 eda080", second: "03ef" }, Pair { first: "8182 00000000 e282", second: "03ef" },
+        ## 1001 bytes, at once and in parts.
+        Pair { first: "82fe 03e9 00000000", second: "03f1" }, Pair { first: `02fe 03e8 00000000 ${"00".repeat(1000)} 8081 00000000`, second: "03f1" },
+        Pair { first: "82ff 7fffffffffffffff 00000000", second: "03f1" }
+      ] {
+        expect(`${frames} -> ${exchange(port, frames)!}`).to(eq(`${frames} -> 8802${close}`))
+      }
+      void
+    }
+  }
+
+  suite.it("joins characters that were split over parts") { _ =>
+    with_server(small(), echo) { port =>
+      ## The euro sign is e2 82 ac.
+      expect(exchange(port, "0181 00000000 e2 0081 00000000 82 8081 00000000 ac 8880 00000000")!).to(eq("8103e282ac880203e8"))
+      void
+    }
+  }
+
+  suite.it("tells the client's program what the server did wrong") { _ =>
+    expect(received("818537fa213d7f9f4d5158")!).to(eq("violation"))
+    expect(received("c100")!).to(eq("violation"))
+    expect(received("8101ff")!).to(eq("violation"))
+    expect(received("827e03e9")!).to(eq("too large"))
+    void
+  }
+
+  suite.it("masks what a client sends, each time in another way") { _ =>
+    result := ""
+    with_peer(good_answer, { tcp =>
+      first := got(tcp, 11)!
+      second := got(tcp, 11)!
+      long := got(tcp, 8)!
+      result = `${part(first, 0, 4)} ${part(second, 0, 4)} ${first == second} ${part(long, 0, 8)}`
+      key := hex.decode(part(first, 4, 12))!
+      plain: Array u8 := []
+      for { first::byte, second::at } in hex.decode(part(first, 12, 22))!.zip(0...5) { plain.push(byte .^ key.read_slot((at % 4) as i64)) }
+      result = `${result} ${String.from_bytes(plain)!}`
+      tcp.write(hex.decode("880203e8")!)!
+      tcp.read_to_end()!
+      void
+    }) { url =>
+      socket := WebSocket.connect(url)!
+      socket.send("Hello")!
+      socket.send("Hello")!
+      socket.send(Array.filled(256, 0_u8))!
+      expect(failure(socket.receive())).to(eq("closed"))
+      expect(result).to(eq("8185 8185 false 82fe0100 Hello"))
+      void
+    }
+  }
+}
+
+describe("able.net.websocket conversations") { suite =>
+  suite.it("serves the JDK's client") { _ =>
+    options := AcceptOptions { ...AcceptOptions.default(), protocols: ["echo"] }
+    with_server(options, echo) { port =>
+      peer := jdk_connect(`ws://localhost:${port}/socket`, "echo")!
+      expect(jdk_protocol(peer)).to(eq("echo"))
+      jdk_text(peer, "gr\u{fc}\u{df} dich \u{1F600}", true)!
+      expect(jdk_seen(peer)!).to(eq("text gr\u{fc}\u{df} dich \u{1F600}"))
+      jdk_text(peer, "in ", false)!
+      jdk_ping(peer, "there?")!
+      jdk_text(peer, "two parts", true)!
+      expect(jdk_seen(peer)!).to(eq("pong there?"))
+      expect(jdk_seen(peer)!).to(eq("text in two parts"))
+      for count in [0_i64, 1, 125, 126, 127, 65535, 65536, 1000003] {
+        sent := jdk_bytes(peer, count)!
+        expect(jdk_seen(peer)!).to(eq(sent))
+      }
+      jdk_close(peer, 4001, "enough")!
+      expect(jdk_seen(peer)!).to(eq("close 4001 "))
+      void
+    }
+  }
+
+  suite.it("talks to itself") { _ =>
+    with_server(AcceptOptions.default(), echo) { port =>
+      socket := WebSocket.connect(`ws://localhost:${port}/socket`)!
+      for count in [0_i64, 125, 126, 16383, 16384, 16385, 65535, 65536, 300001] {
+        bytes: Array u8 := Array.with_capacity(count)
+        for index in 0...count { bytes.push((index % 253) as u8) }
+        socket.send(bytes)!
+        expect(socket.receive()! match { case back: Array u8 => back == bytes, case _: String => false }).to(be_truthy())
+      }
+      socket.send("\u{1F600}")!
+      expect(socket.receive()! match { case text: String => text, case _ => "" }).to(eq("\u{1F600}"))
+      socket.close()!
+      ## Closing twice does no harm.
+      socket.close()!
+      expect(failure(socket.send("late"))).to(eq("closed"))
+      expect(failure(socket.receive())).to(eq("closed"))
+      void
+    }
+  }
+
+  suite.it("tells both sides why it ended") { _ =>
+    reasons: Array String := []
+    serve: WebSocket -> !void := { socket =>
+      for message in socket {
+        message match {
+          case "leave" => socket.close_with(4000, "as you wish")!,
+          case "fail" => { return socket_failure() },
+          case "raise" => { raise socket_failure() },
+          case "return" => { return void },
+          case _ => socket.send(message)!
+        }
+      }
+      if why: CloseReason = socket.close_reason() { reasons.push(`${why.code} ${why.reason}`) }
+      void
+    }
+    with_server(AcceptOptions.default(), serve) { port =>
+      for { first::word, second::expected } in [
+        Pair { first: "leave", second: "the WebSocket was closed by the peer (4000: as you wish)" },
+        Pair { first: "fail", second: "the WebSocket was closed by the peer (1011)" },
+        Pair { first: "raise", second: "the WebSocket was closed by the peer (1011)" },
+        Pair { first: "return", second: "the WebSocket was closed by the peer (1000)" }
+      ] {
+        socket := WebSocket.connect(`ws://localhost:${port}/socket`)!
+        socket.send(word)!
+        expect(socket.receive()).to(fail_with(expected))
+        socket.close()!
+      }
+      socket := WebSocket.connect(`ws://localhost:${port}/socket`)!
+      socket.close_with(3000, "bye")!
+      expect(socket.close_reason() match { case { code }: CloseReason => code, case nil => 0 }).to(eq(3000))
+      sleep(Duration.from_millis(50))
+      expect(reasons.contains("3000 bye")).to(be_truthy())
+      other := WebSocket.connect(`ws://localhost:${port}/socket`)!
+      expect(failure(other.close_with(1005, ""))).to(eq("invalid"))
+      expect(failure(other.close_with(1000, "x".repeat(124)))).to(eq("invalid"))
+      other.close()
+    }
+  }
+
+  suite.it("notices a connection that just ends") { _ =>
+    with_peer(good_answer, { _ => void }) { url =>
+      socket := WebSocket.connect(url)!
+      expect(socket.receive()).to(fail_with("the WebSocket ended without being closed"))
+      void
+    }!
+    with_peer(good_answer, { tcp => tcp.write(hex.decode("810548")!) }) { url =>
+      socket := WebSocket.connect(url)!
+      outcome := do { for _ in socket { }; "ended" } rescue { case error: Error => kind_of(error) }
+      expect(outcome).to(eq("lost"))
+      void
+    }
+  }
+
+  suite.it("asks a silent peer whether it is there") { _ =>
+    options := WebSocketOptions { ...WebSocketOptions.default(), ping_after: Duration.from_millis(40) }
+    with_peer(good_answer, { tcp =>
+      ## The first ping is answered, though not as fast as others would.
+      if !got(tcp, 6)!.starts_with("8980") { return void }
+      tcp.write(hex.decode("8a0081024f4b")!)!
+      got(tcp, 6)!
+      tcp.read_to_end()!
+      void
+    }) { url =>
+      socket := WebSocket.connect_with(url, options)!
+      expect(socket.receive()! match { case text: String => text, case _ => "" }).to(eq("OK"))
+      expect(failure(socket.receive())).to(eq("timed out"))
+      void
+    }!
+    ## Two sides that have nothing to say stay together.
+    with_server(AcceptOptions { ...AcceptOptions.default(), ping_after: Duration.from_millis(30) }, echo) { port =>
+      socket := WebSocket.connect_with(`ws://localhost:${port}/socket`, options)!
+      waiting := spawn { socket.receive()! }
+      sleep(Duration.from_millis(400))
+      socket.send("still there")!
+      expect(waiting.value()! match { case text: String => text, case _ => "" }).to(eq("still there"))
+      socket.close()
+    }
+  }
+
+  suite.it("lets many tasks send, and one close while another receives") { _ =>
+    with_server(AcceptOptions.default(), echo) { port =>
+      socket := WebSocket.connect(`ws://localhost:${port}/socket`)!
+      receiver := spawn {
+        lengths := 0_i64
+        for message in socket { lengths = lengths + (message match { case text: String => text.len_bytes(), case bytes: Array u8 => bytes.len() }) }
+        lengths
+      }
+      parallel_map([1_i64, 2, 3, 4, 5, 6, 7, 8], 8) { n => for _ in 0...50 { socket.send("x".repeat(n * 100))!! } }
+      sleep(Duration.from_millis(100))
+      expect(failure(socket.receive())).to(eq("invalid"))
+      socket.close()!
+      expect(receiver.value()!).to(eq(180000_i64))
+      void
+    }
+  }
+
+  suite.it("does not wait for ever for a peer that does not close") { _ =>
+    with_peer(good_answer, { tcp =>
+      ## Keeps talking, never closes.
+      loop { tcp.write(hex.decode("810141")!)!; sleep(Duration.from_millis(20)) }
+    }) { url =>
+      socket := WebSocket.connect(url)!
+      socket.close()!
+      expect(failure(socket.send("x"))).to(eq("closed"))
+      void
+    }
+  }
+}
+
+fn socket_failure() -> WebSocketError { WebSocketError { kind: InvalidInput, message: "failed", status: nil, cause: nil } }
