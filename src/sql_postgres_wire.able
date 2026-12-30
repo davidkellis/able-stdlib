@@ -7,7 +7,7 @@ import able.collections.array
 import able.core.interfaces.{Error}
 import able.encoding.binary.{BigEndian, FixedWidth, append, read_at, write_at}
 import able.kernel.{Array, __able_String_from_builtin, __able_char_from_codepoint}
-import able.net.{Closed::NetClosed, NetError, TcpStream, TimedOut::NetTimedOut}
+import able.net.{Closed::NetClosed, NetError, NetStream, TimedOut::NetTimedOut}
 import able.text.string.{String}
 
 private PG_BUFFER := 16384_i64
@@ -57,7 +57,7 @@ private fn pg_text(bytes: Array u8) -> !String {
 private fn pg_garbled(what: String) -> SqlError { sql_error(ConnectionLost, `the server does not speak the PostgreSQL protocol: ${what}`) }
 
 private struct PgStream {
-  tcp: TcpStream,
+  network: NetStream,
   buffer: Array u8,
   start: i64,
   end: i64,
@@ -70,8 +70,8 @@ private struct PgStream {
 }
 
 methods PgStream {
-  private fn new(tcp: TcpStream) -> PgStream {
-    PgStream { tcp, buffer: Array.filled(PG_BUFFER, 0_u8), start: 0, end: 0, out: [], broken: false, gone: false }
+  private fn new(network: NetStream) -> PgStream {
+    PgStream { network, buffer: Array.filled(PG_BUFFER, 0_u8), start: 0, end: 0, out: [], broken: false, gone: false }
   }
 
   ## Adds a message whose content `fill` writes. The first message of a
@@ -88,7 +88,7 @@ methods PgStream {
     if self.out.is_empty() { return void }
     bytes := self.out
     self.out = []
-    self.guard { => self.tcp.write(bytes) }
+    self.guard { => self.network.write(bytes) }
   }
 
   private fn receive(self: Self) -> !PgMessage {
@@ -139,13 +139,13 @@ methods PgStream {
 
   private fn read(self: Self, limit: i64) -> !Array u8 {
     most := if limit > 65536 { 65536_i64 } else { limit }
-    bytes := self.guard { => self.tcp.read(most) }!
+    bytes := self.guard { => self.network.read(most) }!
     if bytes.is_empty() { return self.lost() }
     bytes
   }
 
   private fn read_into(self: Self, buffer: Array u8) -> !i64 {
-    count := self.guard { => self.tcp.read_into(buffer) }!
+    count := self.guard { => self.network.read_into(buffer) }!
     if count == 0 { return self.lost() }
     count
   }

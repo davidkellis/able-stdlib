@@ -30,6 +30,7 @@ private struct PgStatement {
 private struct PostgresConnection {
   stream: PgStream,
   address: PgAddress,
+  is_encrypted: bool,
   backend: PgBackend,
   statements: LruCache String PgStatement,
   ## How many statements had a name so far.
@@ -46,18 +47,32 @@ private fn postgres_pool(url: String, options: DatabaseOptions) -> !ConnectionPo
   ConnectionPool.new(options, false) { => postgres_connect(address, options) }
 }
 
+## Tries what the sslmode allows, in its order.
 private fn postgres_connect(address: PgAddress, options: DatabaseOptions) -> !SqlConnection {
-  tcp := pg_reach(address, options.connect_timeout)!
+  ways := pg_ways(address.tls.mode)
+  for index in 0...ways.len() {
+    postgres_connect_by(ways.read_slot(index), address, options) match {
+      case error: Error => if index == ways.len() - 1 || !pg_other_way_may_help(error) { return error },
+      case connection: SqlConnection => { return connection }
+    }
+  }
+  sql_error(ConnectionLost, "no way to connect")
+}
+
+private fn postgres_connect_by(way: PgWay, address: PgAddress, options: DatabaseOptions) -> !SqlConnection {
+  link := pg_open(address, way, options.connect_timeout)!
+  network := link.network
   ready := false
   do {
-    tcp.set_nodelay(true)!
-    tcp.set_read_timeout(options.connect_timeout)!
-    stream := PgStream.new(tcp)
-    backend := pg_login(stream, address, options.read_only)!
-    tcp.set_read_timeout(nil)!
+    network.set_nodelay(true)!
+    network.set_read_timeout(options.connect_timeout)!
+    stream := PgStream.new(network)
+    backend := pg_login(stream, address, link.is_encrypted, options.read_only)!
+    network.set_read_timeout(nil)!
     connection := PostgresConnection {
       stream,
       address,
+      is_encrypted: link.is_encrypted,
       backend,
       statements: LruCache.new(PG_STATEMENTS),
       named: 0,
@@ -67,7 +82,7 @@ private fn postgres_connect(address: PgAddress, options: DatabaseOptions) -> !Sq
     }
     ready = true
     connection
-  } ensure { if !ready { tcp.close() or { void } } }
+  } ensure { if !ready { network.close() or { void } } }
 }
 
 ## What the server answered to a batch of messages.
@@ -303,30 +318,31 @@ impl SqlConnection for PostgresConnection {
       self.stream.put("X") { _ => void }
       self.stream.send() or { void }
     }
-    self.stream.tcp.close() or { void }
+    self.stream.network.close() or { void }
   }
 }
 
 methods PostgresConnection {
   private fn ping(self: Self) -> !void {
-    self.stream.tcp.set_read_timeout(Duration.from_secs(5))!
+    self.stream.network.set_read_timeout(Duration.from_secs(5))!
     self.put_sync()
     self.stream.send()!
     self.until_ready { _ => void }!
-    self.stream.tcp.set_read_timeout(nil)
+    self.stream.network.set_read_timeout(nil)
   }
 
   ## Asks the server, on a connection made for that, to stop what it does.
   private fn request_cancel(self: Self) -> void {
-    tcp := pg_reach(self.address, Duration.from_secs(5)) or { return }
-    stream := PgStream.new(tcp)
+    way: PgWay := if self.is_encrypted { PgEncrypted } else { PgPlain }
+    link := pg_open(self.address, way, Duration.from_secs(5)) or { return }
+    stream := PgStream.new(link.network)
     stream.put(nil) { out =>
       append<i32>(out, 80877102, BigEndian)
       append<i32>(out, self.backend.process, BigEndian)
       out.push_all(self.backend.secret)
     }
     stream.send() or { void }
-    tcp.close() or { void }
+    link.network.close() or { void }
   }
 }
 

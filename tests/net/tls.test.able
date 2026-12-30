@@ -1,0 +1,531 @@
+package net_tls_specs
+
+## The certificates of tests/net/keys were made with openssl; make.sh there
+## says how.
+
+import able.collections.array
+import able.concurrency.{Channel, with_timeout}
+import able.core.interfaces.{Error}
+import able.crypto.sha256
+import able.fs
+import able.kernel.{Array, __able_String_from_builtin}
+import able.net.{
+  CertificateNotTrusted, Closed, ConnectionAborted, HandshakeFailed, HostNameMismatch, InvalidInput, IpAddr, NetError, NetStream,
+  ShutdownRead, ShutdownWrite, SocketAddr, TcpListener, TcpStream, TimedOut
+}
+import able.net.tls.{
+  Certificate, DangerouslyIgnoreHostName, DangerouslyTrustAnyone, Identity, Tls12, Tls13, TlsListener, TlsListenerOptions, TlsOptions,
+  TlsSession, TlsStream
+}
+import able.spec.*
+import able.text.string
+import able.time.{DateTime, Duration, SystemTime, sleep}
+
+fn key_text(name: String) -> !String {
+  root := if fs.is_dir("tests/net/keys") { "tests/net/keys" } else { "keys" }
+  fs.read_text(`${root}/${name}`)
+}
+
+fn identity(name: String) -> !Identity { Identity.from_pem(key_text(`${name}.pem`)!, key_text(`${name}.key`)!) }
+fn certificates(name: String) -> !Array Certificate { Certificate.parse_pem(key_text(`${name}.pem`)!) }
+
+## Trusts the root of the test certificates.
+fn trusting() -> !TlsOptions { TlsOptions { ...TlsOptions.default(), extra_roots: certificates("root")! } }
+
+fn kind_of(outcome: !TlsStream) -> String {
+  outcome match {
+    case error: NetError => kind_name(error),
+    case error: Error => `not a NetError: ${error.message()}`,
+    case stream: TlsStream => {
+      stream.close() or {}
+      "connected"
+    }
+  }
+}
+
+fn kind_name(error: NetError) -> String {
+  error.kind match {
+    case _: CertificateNotTrusted => "not trusted",
+    case _: HostNameMismatch => "other host",
+    case _: HandshakeFailed => "handshake failed",
+    case _: ConnectionAborted => "aborted",
+    case _: TimedOut => "timed out",
+    case _: Closed => "closed",
+    case _: InvalidInput => "invalid",
+    case _ => `other: ${error.message}`
+  }
+}
+
+fn failure<T>(outcome: !T) -> String {
+  outcome match {
+    case error: NetError => kind_name(error),
+    case error: Error => `not a NetError: ${error.message()}`,
+    case _ => "no error"
+  }
+}
+
+## Echoes everything back until the peer is done.
+fn echo(stream: NetStream) -> !void {
+  do {
+    loop {
+      chunk := stream.read(4096)!
+      if chunk.is_empty() { break }
+      stream.write(chunk)!
+    }
+    stream.shutdown(ShutdownWrite {})
+  } ensure { stream.close() or {} }
+}
+
+## Runs `body` with the port of an echo server that is `name`.
+fn with_echo<T>(name: String, options: TlsListenerOptions, body: i32 -> !T) -> !T {
+  listener := TlsListener.bind_with(SocketAddr.localhost(0), identity(name)!, options)!
+  spawn {
+    loop {
+      stream := listener.accept() or { break }
+      spawn { echo(stream) }
+    }
+  }
+  do { body(listener.local_addr().port) } ensure { listener.close() or {} }
+}
+
+fn with_echo<T>(name: String, body: i32 -> !T) -> !T { with_echo(name, TlsListenerOptions.default(), body) }
+
+fn round_trip(stream: TlsStream, text: String) -> !String {
+  stream.write_string(text)!
+  stream.shutdown(ShutdownWrite {})!
+  answer := stream.read_to_string()!
+  stream.close()!
+  answer
+}
+
+## A connected pair: the client's and the server's side.
+struct Ends { client: TlsStream, server: TlsStream }
+
+fn ends() -> !Ends {
+  listener := TlsListener.bind(SocketAddr.localhost(0), identity("ec")!)!
+  accepted := spawn {
+    stream := listener.accept()!
+    stream.session()!
+    stream
+  }
+  client := TlsStream.connect_with("localhost", listener.local_addr().port, trusting()!)!
+  server := accepted.value()!
+  listener.close()!
+  Ends { client, server }
+}
+
+describe("able.net.tls certificates") { suite =>
+  suite.it("reads what a certificate says") { _ =>
+    [own, issuer] := certificates("ec")! else { return NetError { kind: InvalidInput {}, message: "two certificates expected" } }
+    expect(own.subject).to(eq("CN=ec,O=Able test keys\\, never trust"))
+    expect(own.issuer).to(eq(issuer.subject))
+    ## An IPv6 address comes in its long form.
+    expect(own.names).to(eq(["localhost", "*.able.test", "127.0.0.1", "0:0:0:0:0:0:0:1"]))
+    expect(own.not_after > SystemTime.now() + Duration.from_days(90 * 365)).to(be_truthy())
+    [expired] := certificates("expired")! else { return NetError { kind: InvalidInput {}, message: "one certificate expected" } }
+    expect(expired.not_before == DateTime.new(2020, 1, 1, 0, 0, 0, 0)!.to_system_time()).to(be_truthy())
+    expect(expired.not_after == DateTime.new(2021, 1, 1, 0, 0, 0, 0)!.to_system_time()).to(be_truthy())
+    expect(Certificate.from_der(own.der)!.subject).to(eq(own.subject))
+    void
+  }
+
+  suite.it("reads keys of each kind, and PKCS#12") { _ =>
+    for name in ["rsa", "ec", "ed25519", "client", "alone"] { identity(name)! }
+    both := `${key_text("ec.pem")!}\n${key_text("ec.key")!}`
+    expect(Identity.from_pem(both, both)!.certificates.len()).to(eq(2))
+    root := if fs.is_dir("tests/net/keys") { "tests/net/keys" } else { "keys" }
+    bundle := fs.read_bytes(`${root}/ec.p12`)!
+    expect(Identity.from_pkcs12(bundle, "open")!.certificates.len()).to(eq(2))
+    expect(Identity.from_pkcs12(bundle, "wrong")).to(fail_with("wrong password for the PKCS#12 data"))
+    expect(Identity.from_pkcs12([1_u8, 2_u8], "open")).to(fail_with("malformed PKCS#12 data"))
+    void
+  }
+
+  suite.it("says what is wrong with a certificate or key") { _ =>
+    pem := key_text("ec.pem")!
+    key := key_text("ec.key")!
+    expect(Certificate.parse_pem(key)).to(fail_with("no \"-----BEGIN CERTIFICATE-----\" in the text"))
+    expect(Certificate.parse_pem("-----BEGIN CERTIFICATE-----\nMIIB")).to(fail_with("a PEM block of CERTIFICATE does not end"))
+    expect(Certificate.parse_pem("-----BEGIN CERTIFICATE-----\n*\n-----END CERTIFICATE-----")).to(fail_with("a PEM block of CERTIFICATE is not base64"))
+    expect(failure(Certificate.parse_pem("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"))).to(eq("invalid"))
+    expect(Identity.from_pem(pem, pem)).to(fail_with("no \"-----BEGIN PRIVATE KEY-----\" in the text"))
+    expect(Identity.from_pem(pem, key_text("client.key")!)).to(fail_with("the private key does not belong to the first certificate"))
+    expect(Identity.from_pem(pem, key_text("rsa.key")!)).to(fail_with("the private key does not belong to the first certificate"))
+    expect(Identity.from_pem(pem, key_text("rsa_pkcs1.key")!)).to(fail_with("the private key is not PKCS#8; convert it with: openssl pkcs8 -topk8 -nocrypt -in key.pem -out pkcs8.pem"))
+    void
+  }
+}
+
+describe("able.net.tls connections") { suite =>
+  suite.it("echoes through servers with each kind of key") { _ =>
+    for name in ["rsa", "ec", "ed25519"] {
+      with_echo(name) { port =>
+        stream := TlsStream.connect_with("localhost", port, trusting()!)!
+        session := stream.session()!
+        expect(session.version match { case _: Tls13 => true, case _ => false }).to(be_truthy())
+        expect(session.cipher.starts_with("TLS_")).to(be_truthy())
+        expect(session.protocol).to(be_nil())
+        expect(session.peer_certificates[0]!.subject.starts_with(`CN=${name},`)).to(be_truthy())
+        expect(stream.peer_addr() == SocketAddr.localhost(port)).to(be_truthy())
+        expect(round_trip(stream, "h\u{e9}llo")!).to(eq("h\u{e9}llo"))
+        void
+      }!
+    }
+    void
+  }
+
+  suite.it("checks the names of the certificate, also for addresses and wildcards") { _ =>
+    with_echo("ec") { port =>
+      expect(kind_of(TlsStream.connect_with("127.0.0.1", port, trusting()!))).to(eq("connected"))
+      for { first::name, second::expected } in [
+        Pair { first: "www.able.test", second: "connected" }, Pair { first: "a.b.able.test", second: "other host" },
+        Pair { first: "able.test", second: "other host" }, Pair { first: "127.0.0.2", second: "other host" }
+      ] {
+        expect(`${name} ${kind_of(TlsStream.connect_with("localhost", port, TlsOptions { ...trusting()!, server_name: name }))}`).to(eq(`${name} ${expected}`))
+      }
+      void
+    }
+  }
+
+  suite.it("refuses certificates that prove nothing") { _ =>
+    with_echo("ec") { port =>
+      ## The usual roots do not know the test root.
+      expect(TlsStream.connect("localhost", port)).to(fail_with("the certificate of localhost is not trusted: no trusted root vouches for it"))
+      expect(kind_of(TlsStream.connect("localhost", port))).to(eq("not trusted"))
+      void
+    }!
+    with_echo("expired") { port =>
+      expect(kind_of(TlsStream.connect_with("localhost", port, trusting()!))).to(eq("not trusted"))
+      message := TlsStream.connect_with("localhost", port, trusting()!) match { case error: Error => error.message(), case _ => "" }
+      expect(message.starts_with("the certificate of localhost has expired: ")).to(be_truthy())
+      void
+    }!
+    with_echo("elsewhere") { port =>
+      expect(kind_of(TlsStream.connect_with("localhost", port, trusting()!))).to(eq("other host"))
+      expect(kind_of(TlsStream.connect_with("127.0.0.1", port, trusting()!))).to(eq("other host"))
+      void
+    }!
+    ## A certificate that is only good for clients.
+    with_echo("client") { port =>
+      expect(kind_of(TlsStream.connect_with("localhost", port, trusting()!))).to(eq("not trusted"))
+      void
+    }
+  }
+
+  suite.it("trusts a server that vouches for itself when told so") { _ =>
+    with_echo("alone") { port =>
+      expect(kind_of(TlsStream.connect_with("localhost", port, trusting()!))).to(eq("not trusted"))
+      own := TlsOptions { ...TlsOptions.default(), extra_roots: certificates("alone")! }
+      expect(kind_of(TlsStream.connect_with("localhost", port, own))).to(eq("connected"))
+      expect(kind_of(TlsStream.connect_with("127.0.0.1", port, own))).to(eq("other host"))
+      void
+    }
+  }
+
+  suite.it("can do without the usual roots") { _ =>
+    with_echo("ec") { port =>
+      only := TlsOptions { ...trusting()!, usual_roots: false }
+      expect(kind_of(TlsStream.connect_with("localhost", port, only))).to(eq("connected"))
+      expect(kind_of(TlsStream.connect_with("localhost", port, TlsOptions { ...only, extra_roots: [] }))).to(eq("not trusted"))
+      expect(kind_of(TlsStream.connect_with("localhost", port, TlsOptions { ...only, extra_roots: certificates("alone")! }))).to(eq("not trusted"))
+      void
+    }
+  }
+
+  suite.it("checks less only when that is asked for") { _ =>
+    any_host := TlsOptions { ...trusting()!, verification: DangerouslyIgnoreHostName }
+    anyone := TlsOptions { ...TlsOptions.default(), verification: DangerouslyTrustAnyone }
+    with_echo("elsewhere") { port =>
+      expect(kind_of(TlsStream.connect_with("localhost", port, any_host))).to(eq("connected"))
+      expect(kind_of(TlsStream.connect_with("localhost", port, anyone))).to(eq("connected"))
+      ## What was allowed to those does not carry over.
+      expect(kind_of(TlsStream.connect_with("localhost", port, trusting()!))).to(eq("other host"))
+      void
+    }!
+    with_echo("alone") { port =>
+      expect(kind_of(TlsStream.connect_with("localhost", port, any_host))).to(eq("not trusted"))
+      expect(kind_of(TlsStream.connect_with("localhost", port, anyone))).to(eq("connected"))
+      void
+    }!
+    with_echo("expired") { port =>
+      expect(kind_of(TlsStream.connect_with("localhost", port, any_host))).to(eq("not trusted"))
+      void
+    }
+  }
+
+  suite.it("agrees on the version and the application protocol") { _ =>
+    web := TlsListenerOptions { ...TlsListenerOptions.default(), protocols: ["h2", "http/1.1"] }
+    with_echo("ec", web) { port =>
+      stream := TlsStream.connect_with("localhost", port, TlsOptions { ...trusting()!, protocols: ["http/1.1", "h2"] })!
+      ## The server's order counts.
+      expect(stream.session()!.protocol).to(eq("h2"))
+      expect(round_trip(stream, "x")!).to(eq("x"))
+      expect(kind_of(TlsStream.connect_with("localhost", port, TlsOptions { ...trusting()!, protocols: ["smtp"] }))).to(eq("handshake failed"))
+      silent := TlsStream.connect_with("localhost", port, trusting()!)!
+      expect(silent.session()!.protocol).to(be_nil())
+      silent.close()
+    }!
+    new_only := TlsListenerOptions { ...TlsListenerOptions.default(), min_version: Tls13 {} }
+    with_echo("ec", new_only) { port =>
+      expect(kind_of(TlsStream.connect_with("localhost", port, TlsOptions { ...trusting()!, min_version: Tls13 {} }))).to(eq("connected"))
+      void
+    }
+  }
+
+  suite.it("asks clients for a certificate") { _ =>
+    listener := TlsListener.bind_with(SocketAddr.localhost(0), identity("ec")!, TlsListenerOptions { ...TlsListenerOptions.default(), client_roots: certificates("root")! })!
+    seen: Array String := []
+    server := spawn {
+      for _ in 0...3 {
+        stream := listener.accept()!
+        stream.session() match {
+          case error: NetError => seen.push(kind_name(error)),
+          case error: Error => seen.push(error.message()),
+          case { peer_certificates }: TlsSession => {
+            seen.push(peer_certificates[0]!.subject)
+            stream.write_string("welcome")!
+          }
+        }
+        stream.close()!
+      }
+      void
+    }
+    port := listener.local_addr().port
+    known := TlsStream.connect_with("localhost", port, TlsOptions { ...trusting()!, identity: identity("client")! })!
+    expect(known.read_to_string()!).to(eq("welcome"))
+    known.close()!
+    ## With TLS 1.3 a client hears only after the handshake that it is refused.
+    nobody := TlsStream.connect_with("localhost", port, trusting()!)!
+    expect(failure(nobody.read(10))).to(eq("handshake failed"))
+    nobody.close()!
+    stranger := TlsStream.connect_with("localhost", port, TlsOptions { ...trusting()!, identity: identity("alone")! }) match {
+      case error: NetError => kind_name(error),
+      case error: Error => error.message(),
+      case stream: TlsStream => {
+        answer := failure(stream.read(10))
+        stream.close()!
+        answer
+      }
+    }
+    expect(stranger).to(eq("handshake failed"))
+    server.value()!
+    listener.close()!
+    expect(seen[0]!.starts_with("CN=client,")).to(be_truthy())
+    expect(seen[1]!).to(eq("handshake failed"))
+    expect(seen.len()).to(eq(3))
+    void
+  }
+
+  suite.it("moves much data both ways at the same time") { _ =>
+    { client, server } := ends()!
+    payload: Array u8 := Array.with_capacity(1000000)
+    for index in 0...1000000 { payload.push((index % 251) as u8) }
+    reversed := payload.map { byte => 255_u8 - byte }
+    from_client := spawn { client.write(payload)!; client.shutdown(ShutdownWrite {}) }
+    from_server := spawn { server.write(reversed)!; server.shutdown(ShutdownWrite {}) }
+    at_server := spawn { server.read_to_end()! }
+    expect(client.read_to_end()! == reversed).to(be_truthy())
+    expect(at_server.value()! == payload).to(be_truthy())
+    from_client.value()!
+    from_server.value()!
+    client.close()!
+    server.close()
+  }
+
+  suite.it("keeps what was sent when the sender closes without reading") { _ =>
+    for _ in 0...20 {
+      { client, server } := ends()!
+      payload := Array.filled(300000, 7_u8)
+      sender := spawn { client.write(payload)!; client.close() }
+      expect(server.read_to_end()!.len()).to(eq(300000))
+      sender.value()!
+      server.close()!
+    }
+    void
+  }
+
+  suite.it("reads and writes parts of buffers") { _ =>
+    { client, server } := ends()!
+    client.write_range([1_u8, 2_u8, 3_u8], 1, 2)!
+    buffer := [9_u8, 9_u8]
+    expect(server.read_into(buffer)!).to(eq(1))
+    expect(buffer).to(eq([2_u8, 9_u8]))
+    expect(failure(client.write_range(buffer, 1, 3))).to(eq("invalid"))
+    client.write([5_u8, 6_u8, 7_u8])!
+    expect(server.read(2)!).to(eq([5_u8, 6_u8]))
+    expect(server.read(2)!).to(eq([7_u8]))
+    server.shutdown(ShutdownRead {})!
+    expect(server.read(2)!.is_empty()).to(be_truthy())
+    server.write([1_u8])!
+    expect(client.read(2)!).to(eq([1_u8]))
+    client.close()!
+    server.close()!
+    server.close()
+  }
+}
+
+describe("able.net.tls trouble") { suite =>
+  suite.it("goes on after a read timeout, also inside a record") { _ =>
+    listener := TlsListener.bind(SocketAddr.localhost(0), identity("ec")!)!
+    port := listener.local_addr().port
+    ## A slow network: hands bytes on one by one when `slow` is set.
+    relay := TcpListener.bind(SocketAddr.localhost(0))!
+    slow := false
+    spawn {
+      near := relay.accept()!
+      far := TcpStream.connect(SocketAddr.localhost(port))!
+      spawn { echo_to(near, far) }
+      loop {
+        chunk := far.read(4096)!
+        if chunk.is_empty() { break }
+        if !slow { near.write(chunk)!; continue }
+        for byte in chunk { near.write([byte])!; sleep(Duration.from_millis(5)) }
+      }
+      near.close()
+    }
+    accepted := spawn { stream := listener.accept()!; stream.session()!; stream.write_string("ready")!; stream }
+    client := TlsStream.connect_with("localhost", relay.local_addr().port, trusting()!)!
+    expect(client.read(10)!).to(eq(__able_String_from_builtin("ready")))
+    server := accepted.value()!
+    client.set_read_timeout(Duration.from_millis(2))!
+    expect(failure(client.read(10))).to(eq("timed out"))
+    slow = true
+    server.write_string("one after the other")!
+    got: Array u8 := []
+    timeouts := 0
+    while got.len() < 19 && timeouts < 5000 {
+      client.read(100) match {
+        case error: NetError => { expect(kind_name(error)).to(eq("timed out")); timeouts = timeouts + 1 },
+        case error: Error => { return error },
+        case bytes: Array u8 => got.push_all(bytes)
+      }
+    }
+    expect(String.from_bytes(got)!).to(eq("one after the other"))
+    expect(timeouts > 3).to(be_truthy())
+    client.close()!
+    server.close()!
+    relay.close()!
+    listener.close()
+  }
+
+  suite.it("notices a connection that is cut off") { _ =>
+    listener := TlsListener.bind(SocketAddr.localhost(0), identity("ec")!)!
+    port := listener.local_addr().port
+    relay := TcpListener.bind(SocketAddr.localhost(0))!
+    cut := spawn {
+      near := relay.accept()!
+      far := TcpStream.connect(SocketAddr.localhost(port))!
+      spawn { echo_to(near, far) }
+      ## Hands on what comes, but not the end that the server announces.
+      sent := 0_i64
+      loop {
+        chunk := far.read(4096)!
+        sent = sent + chunk.len()
+        near.write(chunk)!
+        if chunk.contains(0_u8) && sent > 100000 { break }
+      }
+      near.close()!
+      far.close()
+    }
+    spawn { stream := listener.accept()!; stream.write(Array.filled(200000, 65_u8))!; stream.close() }
+    client := TlsStream.connect_with("localhost", relay.local_addr().port, trusting()!)!
+    expect(client.read_to_end()).to(fail_with("the connection broke off before the peer ended it: what arrived may be incomplete"))
+    expect(failure(client.read(1))).to(eq("aborted"))
+    client.close()!
+    cut.value()!
+    relay.close()!
+    listener.close()
+  }
+
+  suite.it("tells a peer that speaks no TLS from one that does") { _ =>
+    listener := TlsListener.bind(SocketAddr.localhost(0), identity("ec")!)!
+    plain := TcpStream.connect(listener.local_addr())!
+    plain.write_string("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")!
+    stream := listener.accept()!
+    expect(failure(stream.read(10))).to(eq("handshake failed"))
+    ## It stays so.
+    expect(failure(stream.write([1_u8]))).to(eq("handshake failed"))
+    stream.close()!
+    plain.close()!
+
+    server := TcpListener.bind(SocketAddr.localhost(0))!
+    spawn { tcp := server.accept()!; tcp.write_string("220 mail.example ESMTP\r\n")!; tcp.read(1000)!; tcp.close() }
+    expect(kind_of(TlsStream.connect_with("localhost", server.local_addr().port, trusting()!))).to(eq("handshake failed"))
+    spawn { tcp := server.accept()!; tcp.read(1000)!; tcp.close() }
+    expect(TlsStream.connect_with("localhost", server.local_addr().port, trusting()!)).to(fail_with("the peer ended the connection during the TLS handshake"))
+    ## One that never answers.
+    hasty := TlsOptions { ...trusting()!, connect_timeout: Duration.from_millis(50) }
+    expect(kind_of(TlsStream.connect_with("localhost", server.local_addr().port, hasty))).to(eq("timed out"))
+    server.close()!
+    listener.close()
+  }
+
+  suite.it("ends a waiting read when the stream is closed") { _ =>
+    { client, server } := ends()!
+    waiting := spawn { failure(client.read(10)) }
+    sleep(Duration.from_millis(50))
+    client.close()!
+    expect(waiting.value()!).to(eq("closed"))
+    expect(failure(client.read(10))).to(eq("closed"))
+    expect(failure(client.write([1_u8]))).to(eq("closed"))
+    expect(server.read(10)!.is_empty()).to(be_truthy())
+    server.close()
+  }
+
+  suite.it("ends a waiting read when the task is cancelled") { _ =>
+    { client, server } := ends()!
+    outcome := "never ended"
+    ended: Channel bool := Channel.new(1)
+    waiting := spawn {
+      do { outcome = failure(client.read(10)) } ensure { ended.send(true) }
+    }
+    sleep(Duration.from_millis(50))
+    waiting.cancel()
+    ended.receive()
+    expect(outcome == "closed" || outcome == "never ended").to(be_truthy())
+    expect(failure(client.write([1_u8]))).to(eq("closed"))
+    client.close()!
+    server.close()!
+    slow := with_timeout(Duration.from_millis(50)) { =>
+      { client::near, server::far } := ends()!
+      near.read(10)!
+      far.close()
+    }
+    expect(slow match { case error: Error => error.message(), case _ => "" }).to(eq("timed out after 50ms"))
+    void
+  }
+
+  suite.it("closes although the peer does not read") { _ =>
+    { client, server } := ends()!
+    stuck := spawn { failure(client.write(Array.filled(50000000, 1_u8))) }
+    sleep(Duration.from_millis(200))
+    client.close()!
+    expect(stuck.value()!).to(eq("closed"))
+    server.close()
+  }
+
+  suite.it("goes on encrypted on a connection that began without") { _ =>
+    listener := TcpListener.bind(SocketAddr.localhost(0))!
+    own := identity("ec")!
+    spawn {
+      tcp := listener.accept()!
+      if String.from_bytes(tcp.read(8)!)! == "STARTTLS" { tcp.write_string("OK")! }
+      echo(TlsStream.upgrade_server(tcp, own, TlsListenerOptions.default())!)
+    }
+    tcp := TcpStream.connect(listener.local_addr())!
+    tcp.write_string("STARTTLS")!
+    expect(tcp.read(2)!.len()).to(eq(2))
+    stream := TlsStream.upgrade(tcp, "localhost", trusting()!)!
+    expect(round_trip(stream, "secret")!).to(eq("secret"))
+    listener.close()
+  }
+}
+
+fn echo_to(from: TcpStream, to: TcpStream) -> !void {
+  loop {
+    chunk := from.read(4096)!
+    if chunk.is_empty() { break }
+    to.write(chunk)!
+  }
+  to.shutdown(ShutdownWrite {})
+}

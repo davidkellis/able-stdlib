@@ -1,6 +1,6 @@
 package http
 
-## A small HTTP/1.1 server over `able.net.TcpListener`.
+## A small HTTP/1.1 server over TCP, or over TLS for https.
 ##
 ## Each connection runs in its own task; requests on a connection are
 ## handled one at a time, in order (pipelined requests are read and
@@ -12,8 +12,10 @@ package http
 ##   `max_body_bytes` (413 otherwise; trailers are ignored);
 ## - a connection idle longer than `idle_timeout` is closed;
 ## - "Expect: 100-continue" is answered with 100 Continue.
-## Not supported: TLS, HTTP/2, upgrades (101), streaming bodies (requests
-## and responses are fully buffered).
+## - a response with `on_upgrade` hands the connection over to another
+##   protocol, such as WebSocket.
+## Not supported: HTTP/2, streaming bodies (requests and responses are
+## fully buffered).
 ## Responses always carry Content-Length (none for 1xx/204/304); a handler's
 ## own Content-Length, Transfer-Encoding and Connection fields are replaced.
 ## They carry the Date, unless the handler set one.
@@ -23,7 +25,8 @@ import able.kernel.{Array, __able_String_from_builtin}
 import able.collections.array
 import able.text.string.{String}
 import able.time.{Duration, SystemTime}
-import able.net.{TcpListener, TcpStream, SocketAddr, NetError, Closed}
+import able.net.{TcpListener, NetStream, SocketAddr, NetError, Closed}
+import able.net.tls.{Identity, TlsListener}
 
 ## Limits for `Server`. `ServerOptions.default()` allows 64 KiB of head,
 ## 16 MiB of body and 60 s of idleness.
@@ -42,7 +45,7 @@ impl Default for ServerOptions {
 ## A listening HTTP server: `bind`, then `serve` (blocks the calling task
 ## until `close`). Pass a `Router`'s `handle` or any function as handler.
 struct Server {
-  listener: TcpListener,
+  listener: TcpListener | TlsListener,
   handler: Request -> Response,
   options: ServerOptions
 }
@@ -55,12 +58,28 @@ methods Server {
 
   ## Listens on `addr` with `options`.
   fn bind_with(addr: SocketAddr, handler: Request -> Response, options: ServerOptions) -> !Server {
-    listener := TcpListener.bind(addr)!
+    Server.on(TcpListener.bind(addr)!, handler, options)
+  }
+
+  ## Listens on `addr` for https, as `identity`, with the default options.
+  fn bind_tls(addr: SocketAddr, identity: Identity, handler: Request -> Response) -> !Server {
+    Server.on(TlsListener.bind(addr, identity)!, handler, ServerOptions.default())
+  }
+
+  ## Serves what `listener` accepts: for https with other options than those
+  ## of `bind_tls`, or for clients that must show a certificate. The server
+  ## closes the listener.
+  fn on(listener: TcpListener | TlsListener, handler: Request -> Response, options: ServerOptions) -> Server {
     Server { listener, handler, options }
   }
 
   ## The bound address (with the actual port when bound to port 0).
-  fn local_addr(self: Self) -> SocketAddr { self.listener.local_addr() }
+  fn local_addr(self: Self) -> SocketAddr {
+    self.listener match {
+      case tcp: TcpListener => tcp.local_addr(),
+      case tls: TlsListener => tls.local_addr()
+    }
+  }
 
   ## Accepts connections until `close`, handling each in its own task.
   ## Returns void after `close`, or the error that stopped accepting.
@@ -68,8 +87,8 @@ methods Server {
     handler := self.handler
     options := self.options
     loop {
-      self.listener.accept() match {
-        case stream: TcpStream => {
+      accept_from(self.listener) match {
+        case stream: NetStream => {
           spawn { serve_connection(stream, handler, options) }
         },
         case error: NetError => {
@@ -86,12 +105,26 @@ methods Server {
 
   ## Stops accepting; `serve` then returns. Open connections finish their
   ## current request and close when idle.
-  fn close(self: Self) -> !void { self.listener.close() }
+  fn close(self: Self) -> !void {
+    self.listener match {
+      case tcp: TcpListener => tcp.close(),
+      case tls: TlsListener => tls.close()
+    }
+  }
+}
+
+## A TLS handshake happens later, in the task of the connection.
+private fn accept_from(listener: TcpListener | TlsListener) -> !NetStream {
+  stream: NetStream := listener match {
+    case tcp: TcpListener => tcp.accept()!,
+    case tls: TlsListener => tls.accept()!
+  }
+  stream
 }
 
 ## Bytes read from a connection and not yet consumed: buffer[start, len).
 private struct ConnReader {
-  stream: TcpStream,
+  stream: NetStream,
   buffer: Array u8,
   start: i64
 }
@@ -184,7 +217,7 @@ private struct ReadReject { status: i32, message: String }
 
 ## Serves requests on `stream` until the client closes, asks to close, or
 ## breaks the protocol, then closes the stream.
-private fn serve_connection(stream: TcpStream, handler: Request -> Response, options: ServerOptions) -> void {
+private fn serve_connection(stream: NetStream, handler: Request -> Response, options: ServerOptions) -> void {
   stream.set_nodelay(true) or {}
   stream.set_read_timeout(options.idle_timeout) or {}
   peer := stream.peer_addr()
@@ -210,6 +243,12 @@ private fn serve_connection(stream: TcpStream, handler: Request -> Response, opt
     write_response(stream, response, request.method, keep_alive, date) match {
       case _: Error => { break },
       case _ => {}
+    }
+    if take_over: (Upgraded -> void) = response.on_upgrade {
+      stream.set_read_timeout(nil) or {}
+      early := reader.take(reader.available()) or { [] }
+      take_over(Upgraded { stream, early }) rescue { case _ => {} }
+      break
     }
     if !keep_alive { break }
   }
@@ -388,7 +427,7 @@ private fn parse_chunk_size(text: String) -> ?i64 {
 }
 
 ## Writes `response` for a request with `method`.
-private fn write_response(stream: TcpStream, response: Response, method: String, keep_alive: bool, date: DateField) -> !void {
+private fn write_response(stream: NetStream, response: Response, method: String, keep_alive: bool, date: DateField) -> !void {
   status := response.status
   bodiless := (status >= 100 && status < 200) || status == 204 || status == 304
   head := `HTTP/1.1 ${status} ${reason_phrase(status)}\r\n`
@@ -403,7 +442,9 @@ private fn write_response(stream: TcpStream, response: Response, method: String,
   }
   if status >= 200 && !response.headers.contains("Date") { head = `${head}Date: ${date.now()}\r\n` }
   if !bodiless { head = `${head}Content-Length: ${response.body.len()}\r\n` }
-  if !keep_alive { head = `${head}Connection: close\r\n` }
+  if status == 101 {
+    head = `${head}Connection: Upgrade\r\n`
+  } elsif !keep_alive { head = `${head}Connection: close\r\n` }
   head = `${head}\r\n`
   bytes := __able_String_from_builtin(head)
   send_body := !bodiless && method != "HEAD" && !response.body.is_empty()

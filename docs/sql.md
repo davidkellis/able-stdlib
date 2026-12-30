@@ -229,12 +229,26 @@ password is written as `%XX`. Without a user the name of the one who runs the
 program counts, and without a database one that is called like the user.
 `?application_name=till` shows in the server's list of sessions.
 
-**Connections are not encrypted yet.** Whoever can listen on the network reads
-the statements and the data, so use it on one machine or in a network that you
-trust. A URL that demands encryption (`sslmode=require`, `verify-ca`,
-`verify-full`) is refused. The password itself is not sent: logging in works
-with `scram-sha-256` and `md5`, and with a password in clear text only on the
-same machine.
+**Encryption** is chosen by `?sslmode=` in the URL, with the meanings that other
+PostgreSQL clients give it:
+
+| `sslmode` | |
+|---|---|
+| `disable` | never encrypted |
+| `allow` | encrypted only if the server insists |
+| `prefer` | encrypted if the server can; the default |
+| `require` | always encrypted, but whoever answers may be somebody else |
+| `verify-ca&sslrootcert=root.pem` | the root in the file must vouch for the server |
+| `verify-full` | also, the server's certificate must be for this host |
+
+Only the last keeps out everybody on the way. Use it for a server on another
+machine: `postgres://ann:secret@db.example/shop?sslmode=verify-full`. It trusts the roots
+that the Java runtime trusts, or only those in the file `sslrootcert`, if given.
+`sslcert` and `sslkey` name the files (PEM) of a certificate for the client.
+
+The password itself is not sent: logging in works with `scram-sha-256` and `md5`.
+A server that wants it in clear text gets it only on the same machine or when its
+certificate was checked.
 
 - The server finds out the types of arguments from the statement. Where it
   cannot, say it: `select $1::bigint`.

@@ -12,7 +12,7 @@ import able.core.iteration.{Iterable, Iterator}
 import able.json
 import able.json.{FromJson, ToJson}
 import able.text.string.{String}
-import able.net.{SocketAddr}
+import able.net.{NetStream, SocketAddr}
 import able.net.url.{Url}
 
 struct InvalidUrl {}
@@ -219,28 +219,40 @@ methods Request {
   fn body_json<T: FromJson>(self: Self) -> !T { json.decode<T>(self.body_text()!) }
 }
 
+## A connection that has left HTTP after the answer 101 Switching Protocols.
+## `early` are bytes that the client sent right after its request.
+struct Upgraded {
+  stream: NetStream,
+  early: Array u8
+}
+
 ## An HTTP response. Mutable: `header` adds a field and returns the
 ## response, for chaining.
+##
+## `on_upgrade` is for responses with status 101: the server sends the head,
+## then hands the connection over and closes it when the function returns.
+## `able.net.websocket` uses it.
 struct Response {
   status: i32,
   headers: Headers,
-  body: Array u8
+  body: Array u8,
+  on_upgrade: ?(Upgraded -> void)
 }
 
 methods Response {
   ## A response with `status`, no headers and an empty body.
-  fn new(status: i32) -> Response { Response { status, headers: Headers.new(), body: Array.new() } }
+  fn new(status: i32) -> Response { Response { status, headers: Headers.new(), body: Array.new(), on_upgrade: nil } }
 
   ## A `text/plain; charset=utf-8` response.
   fn text(status: i32, body: String) -> Response {
-    response := Response { status, headers: Headers.new(), body: __able_String_from_builtin(body) }
+    response := Response { status, headers: Headers.new(), body: __able_String_from_builtin(body), on_upgrade: nil }
     response.headers.add("Content-Type", "text/plain; charset=utf-8")
     response
   }
 
   ## A response carrying `body`, labelled `content_type`.
   fn bytes(status: i32, body: Array u8, content_type: String) -> Response {
-    response := Response { status, headers: Headers.new(), body }
+    response := Response { status, headers: Headers.new(), body, on_upgrade: nil }
     response.headers.add("Content-Type", content_type)
     response
   }
@@ -305,6 +317,7 @@ fn reason_phrase(status: i32) -> String {
     case 413 => "Content Too Large",
     case 414 => "URI Too Long",
     case 415 => "Unsupported Media Type",
+    case 426 => "Upgrade Required",
     case 429 => "Too Many Requests",
     case 431 => "Request Header Fields Too Large",
     case 500 => "Internal Server Error",

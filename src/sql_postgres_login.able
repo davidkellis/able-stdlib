@@ -1,7 +1,7 @@
 package sql
 
-## Reaching a PostgreSQL server: the URL, the first messages, and proving to
-## know the password (SCRAM-SHA-256 of RFC 5802 and 7677, or md5).
+## Reaching a PostgreSQL server: the URL, encryption (sql_postgres_tls.able has
+## the choice), the first messages, and proving to know the password (SCRAM-SHA-256 of RFC 5802 and 7677, or md5).
 
 import able.collections.array
 import able.core.interfaces.{Error}
@@ -13,12 +13,10 @@ import able.encoding.base64
 import able.encoding.binary.{BigEndian, append}
 import able.encoding.url.{decode::percent_decode}
 import able.kernel.{Array, __able_String_from_builtin}
-import able.net.{NetError, SocketAddr, TcpStream, TimedOut::NetTimedOut, resolve}
 import able.net.url.{Url}
 import able.numbers.parse
 import able.os
 import able.text.string.{String}
-import able.time.{Duration}
 
 private struct PgAddress {
   host: String,
@@ -26,19 +24,27 @@ private struct PgAddress {
   user: String,
   password: String,
   database: String,
-  application: String
+  application: String,
+  tls: PgTls
 }
 
 private fn pg_address(text: String) -> !PgAddress {
   ## The error of Url would show the password.
   url := Url.parse(text) or { return sql_error(Misuse, "this is not a URL such as postgres://user:password@host:5432/name; write special characters in it as %XX") }
   application := "able"
+  mode := "prefer"
+  root := ""
+  certificate := ""
+  key := ""
   settings := url.query_params() or { return sql_error(Misuse, "the parameters of the database URL are not well-formed") }
   for { name, value } in settings {
     name match {
       case "application_name" => { application = value },
-      case "sslmode" => check_sslmode(value)!,
-      case _ => { return sql_error(Misuse, `unknown parameter "${name}" in the database URL: there are sslmode and application_name`) }
+      case "sslmode" => { mode = value },
+      case "sslrootcert" => { root = value },
+      case "sslcert" => { certificate = value },
+      case "sslkey" => { key = value },
+      case _ => { return sql_error(Misuse, `unknown parameter "${name}" in the database URL: there are sslmode, sslrootcert, sslcert, sslkey and application_name`) }
     }
   }
   user := url.username or { os.env("USER") or { "postgres" } }
@@ -49,49 +55,16 @@ private fn pg_address(text: String) -> !PgAddress {
     user,
     password: url.password or { "" },
     database: if name == "" { user } else { name },
-    application
+    application,
+    tls: pg_tls(mode, root, certificate, key)!
   }
-}
-
-private fn check_sslmode(mode: String) -> !void {
-  mode match {
-    case "disable" => void,
-    case "allow" => void,
-    case "prefer" => void,
-    case "require" => sql_error(Misuse, "sslmode=require: able.sql cannot encrypt connections yet"),
-    case "verify-ca" => sql_error(Misuse, "sslmode=verify-ca: able.sql cannot encrypt connections yet"),
-    case "verify-full" => sql_error(Misuse, "sslmode=verify-full: able.sql cannot encrypt connections yet"),
-    case _ => sql_error(Misuse, `sslmode cannot be "${mode}"`)
-  }
-}
-
-private fn pg_reach(address: PgAddress, timeout: Duration) -> !TcpStream {
-  place := `${address.host}:${address.port}`
-  addresses := resolve(address.host, address.port) match {
-    case error: Error => { return SqlError { kind: ConnectionLost, message: `cannot reach ${place}: ${error.message()}`, code: "", cause: error } },
-    case found: Array SocketAddr => found
-  }
-  failure: ?SqlError := nil
-  for candidate in addresses {
-    TcpStream.connect_timeout(candidate, timeout) match {
-      case tcp: TcpStream => { return tcp },
-      case error: Error => {
-        kind: SqlErrorKind := error match {
-          case NetError { kind::reason } => reason match { case NetTimedOut {} => TimedOut, case _ => ConnectionLost },
-          case _ => ConnectionLost
-        }
-        failure = SqlError { kind, message: `cannot reach ${place}: ${error.message()}`, code: "", cause: error }
-      }
-    }
-  }
-  failure or { sql_error(ConnectionLost, `cannot reach ${place}`) }
 }
 
 ## What a cancel request has to name.
 private struct PgBackend { process: i32, secret: Array u8 }
 
 ## The first messages, up to the server's "ready".
-private fn pg_login(stream: PgStream, address: PgAddress, read_only: bool) -> !PgBackend {
+private fn pg_login(stream: PgStream, address: PgAddress, is_encrypted: bool, read_only: bool) -> !PgBackend {
   stream.put(nil) { out =>
     append<i32>(out, 196608, BigEndian)
     settings := [
@@ -116,8 +89,8 @@ private fn pg_login(stream: PgStream, address: PgAddress, read_only: bool) -> !P
           if client: ScramClient = scram { if !client.server_proved { return pg_garbled("it did not prove to know the password") } }
         },
         case 3 => {
-          if !stream.tcp.peer_addr().ip.is_loopback() {
-            return sql_error(Misuse, "the server asks for the password in clear text, and the connection is not encrypted: let it use scram-sha-256")
+          if !(is_encrypted && address.tls.is_checked()) && !stream.network.peer_addr().ip.is_loopback() {
+            return sql_error(Misuse, "the server asks for the password in clear text, and others may read it: let it use scram-sha-256, or connect with sslmode=verify-full")
           }
           stream.put("p") { out => pg_put_text(out, address.password) }
           stream.send()!

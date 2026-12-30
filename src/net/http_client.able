@@ -7,19 +7,33 @@ import able.json
 import able.json.{ToJson}
 import able.text.string.{String}
 import able.time.{Duration}
+import able.net.tls.{Certificate, Identity, Verification, VerifyFully, client_context}
 import able.net.url.{Url}
 
 ## Settings for `Client`. `ClientOptions.default()`: 30 s per request,
-## 10 s to connect, redirects followed.
+## 10 s to connect, redirects followed; https servers must have a certificate
+## for their host that the roots of the Java runtime vouch for.
 struct ClientOptions {
   timeout: ?Duration,
   connect_timeout: ?Duration,
-  follow_redirects: bool
+  follow_redirects: bool,
+  ## Trusted besides the usual roots; see `able.net.tls`.
+  extra_roots: Array Certificate,
+  ## Shown to servers that ask who the client is.
+  identity: ?Identity,
+  verification: Verification
 }
 
 impl Default for ClientOptions {
   fn default() -> ClientOptions {
-    ClientOptions { timeout: Duration.from_secs(30), connect_timeout: Duration.from_secs(10), follow_redirects: true }
+    ClientOptions {
+      timeout: Duration.from_secs(30),
+      connect_timeout: Duration.from_secs(10),
+      follow_redirects: true,
+      extra_roots: [],
+      identity: nil,
+      verification: VerifyFully {}
+    }
   }
 }
 
@@ -38,7 +52,8 @@ methods Client {
 
   ## A client with `options`.
   fn with_options(options: ClientOptions) -> Client {
-    Client { handle: http_host_client(duration_nanos(options.connect_timeout), options.follow_redirects), options }
+    context := client_context(options.extra_roots, true, options.identity, options.verification)
+    Client { handle: http_host_client(duration_nanos(options.connect_timeout), options.follow_redirects, context), options }
   }
 
   ## GET `url`.
@@ -80,7 +95,7 @@ methods Client {
       headers.add(pairs.read_slot(index), pairs.read_slot(index + 1))
       index = index + 2
     }
-    Response { status: http_host_status(handle), headers, body: http_host_body(handle) }
+    Response { status: http_host_status(handle), headers, body: http_host_body(handle), on_upgrade: nil }
   }
 }
 
@@ -101,15 +116,20 @@ final class AbleHttp {
     String message = error.getMessage() == null ? error.toString() : error.getMessage();
     String kind = "Other";
     if (error instanceof java.net.http.HttpTimeoutException || error instanceof java.net.SocketTimeoutException) kind = "TimedOut";
+    else if (error instanceof javax.net.ssl.SSLHandshakeException) {
+      kind = "ConnectionFailed";
+      message = "TLS handshake failed: " + message;
+    }
     else if (error instanceof java.net.ConnectException || error instanceof java.net.UnknownHostException) kind = "ConnectionFailed";
     else if (error instanceof IllegalArgumentException) kind = "InvalidUrl";
     return kind + "\t" + message;
   }
 
-  static Object client(long connectNanos, boolean follow) {
+  static Object client(long connectNanos, boolean follow, Object context) {
     java.net.http.HttpClient.Builder builder = java.net.http.HttpClient.newBuilder()
       .version(java.net.http.HttpClient.Version.HTTP_1_1)
       .followRedirects(follow ? java.net.http.HttpClient.Redirect.NORMAL : java.net.http.HttpClient.Redirect.NEVER)
+      .sslContext((javax.net.ssl.SSLContext) context)
       .executor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
     if (connectNanos > 0) builder.connectTimeout(java.time.Duration.ofNanos(connectNanos));
     return builder.build();
@@ -145,8 +165,8 @@ final class AbleHttp {
 }
 }
 
-extern java fn http_host_client(connect_timeout_nanos: i64, follow_redirects: bool) -> IoHandle {
-  return AbleHttp.client(connect_timeout_nanos, follow_redirects);
+extern java fn http_host_client(connect_timeout_nanos: i64, follow_redirects: bool, context: IoHandle) -> IoHandle {
+  return AbleHttp.client(connect_timeout_nanos, follow_redirects, context);
 }
 extern java fn http_java_send(client: IoHandle, method: String, url: String, headers: Array String, body: Array u8, timeout_nanos: i64) -> !IoHandle {
   try { return AbleHttp.send(client, method, url, headers, body, timeout_nanos); }

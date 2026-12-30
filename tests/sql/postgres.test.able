@@ -15,7 +15,9 @@ import able.crypto.sha256
 import able.encoding.base64
 import able.encoding.binary.{BigEndian, append, read_at}
 import able.kernel.{Array, __able_String_from_builtin}
-import able.net.{SocketAddr, TcpListener, TcpStream}
+import able.fs
+import able.net.{NetStream, SocketAddr, TcpListener, TcpStream}
+import able.net.tls.{Identity, TlsListenerOptions, TlsStream}
 import able.numbers.decimal.{Decimal}
 import able.numbers.parse
 import able.spec.*
@@ -49,13 +51,21 @@ struct Peer {
   listener: TcpListener,
   auth: String,
   script: (String, Array ?String) -> Reply,
+  ## Shown to clients that ask for encryption; without one they are told no.
+  identity: ?Identity,
+  ## What pg_hba.conf says of connections without encryption, and with it.
+  allows_plain: bool,
+  allows_encrypted: bool,
+  ## Notes whether a session is encrypted.
+  tells_way: bool,
   lock: Mutex,
   log: Array String
 }
 
 struct Session {
   peer: Peer,
-  tcp: TcpStream,
+  tcp: NetStream,
+  is_encrypted: bool,
   out: Array u8,
   state: String,
   statements: HashMap String String,
@@ -66,12 +76,15 @@ struct Session {
 
 methods Peer {
   fn start(auth: String, script: (String, Array ?String) -> Reply) -> !Peer {
-    peer := Peer { listener: TcpListener.bind(SocketAddr.localhost(0))!, auth, script, lock: Mutex.new(), log: [] }
+    Peer { listener: TcpListener.bind(SocketAddr.localhost(0))!, auth, script, identity: nil, allows_plain: true, allows_encrypted: true, tells_way: false, lock: Mutex.new(), log: [] }.run()
+  }
+
+  fn run(peer: Peer) -> Peer {
     spawn {
       loop {
         tcp := peer.listener.accept() or { break }
         spawn {
-          session := Session { peer, tcp, out: [], state: "I", statements: HashMap.new(), portal: nil, sent: 0, skipping: false }
+          session := Session { peer, tcp, is_encrypted: false, out: [], state: "I", statements: HashMap.new(), portal: nil, sent: 0, skipping: false }
           do { session.run() or { error => peer.note(`end: ${error.message()}`) } } ensure { tcp.close() or { void } }
         }
       }
@@ -89,7 +102,7 @@ fn bytes_of(text: String) -> Array u8 { __able_String_from_builtin(text) }
 fn zero_text(text: String) -> Array u8 { bytes := bytes_of(text); bytes.push(0_u8); bytes }
 fn text_of(bytes: Array u8) -> String { String.from_bytes(bytes)!! }
 
-fn exactly(tcp: TcpStream, count: i64) -> !Array u8 {
+fn exactly(tcp: NetStream, count: i64) -> !Array u8 {
   bytes: Array u8 := []
   while bytes.len() < count {
     more := tcp.read(count - bytes.len())!
@@ -148,11 +161,24 @@ methods Session {
     length := read_at<i32>(exactly(self.tcp, 4)!, 0, BigEndian)! as i64
     start := exactly(self.tcp, length - 4)!
     version := read_at<i32>(start, 0, BigEndian)!
+    if version == 80877103 && !self.is_encrypted {
+      own := self.peer.identity or { self.tcp.write(bytes_of("N"))!; return self.run() }
+      self.tcp.write(bytes_of("S"))!
+      tcp := self.tcp match { case plain: TcpStream => plain, case _ => { return void } }
+      self.tcp = TlsStream.upgrade_server(tcp, own, TlsListenerOptions.default())!
+      self.is_encrypted = true
+      return self.run()
+    }
     if version == 80877102 {
-      self.peer.note(`cancel ${read_at<i32>(start, 4, BigEndian)!} ${read_at<i32>(start, 8, BigEndian)!}`)
+      self.peer.note(`${if self.is_encrypted { "encrypted " } else { "" }}cancel ${read_at<i32>(start, 4, BigEndian)!} ${read_at<i32>(start, 8, BigEndian)!}`)
       return void
     }
     self.peer.note(`start ${version} ${texts(start.slice(4, start.len())!).take(6).join(" ")}`)
+    if !(if self.is_encrypted { self.peer.allows_encrypted } else { self.peer.allows_plain }) {
+      self.put_error("FATAL", "28000", `no pg_hba.conf entry for host "127.0.0.1", ${if self.is_encrypted { "SSL encryption" } else { "no encryption" }}`)
+      return self.flush()
+    }
+    if self.peer.tells_way { self.peer.note(if self.is_encrypted { "over TLS" } else { "over TCP" }) }
     if !self.log_in()! { return void }
     self.put("R", [self.number(0)])
     self.put("S", [zero_text("server_version"), zero_text("17.2")])
@@ -452,7 +478,7 @@ URL := "postgres://ada:s3cret%20p%C3%A4ssword@HOST/shop"
 
 fn with_peer(auth: String, body: (Peer, Database) -> !void) -> !void {
   peer := Peer.start(auth, script)!
-  db := Database.open(peer.url(URL), DatabaseOptions { ...DatabaseOptions.default(), max_connections: 2, wait_timeout: Duration.from_millis(200) })!
+  db := Database.open(peer.url(URL), DatabaseOptions { ...DatabaseOptions.default(), max_connections: 2, wait_timeout: Duration.from_secs(10) })!
   do { body(peer, db) } ensure {
     db.close() or { void }
     peer.listener.close() or { void }
@@ -511,8 +537,7 @@ describe("able.sql login to PostgreSQL") { suite =>
   }
 
   suite.it("checks the URL and never shows it") { _ =>
-    expect(Database.open("postgres://ada:pw@localhost/shop?sslmode=verify-full")).to(fail_with("sslmode=verify-full: able.sql cannot encrypt connections yet"))
-    expect(Database.open("postgres://ada:pw@localhost/shop?ssl=1")).to(fail_with("unknown parameter \"ssl\" in the database URL: there are sslmode and application_name"))
+    expect(Database.open("postgres://ada:pw@localhost/shop?ssl=1")).to(fail_with("unknown parameter \"ssl\" in the database URL: there are sslmode, sslrootcert, sslcert, sslkey and application_name"))
     bad := Database.open("postgres://ada:top secret@localhost/shop") match { case error: Error => error.message(), case _ => "" }
     expect(bad.contains("secret")).to(eq(false))
     expect(bad.contains("this is not a URL")).to(be_truthy())
@@ -527,6 +552,94 @@ describe("able.sql login to PostgreSQL") { suite =>
     peer.listener.close()
   }
 }
+
+fn key_file(name: String) -> String { `${if fs.is_dir("tests/net/keys") { "tests/net/keys" } else { "../net/keys" }}/${name}` }
+
+struct Hba { plain: bool, encrypted: bool }
+
+## Opens `url` at a peer that can encrypt as `name`; what "encrypted?" says, or
+## the error.
+fn over_tls(name: String, hba: Hba, url: String) -> !String {
+  peer := Peer { ...Peer.start("clear", script)!, listener: TcpListener.bind(SocketAddr.localhost(0))!, lock: Mutex.new(), log: [], identity: nil, tells_way: true }
+  if name != "" { peer.identity = Identity.from_pem(fs.read_text(key_file(`${name}.pem`))!, fs.read_text(key_file(`${name}.key`))!)! }
+  peer.allows_plain = hba.plain
+  peer.allows_encrypted = hba.encrypted
+  peer.run()
+  place := url.replace("PORT", `${peer.listener.local_addr().port}`).replace("ROOT", key_file("root.pem"))
+  outcome := Database.open(place) match {
+    case error: Error => error.message().replace(`${peer.listener.local_addr().port}`, "PORT"),
+    case db: Database => {
+      expect(sum_of(db.query("numbers 3")!)).to(eq(6_i64))
+      db.close()!
+      peer.notes().filter { note => note.starts_with("over") }.join(" ")
+    }
+  }
+  peer.listener.close()!
+  outcome
+}
+
+describe("able.sql encryption to PostgreSQL") { suite =>
+  suite.it("does what each sslmode promises") { _ =>
+    ## The table of chapter 32.19.3 of PostgreSQL's manual.
+    any := Hba { plain: true, encrypted: true }
+    plain := Hba { plain: true, encrypted: false }
+    encrypted := Hba { plain: false, encrypted: true }
+    for { mode, name, hba, expected } in [
+      Case { mode: "disable", name: "ec", hba: any, expected: "over TCP" },
+      Case { mode: "disable", name: "ec", hba: encrypted, expected: "no pg_hba.conf entry for host \"127.0.0.1\", no encryption" },
+      Case { mode: "allow", name: "ec", hba: any, expected: "over TCP" },
+      Case { mode: "allow", name: "ec", hba: encrypted, expected: "over TLS" },
+      Case { mode: "prefer", name: "ec", hba: any, expected: "over TLS" },
+      Case { mode: "prefer", name: "alone", hba: any, expected: "over TLS" },
+      Case { mode: "prefer", name: "ec", hba: plain, expected: "over TCP" },
+      Case { mode: "prefer", name: "", hba: any, expected: "over TCP" },
+      Case { mode: "require", name: "alone", hba: any, expected: "over TLS" },
+      Case { mode: "require", name: "", hba: any, expected: "localhost:PORT does not encrypt connections, and sslmode=require demands it" },
+      Case { mode: "require", name: "ec", hba: plain, expected: "no pg_hba.conf entry for host \"127.0.0.1\", SSL encryption" },
+      Case { mode: "require&sslrootcert=ROOT", name: "elsewhere", hba: any, expected: "over TLS" },
+      Case { mode: "require&sslrootcert=ROOT", name: "alone", hba: any, expected: "cannot reach localhost:PORT: the certificate of localhost is not trusted: no trusted root vouches for it" },
+      Case { mode: "verify-ca&sslrootcert=ROOT", name: "elsewhere", hba: any, expected: "over TLS" },
+      Case { mode: "verify-ca&sslrootcert=ROOT", name: "", hba: any, expected: "localhost:PORT does not encrypt connections, and sslmode=verify-ca demands it" },
+      Case { mode: "verify-full&sslrootcert=ROOT", name: "ec", hba: any, expected: "over TLS" },
+      Case { mode: "verify-full", name: "ec", hba: any, expected: "cannot reach localhost:PORT: the certificate of localhost is not trusted: no trusted root vouches for it" },
+      Case { mode: "verify-full&sslrootcert=system", name: "ec", hba: any, expected: "cannot reach localhost:PORT: the certificate of localhost is not trusted: no trusted root vouches for it" }
+    ] {
+      outcome := over_tls(name, hba, `postgres://ada:s3cret@localhost:PORT/shop?sslmode=${mode}`)!
+      expect(`${mode} ${name}: ${outcome}`).to(eq(`${mode} ${name}: ${expected}`))
+    }
+    other := over_tls("elsewhere", any, "postgres://ada:s3cret@localhost:PORT/shop?sslmode=verify-full&sslrootcert=ROOT")!
+    expect(other.starts_with("cannot reach localhost:PORT: the certificate of localhost is for another host: ")).to(be_truthy())
+    expect(over_tls("ec", any, "postgres://ada:s3cret@localhost:PORT/shop")!).to(eq("over TLS"))
+    void
+  }
+
+  suite.it("stops a query over an encrypted connection too") { _ =>
+    peer := Peer.start("trust", script)!
+    peer.identity = Identity.from_pem(fs.read_text(key_file("ec.pem"))!, fs.read_text(key_file("ec.key"))!)!
+    db := Database.open(peer.url("postgres://ada@HOST/shop?sslmode=require"))!
+    stopped: !Executed := with_timeout(Duration.from_millis(50)) { => db.execute("hang") }
+    expect(stopped match { case _: Error => true, case _ => false }).to(be_truthy())
+    expect(eventually(peer, "encrypted cancel 4711 815")).to(be_truthy())
+    expect(sum_of(db.query("numbers 3")!)).to(eq(6_i64))
+    db.close()!
+    peer.listener.close()
+  }
+
+  suite.it("says which setting is wrong") { _ =>
+    for { first::settings, second::expected } in [
+      Pair { first: "sslmode=always", second: "sslmode cannot be \"always\"" },
+      Pair { first: "sslmode=verify-ca", second: "sslmode=verify-ca needs sslrootcert, the file with the root to trust; verify-full works without" },
+      Pair { first: "sslmode=verify-ca&sslrootcert=system", second: "sslrootcert=system goes with sslmode=verify-full only, not with verify-ca" },
+      Pair { first: "sslcert=a.pem", second: "sslcert and sslkey go together" },
+      Pair { first: `sslrootcert=${key_file("ec.key")}&sslmode=verify-full`, second: `cannot use sslrootcert=${key_file("ec.key")}: no "-----BEGIN CERTIFICATE-----" in the text` }
+    ] {
+      expect(Database.open(`postgres://ada:pw@localhost/shop?${settings}`)).to(fail_with(expected))
+    }
+    expect(kind_of(Database.open("postgres://ada:pw@localhost/shop?sslrootcert=nowhere.pem")) == Misuse).to(be_truthy())
+  }
+}
+
+struct Case { mode: String, name: String, hba: Hba, expected: String }
 
 describe("able.sql queries on PostgreSQL") { suite =>
   suite.it("sends arguments apart from the statement") { _ =>

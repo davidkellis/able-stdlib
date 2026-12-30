@@ -101,6 +101,7 @@ directories on request.
 ## Changes while the program runs
 
 ```able
+import able.concurrency
 import able.fs
 import able.fs.watch
 import able.io.temp
