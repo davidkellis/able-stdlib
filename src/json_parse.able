@@ -1,0 +1,447 @@
+package json
+
+import able.collections.array
+import able.collections.hash_map
+import able.io.{Reader}
+import able.kernel.{Array, HashMap, __able_String_from_builtin, __able_char_from_codepoint}
+import able.numbers.bigint.{BigInt}
+import able.numbers.parse.{parse_f64}
+import able.text.string.{String, StringBuilder}
+
+## How deep arrays and objects may nest, when reading and when writing.
+private JSON_MAX_DEPTH := 512
+private JSON_CHUNK := 65536
+
+private JSON_END := -1
+private JSON_QUOTE := 34
+private JSON_COMMA := 44
+private JSON_MINUS := 45
+private JSON_COLON := 58
+private JSON_OPEN := 91
+private JSON_BACKSLASH := 92
+private JSON_CLOSE := 93
+private JSON_OPEN_BRACE := 123
+private JSON_CLOSE_BRACE := 125
+
+## The powers of ten that an f64 holds exactly.
+private JSON_TENS: Array f64 := [
+  1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0, 1000000.0, 10000000.0,
+  100000000.0, 1000000000.0, 10000000000.0, 100000000000.0,
+  1000000000000.0, 10000000000000.0, 100000000000000.0,
+  1000000000000000.0, 10000000000000000.0, 100000000000000000.0,
+  1000000000000000000.0, 10000000000000000000.0, 100000000000000000000.0,
+  1000000000000000000000.0, 10000000000000000000000.0
+]
+
+## Parses one JSON document, strictly as RFC 8259 defines it: no comments,
+## trailing commas or NaN. Returns JsonError, with the line and column, for
+## anything else.
+##
+## Integers are exact: an `i64`, or a `BigInt` beyond its range. A number
+## with a fraction or an exponent is the nearest f64, and one too large for
+## an f64 is an error. An object keeps its keys in the order they first
+## appear and the last value of a repeated key. A byte order mark at the
+## start is skipped. Arrays and objects may nest 512 deep, and a `\u` escape
+## that is half of a surrogate pair is an error, since a String cannot hold
+## it. O(n).
+fn parse(text: String) -> !JsonValue { parse_at_line(text, 1) }
+
+## `parse` for text that starts on line `line` of its source.
+private fn parse_at_line(text: String, line: i64) -> !JsonValue {
+  parser := JsonParser.new(__able_String_from_builtin(text), nil)
+  parser.line = line
+  parser.skip_byte_order_mark()
+  value := parser.value(0)!
+  parser.finish()!
+  value
+}
+
+## Parses JSON text into a T: `json.decode<Array User>(text)!`. Returns
+## JsonError for malformed text, as `parse` does, and for a value that is not
+## a T, with its place in the document. O(n).
+fn decode<T: FromJson>(text: String) -> !T {
+  T.from_json(parse(text)!) match {
+    case error: Error => inside([], error),
+    case value: T => value
+  }
+}
+
+## A cursor over UTF-8 text. With a `source` it reads on when it gets to the
+## end of `bytes`.
+private struct JsonParser {
+  bytes: Array u8,
+  at: i64,
+  source: ?Reader,
+  ## A failed read, which is reported instead of an unexpected end.
+  failure: ?Error,
+  ## Where bytes[0] is in the text.
+  line: i64,
+  column: i64
+}
+
+methods JsonParser {
+  private fn new(bytes: Array u8, source: ?Reader) -> JsonParser {
+    JsonParser { bytes, at: 0, source, failure: nil, line: 1, column: 1 }
+  }
+
+  ## ---- Values ----
+
+  ## The value at the cursor, inside `depth` arrays and objects.
+  private fn value(self: Self, depth: i64) -> !JsonValue {
+    self.skip_space()
+    byte := self.peek()
+    if byte == JSON_QUOTE { return self.string() }
+    if byte == JSON_MINUS || (byte >= 48 && byte <= 57) { return self.number() }
+    if byte == JSON_OPEN_BRACE { return self.object(depth) }
+    if byte == JSON_OPEN { return self.array(depth) }
+    if byte == 116 { return self.word("true", true) }
+    if byte == 102 { return self.word("false", false) }
+    if byte == 110 { return self.word("null", JsonNull) }
+    self.unexpected("a value")
+  }
+
+  private fn array(self: Self, depth: i64) -> !JsonValue {
+    if depth >= JSON_MAX_DEPTH { return self.too_deep() }
+    self.at = self.at + 1
+    items: Array JsonValue := []
+    self.skip_space()
+    if self.take(JSON_CLOSE) { return JsonArray { items } }
+    loop {
+      items.push(self.value(depth + 1)!)
+      self.skip_space()
+      if self.take(JSON_COMMA) { continue }
+      if self.take(JSON_CLOSE) { return JsonArray { items } }
+      return self.unexpected("\",\" or \"]\"")
+    }
+  }
+
+  private fn object(self: Self, depth: i64) -> !JsonValue {
+    if depth >= JSON_MAX_DEPTH { return self.too_deep() }
+    self.at = self.at + 1
+    object := JsonObject.new()
+    self.skip_space()
+    if self.take(JSON_CLOSE_BRACE) { return object }
+    loop {
+      key := self.key()!
+      object.entries.set(key, self.value(depth + 1)!)
+      self.skip_space()
+      if self.take(JSON_COMMA) { continue }
+      if self.take(JSON_CLOSE_BRACE) { return object }
+      return self.unexpected("\",\" or \"}\"")
+    }
+  }
+
+  ## A key and the colon after it.
+  private fn key(self: Self) -> !String {
+    self.skip_space()
+    if self.peek() != JSON_QUOTE { return self.unexpected("a key in quotes") }
+    key := self.string()!
+    self.skip_space()
+    if !self.take(JSON_COLON) { return self.unexpected("\":\"") }
+    key
+  }
+
+  private fn word(self: Self, word: String, value: JsonValue) -> !JsonValue {
+    start := self.at
+    for byte in __able_String_from_builtin(word) {
+      if !self.take(byte as i32) {
+        self.at = start
+        return self.unexpected("a value")
+      }
+    }
+    value
+  }
+
+  ## ---- Numbers ----
+
+  private fn number(self: Self) -> !JsonValue {
+    start := self.at
+    negative := self.take(JSON_MINUS)
+    first := self.at
+    ## The digits so far as a number, right while there are at most 18.
+    digits := self.digits(0)!
+    count := self.at - first
+    if count > 1 && self.bytes.read_slot(first) == 48_u8 {
+      return self.fail_at(first, "a number cannot have a leading zero")
+    }
+    whole := true
+    exponent: i64 := 0
+    if self.take(46) {
+      whole = false
+      point := self.at
+      digits = self.digits(digits)!
+      exponent = point - self.at
+      count = count - exponent
+    }
+    next := self.peek()
+    if next == 101 || next == 69 {
+      whole = false
+      self.at = self.at + 1
+      down := self.take(JSON_MINUS)
+      if !down { self.take(43) }
+      power := self.digits(0)!
+      exponent = exponent + (if down { -power } else { power })
+    }
+    if whole {
+      if count <= 18 { return if negative { -digits } else { digits } }
+      return self.large_integer(start)
+    }
+    ## Both operands are exact, so the one rounding of the result is right.
+    if count <= 18 && digits <= 9007199254740992 && exponent >= -22 && exponent <= 22 {
+      size := digits as f64
+      size = if exponent < 0 { size / JSON_TENS.read_slot(-exponent) } else { size * JSON_TENS.read_slot(exponent) }
+      return if negative { -size } else { size }
+    }
+    parse_f64(self.text_from(start)) match {
+      case value: f64 => value,
+      case _: Error => self.fail_at(start, "the number is too large for an f64")
+    }
+  }
+
+  ## Takes one or more digits and returns `value` with them appended. Beyond
+  ## 18 digits it leaves them out; the caller counts.
+  private fn digits(self: Self, value: i64) -> !i64 {
+    byte := self.peek()
+    if byte < 48 || byte > 57 { return self.unexpected("a digit") }
+    loop {
+      if value < 100_000_000_000_000_000 { value = value * 10 + ((byte - 48) as i64) }
+      self.at = self.at + 1
+      byte = self.peek()
+      if byte < 48 || byte > 57 { return value }
+    }
+  }
+
+  private fn large_integer(self: Self, start: i64) -> !JsonValue {
+    value := BigInt.parse(self.text_from(start))!
+    value.to_i64() match { case small: i64 => small, case _: Error => value }
+  }
+
+  ## ---- Strings ----
+
+  private fn string(self: Self) -> !String {
+    self.at = self.at + 1
+    start := self.at
+    byte := self.plain_run()
+    if byte == JSON_QUOTE {
+      text := self.checked(self.slice_from(start), start)!
+      self.at = self.at + 1
+      return text
+    }
+    out := self.slice_from(start)
+    loop {
+      byte = self.plain_run_into(out)
+      if byte == JSON_QUOTE {
+        self.at = self.at + 1
+        return self.checked(out, start)
+      }
+      if byte != JSON_BACKSLASH { return self.bad_string(byte) }
+      self.at = self.at + 1
+      self.escape(out)!
+    }
+  }
+
+  ## Moves to the next quote, backslash, control character or end of the
+  ## text, and returns it.
+  private fn plain_run(self: Self) -> i32 {
+    bytes := self.bytes
+    loop {
+      at := self.at
+      end := bytes.len()
+      while at < end {
+        byte := bytes.read_slot(at) as i32
+        if byte == JSON_QUOTE || byte == JSON_BACKSLASH || byte < 32 {
+          self.at = at
+          return byte
+        }
+        at = at + 1
+      }
+      self.at = at
+      if !self.read_on() { return JSON_END }
+    }
+  }
+
+  private fn plain_run_into(self: Self, out: Array u8) -> i32 {
+    start := self.at
+    byte := self.plain_run()
+    if self.at > start { out.push_all(self.slice_from(start)) }
+    byte
+  }
+
+  private fn bad_string(self: Self, byte: i32) -> Error {
+    if byte == JSON_END { return self.unexpected("a closing quote") }
+    self.fail("a control character in a string must be written as an escape")
+  }
+
+  ## The escape after a backslash.
+  private fn escape(self: Self, out: Array u8) -> !void {
+    code := self.peek() match {
+      case 34 => 34,
+      case 92 => 92,
+      case 47 => 47,
+      case 98 => 8,
+      case 102 => 12,
+      case 110 => 10,
+      case 114 => 13,
+      case 116 => 9,
+      case 117 => {
+        self.at = self.at + 1
+        push_utf8(out, self.unicode_escape()!)
+        return void
+      },
+      case -1 => { return self.unexpected("a closing quote") },
+      case _ => { return self.fail_at(self.at - 1, "an unknown escape in a string") }
+    }
+    self.at = self.at + 1
+    out.push(code as u8)
+    void
+  }
+
+  ## The code point of a `\uXXXX` escape, or of the two of a surrogate pair,
+  ## from after its "u".
+  private fn unicode_escape(self: Self) -> !i32 {
+    start := self.at - 2
+    unit := self.hex4()!
+    if unit < 0xd800 || unit > 0xdfff { return unit }
+    if unit <= 0xdbff && self.take(JSON_BACKSLASH) && self.take(117) {
+      low := self.hex4()!
+      if low >= 0xdc00 && low <= 0xdfff { return 0x10000 + (unit - 0xd800) * 1024 + (low - 0xdc00) }
+    }
+    self.fail_at(start, "half of a surrogate pair")
+  }
+
+  private fn hex4(self: Self) -> !i32 {
+    value := 0
+    for _ in 0...4 {
+      digit := hex_value(self.peek())
+      if digit < 0 { return self.unexpected("four hexadecimal digits") }
+      value = value * 16 + digit
+      self.at = self.at + 1
+    }
+    value
+  }
+
+  ## The String of `bytes`, which began at `start`. Only text from a Reader
+  ## can be invalid.
+  private fn checked(self: Self, bytes: Array u8, start: i64) -> !String {
+    if self.source == nil { return String.from_bytes_unchecked(bytes) }
+    String.from_bytes(bytes) or { self.fail_at(start, "the string is not valid UTF-8") }
+  }
+
+  private fn slice_from(self: Self, start: i64) -> Array u8 { self.bytes.slice(start, self.at)!! }
+
+  private fn text_from(self: Self, start: i64) -> String { String.from_bytes_unchecked(self.slice_from(start)) }
+
+  ## ---- The cursor ----
+
+  ## The byte at the cursor, or JSON_END.
+  private fn peek(self: Self) -> i32 {
+    if self.at < self.bytes.len() || self.read_on() { self.bytes.read_slot(self.at) as i32 } else { JSON_END }
+  }
+
+  private fn take(self: Self, byte: i32) -> bool {
+    if self.peek() != byte { return false }
+    self.at = self.at + 1
+    true
+  }
+
+  private fn skip_space(self: Self) -> void {
+    loop {
+      byte := self.peek()
+      if byte != 32 && byte != 10 && byte != 13 && byte != 9 { return }
+      self.at = self.at + 1
+    }
+  }
+
+  private fn skip_byte_order_mark(self: Self) -> void {
+    if self.peek() == 0xef && self.take(0xef) && self.take(0xbb) { self.take(0xbf) }
+  }
+
+  ## Appends more of the source to `bytes`; false at its end.
+  private fn read_on(self: Self) -> bool {
+    source: Reader := self.source else { return false }
+    if self.failure != nil { return false }
+    source.read(self.bytes, JSON_CHUNK) match {
+      case count: i64 => count > 0,
+      case error: Error => {
+        self.failure = error
+        false
+      }
+    }
+  }
+
+  ## Forgets the bytes before the cursor, once they are worth the copy.
+  private fn forget(self: Self) -> void {
+    if self.at < JSON_CHUNK { return }
+    place := self.place(self.at)
+    self.line = place.line
+    self.column = place.column
+    self.bytes = self.bytes.slice(self.at, self.bytes.len())!!
+    self.at = 0
+  }
+
+  ## Only white space may be left.
+  private fn finish(self: Self) -> !void {
+    self.skip_space()
+    if self.peek() != JSON_END { return self.unexpected("the end of the text") }
+    self.check_read()
+  }
+
+  private fn check_read(self: Self) -> !void { self.failure match { case error: Error => error, case nil => void } }
+
+  ## ---- Errors ----
+
+  private fn too_deep(self: Self) -> JsonError { self.fail(`more than ${JSON_MAX_DEPTH} arrays and objects inside each other`) }
+
+  private fn unexpected(self: Self, expected: String) -> Error {
+    byte := self.peek()
+    self.failure match {
+      case error: Error => error,
+      case nil => {
+        found := if byte == JSON_END { "the end of the text" } elsif byte < 32 { "a control character" } else { self.char_here() }
+        self.fail(`expected ${expected}, got ${found}`)
+      }
+    }
+  }
+
+  private fn char_here(self: Self) -> String {
+    end := self.at + 1
+    while end < self.bytes.len() && (self.bytes.read_slot(end) .& 0xc0_u8) == 0x80_u8 { end = end + 1 }
+    String.from_bytes(self.bytes.slice(self.at, end)!!) match { case text: String => `"${text}"`, case _: Error => "an invalid byte" }
+  }
+
+  private fn fail(self: Self, reason: String) -> JsonError { self.fail_at(self.at, reason) }
+
+  private fn fail_at(self: Self, offset: i64, reason: String) -> JsonError {
+    place := self.place(offset)
+    JsonError { reason, path: "", line: place.line, column: place.column, cause: nil }
+  }
+
+  ## The line and column of bytes[offset]. O(offset).
+  private fn place(self: Self, offset: i64) -> JsonPlace {
+    line := self.line
+    column := self.column
+    for index in 0...offset {
+      byte := self.bytes.read_slot(index)
+      if byte == 10_u8 {
+        line = line + 1
+        column = 1
+      } elsif (byte .& 0xc0_u8) != 0x80_u8 {
+        column = column + 1
+      }
+    }
+    JsonPlace { line, column }
+  }
+}
+
+private struct JsonPlace { line: i64, column: i64 }
+
+private fn hex_value(byte: i32) -> i32 {
+  if byte >= 48 && byte <= 57 { return byte - 48 }
+  if byte >= 97 && byte <= 102 { return byte - 87 }
+  if byte >= 65 && byte <= 70 { byte - 55 } else { -1 }
+}
+
+private fn push_utf8(out: Array u8, code: i32) -> void {
+  builder := StringBuilder { buffer: out }
+  builder.push_char(__able_char_from_codepoint(code))
+}

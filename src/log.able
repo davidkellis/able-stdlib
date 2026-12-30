@@ -23,10 +23,11 @@ package log
 
 import able.kernel.{Array}
 import able.collections.array
+import able.collections.hash_map
 import able.concurrency.{AtomicI64, AtomicRef, Mutex, with_lock}
 import able.core.interfaces.{Error}
 import able.io.{Stream, Writer}
-import able.json.{JsonBool, JsonInteger, JsonNumber, JsonObjectEntry, JsonString, JsonValue}
+import able.json.{JsonObject, ToJson}
 import able.text.string.{String}
 import able.time.{SystemTime}
 
@@ -93,7 +94,7 @@ private fn level_rank(level: LogLevel) -> i64 {
 ## `2026-12-10T08:30:00.250Z INFO  listening port=8080 host="a b"`.
 struct LogText {}
 ## One JSON object per line, with the entries "time", "level" and "message"
-## before the fields.
+## before the fields; a field of one of these names takes its place.
 struct LogJson {}
 
 ## How records are written.
@@ -115,47 +116,13 @@ impl Default for LogOptions {
   }
 }
 
-## A type whose values can be log fields. Implement it for your own types, or
-## log their text with `${value}`.
-interface LogValue for T {
-  ## The value to log.
-  fn log_value(self: Self) -> JsonValue;
-}
-
-impl LogValue for String { fn log_value(self: Self) -> JsonValue { JsonString { string_value: self } } }
-impl LogValue for bool { fn log_value(self: Self) -> JsonValue { JsonBool { bool_value: self } } }
-impl LogValue for i8 { fn log_value(self: Self) -> JsonValue { JsonInteger { integer_value: self as i64 } } }
-impl LogValue for i16 { fn log_value(self: Self) -> JsonValue { JsonInteger { integer_value: self as i64 } } }
-impl LogValue for i32 { fn log_value(self: Self) -> JsonValue { JsonInteger { integer_value: self as i64 } } }
-impl LogValue for i64 { fn log_value(self: Self) -> JsonValue { JsonInteger { integer_value: self } } }
-impl LogValue for u8 { fn log_value(self: Self) -> JsonValue { JsonInteger { integer_value: self as i64 } } }
-impl LogValue for u16 { fn log_value(self: Self) -> JsonValue { JsonInteger { integer_value: self as i64 } } }
-impl LogValue for u32 { fn log_value(self: Self) -> JsonValue { JsonInteger { integer_value: self as i64 } } }
-impl LogValue for f32 { fn log_value(self: Self) -> JsonValue { (self as f64).log_value() } }
-impl LogValue for JsonValue { fn log_value(self: Self) -> JsonValue { self } }
-
-## Values beyond the i64 range are logged as text, which keeps every digit.
-impl LogValue for u64 {
-  fn log_value(self: Self) -> JsonValue {
-    if self <= 9223372036854775807_u64 { JsonInteger { integer_value: self as i64 } } else { JsonString { string_value: `${self}` } }
-  }
-}
-
-## NaN and the infinities, which JSON lacks, are logged as text.
-impl LogValue for f64 {
-  fn log_value(self: Self) -> JsonValue {
-    if self - self == 0.0 { JsonNumber { number_value: self } } else { JsonString { string_value: `${self}` } }
-  }
-}
-
 ## The fields of a record, in the order they are added.
-struct LogFields { entries: Array JsonObjectEntry }
+struct LogFields { object: JsonObject }
 
 methods LogFields {
-  ## Adds the field `key`.
-  fn set<T: LogValue>(self: Self, key: String, value: T) -> void {
-    self.entries.push(JsonObjectEntry { key, entry_value: value.log_value() })
-  }
+  ## Adds the field `key`, or replaces it. Any value with a JSON form will do;
+  ## log others as text: `${value}`.
+  fn set<T: ToJson>(self: Self, key: String, value: T) -> void { self.object.set(key, value) }
 
   ## Adds the message of `problem` as the field "error" and, when it has a
   ## cause, the cause's message as "cause".
@@ -175,13 +142,13 @@ private struct LogSink { format: LogFormat, output: Writer, timestamps: bool, lo
 struct Logger {
   level: AtomicI64,
   sink: AtomicRef LogSink,
-  bound: Array JsonObjectEntry
+  bound: JsonObject
 }
 
 methods Logger {
   ## An independent logger.
   fn new(options: LogOptions) -> Logger {
-    Logger { level: AtomicI64.new(level_rank(options.level)), sink: AtomicRef.new(sink_for(options)), bound: Array.new() }
+    Logger { level: AtomicI64.new(level_rank(options.level)), sink: AtomicRef.new(sink_for(options)), bound: JsonObject.new() }
   }
 
   ## Replaces the settings of this logger and of every logger sharing them.
@@ -229,9 +196,9 @@ methods Logger {
   fn log(self: Self, level: LogLevel, message: String | (() -> String), fields: ?(LogFields -> void)) -> void {
     if !self.is_enabled(level) { return }
     text := message match { case text: String => text, case make: (() -> String) => make() }
-    entries := fields match { case nil => self.bound, case add: (LogFields -> void) => with_fields(self.bound, add) }
+    object := fields match { case nil => self.bound, case add: (LogFields -> void) => with_fields(self.bound, add) }
     sink := self.sink.load()
-    line := format_record(sink.format, if sink.timestamps { SystemTime.now() } else { nil }, level, text, entries)
+    line := format_record(sink.format, if sink.timestamps { SystemTime.now() } else { nil }, level, text, object)
     with_lock(sink.lock) { => sink.output.write_string(`${line}\n`) or {}; void }
   }
 }
@@ -240,10 +207,10 @@ private fn sink_for(options: LogOptions) -> LogSink {
   LogSink { format: options.format, output: options.output, timestamps: options.timestamps, lock: Mutex.new() }
 }
 
-private fn with_fields(bound: Array JsonObjectEntry, add: LogFields -> void) -> Array JsonObjectEntry {
-  fields := LogFields { entries: bound.clone() }
+private fn with_fields(bound: JsonObject, add: LogFields -> void) -> JsonObject {
+  fields := LogFields { object: JsonObject { entries: bound.entries.clone() } }
   add(fields)
-  fields.entries
+  fields.object
 }
 
 private root: Logger := Logger.new(LogOptions.default())

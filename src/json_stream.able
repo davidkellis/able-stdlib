@@ -1,0 +1,189 @@
+package json
+
+import able.collections.array
+import able.core.interfaces.{Error}
+import able.core.iteration.{Iterable, Iterator, IteratorEnd}
+import able.io.{BufferedReader, Reader, Writer}
+import able.kernel.{Array}
+import able.text.string.{String}
+
+## Reads values one at a time, in the memory that one of them needs: the
+## elements of a large array, or JSON Lines. It buffers for itself. Mutable;
+## not safe to share between tasks.
+##
+##     for user in JsonReader.of_array(file).values<User>() { ... }
+struct JsonReader {
+  feed: JsonElements | JsonLines,
+  ## The index of the value read last; -1 at first.
+  count: i64,
+  finished: bool
+}
+
+private struct JsonElements { parser: JsonParser, path: ?JsonPath }
+private struct JsonLines { lines: BufferedReader, line: i64 }
+
+methods JsonReader {
+  ## The elements of the array that `source` holds, or of the one at `path`
+  ## inside its document: `JsonReader.of_array(file, "features")`. What comes
+  ## before the array is checked and dropped, and what comes after it is not
+  ## read. Nothing is read before the first value is asked for.
+  fn of_array(source: Reader, path: ?JsonPath) -> JsonReader {
+    JsonReader { feed: JsonElements { parser: JsonParser.new([], source), path }, count: -1, finished: false }
+  }
+
+  ## The values of a JSON Lines text (`.jsonl`, `.ndjson`): one on each line.
+  ## Empty lines are skipped.
+  fn of_lines(source: Reader) -> JsonReader {
+    JsonReader { feed: JsonLines { lines: BufferedReader.wrap(source), line: 0 }, count: -1, finished: false }
+  }
+
+  ## The next value as a T, or nil at the end. Returns JsonError for
+  ## malformed text or a value that is not a T, and the source's error for a
+  ## failed read. A failed read and malformed text in an array end the
+  ## reading; after any other error it goes on with the next value.
+  fn read<T: FromJson>(self: Self) -> !(?T) {
+    self.next_value() match {
+      case nil => nil,
+      case error: Error => error,
+      case value: JsonValue => self.convert<T>(value)
+    }
+  }
+
+  ## The remaining values as an iterator, which raises instead of returning
+  ## errors. `values<JsonValue>()` leaves them as they are.
+  fn values<T: FromJson>(self: Self) -> JsonReaderValues T { JsonReaderValues { reader: self } }
+
+  private fn next_value(self: Self) -> !(?JsonValue) {
+    if self.finished { return nil }
+    self.count = self.count + 1
+    self.feed match {
+      case elements: JsonElements => {
+        result := elements.next(self.count == 0)
+        result match { case _: JsonValue => {}, case _ => { self.finished = true } }
+        result
+      },
+      case lines: JsonLines => {
+        result := lines.next()
+        result match { case _: JsonValue => {}, case _: JsonError => {}, case _ => { self.finished = true } }
+        result
+      }
+    }
+  }
+
+  ## The value just read as a T. An error says where in the source it is.
+  private fn convert<T: FromJson>(self: Self, value: JsonValue) -> !T {
+    T.from_json(value) match {
+      case error: Error => self.feed match {
+        case JsonElements { path } => {
+          element := inside([self.count], error)
+          path match { case nil => element, case outer: JsonPath => inside(outer.steps(), element) }
+        },
+        case JsonLines { line } => JsonError { reason: inside([], error).message(), path: "", line, column: 1, cause: error }
+      },
+      case converted: T => converted
+    }
+  }
+}
+
+methods JsonLines {
+  private fn next(self: Self) -> !(?JsonValue) {
+    loop {
+      self.line = self.line + 1
+      self.lines.read_line() match {
+        case nil => { return nil },
+        case error: Error => { return error },
+        case text: String => { if !text.is_blank() { return parse_at_line(text, self.line) } }
+      }
+    }
+  }
+}
+
+methods JsonElements {
+  private fn next(self: Self, is_first: bool) -> !(?JsonValue) {
+    parser := self.parser
+    if is_first {
+      parser.skip_byte_order_mark()
+      if path: JsonPath = self.path { self.enter(path)! }
+      parser.skip_space()
+      if !parser.take(JSON_OPEN) { return parser.unexpected("an array") }
+      parser.skip_space()
+      if parser.take(JSON_CLOSE) { return nil }
+    } else {
+      parser.skip_space()
+      if parser.take(JSON_CLOSE) { return nil }
+      if !parser.take(JSON_COMMA) { return parser.unexpected("\",\" or \"]\"") }
+    }
+    parser.forget()
+    parser.value(1)!
+  }
+
+  ## Moves to the value at `path`.
+  private fn enter(self: Self, path: JsonPath) -> !void {
+    for step in path.steps() {
+      step match {
+        case key: String => self.enter_key(key, path)!,
+        case index: i64 => self.enter_index(index, path)!
+      }
+    }
+    void
+  }
+
+  private fn enter_key(self: Self, wanted: String, path: JsonPath) -> !void {
+    parser := self.parser
+    parser.skip_space()
+    if !parser.take(JSON_OPEN_BRACE) { return parser.unexpected("an object") }
+    parser.skip_space()
+    if parser.peek() == JSON_CLOSE_BRACE { return self.missing(path) }
+    loop {
+      if parser.key()! == wanted { return void }
+      parser.value(1)!
+      parser.forget()
+      parser.skip_space()
+      if parser.peek() == JSON_CLOSE_BRACE { return self.missing(path) }
+      if !parser.take(JSON_COMMA) { return parser.unexpected("\",\" or \"}\"") }
+    }
+  }
+
+  private fn enter_index(self: Self, wanted: i64, path: JsonPath) -> !void {
+    parser := self.parser
+    parser.skip_space()
+    if !parser.take(JSON_OPEN) { return parser.unexpected("an array") }
+    parser.skip_space()
+    if parser.peek() == JSON_CLOSE || wanted < 0 { return self.missing(path) }
+    for _ in 0...wanted {
+      parser.value(1)!
+      parser.forget()
+      parser.skip_space()
+      if parser.peek() == JSON_CLOSE { return self.missing(path) }
+      if !parser.take(JSON_COMMA) { return parser.unexpected("\",\" or \"]\"") }
+    }
+    void
+  }
+
+  private fn missing(self: Self, path: JsonPath) -> JsonError { inside(path.steps(), value_error("missing")) }
+}
+
+## The values of a JsonReader. An error raises from `next()` and ends the
+## iteration.
+struct JsonReaderValues T { reader: JsonReader }
+
+impl Iterator T for JsonReaderValues T where T: FromJson {
+  fn next(self: Self) -> T | IteratorEnd {
+    self.reader.next_value() match {
+      case nil => IteratorEnd,
+      case error: Error => { raise error },
+      case value: JsonValue => self.reader.convert<T>(value) match {
+        case error: Error => { raise error },
+        case converted: T => converted
+      }
+    }
+  }
+}
+
+## Writes `values` as JSON Lines, each as compact JSON on a line of its own.
+## To write them one by one: `sink.write_line(json.encode(value)!)!`. Wrap a
+## file in a BufferedWriter for many small values.
+fn write_lines<T: ToJson>(sink: Writer, values: Iterable T) -> !void {
+  for value: T in values { sink.write_line(encode(value)!)! }
+  void
+}

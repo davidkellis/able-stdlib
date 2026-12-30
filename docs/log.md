@@ -27,8 +27,8 @@ fn main() -> void {
   (`log.debug { => ... }`), run only when the level is enabled. An
   interpolated String is built before the call, so pass a function when the
   text is expensive.
-- **Fields** are strings, bools, numbers, `JsonValue`s and any type that
-  implements `LogValue`; log other values as text (`` f.set("took", `${d}`) ``).
+- **Fields** are strings, bools, numbers, arrays, maps and every other type
+  that implements `ToJson` ([JSON](json.md)); log other values as text (`` f.set("took", `${d}`) ``).
   `f.error(problem)` adds an error's message and that of its cause.
 - **Children.** `log.child { f => ... }` and `logger.child { f => ... }` return
   a `Logger` that adds fixed fields to every record. Children share the level
@@ -83,5 +83,5 @@ fn main() -> void {
 {"time":"2026-12-23T08:27:03.821Z","level":"error","message":"job failed","job":2,"error":"division by zero"}
 ```
 
-Times are UTC. JSON has no NaN or infinity and no integers beyond i64 here;
-such values are logged as text. A failed write is ignored.
+Times are UTC. A field called `time`, `level` or `message` takes the place of
+the record's own. JSON has no NaN or infinity; they are logged as text. A failed write is ignored.
