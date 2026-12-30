@@ -21,7 +21,7 @@ fn finished<T>(task: Future T) -> T {
   }
 }
 
-fn fail_with(message: String) -> String {
+fn raise_problem(message: String) -> String {
   raise RaisedText { message: message }
   "unreachable"
 }
@@ -86,7 +86,7 @@ describe("value_timeout") { suite =>
   }
 
   suite.it("passes a task failure through") { _ctx =>
-    failing := spawn fail_with("boom")
+    failing := spawn raise_problem("boom")
     expect(describe_outcome(value_timeout(failing, Duration.from_secs(5)))).to(start_with("error:"))
   }
 }
