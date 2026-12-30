@@ -1,0 +1,27 @@
+package std
+
+## The everyday library in one line. `import able.std` gives every value of a
+## built-in type its usual methods:
+##
+##     import able.std
+##
+##     fn main() -> void {
+##       words := "one two three".split(" ")
+##       print(words.map { word => word.to_upper() })
+##       print(3.14159.format("%.2f"))
+##     }
+##
+## It passes on whole packages and adds nothing of its own. Types and functions
+## keep their names in the bundle: `import able.std.{HashSet, StringBuilder}`.
+## Import a package itself when a file needs only that one.
+##
+## A bundle for a project is made in the same way, with `export * from` lines.
+
+export * from able.collections.array
+export * from able.collections.hash_map
+export * from able.collections.hash_set
+export * from able.core.numeric
+export * from able.numbers.float
+export * from able.numbers.parse
+export * from able.text.format
+export * from able.text.string

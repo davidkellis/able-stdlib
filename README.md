@@ -22,12 +22,9 @@ Or, if you don't have a manifest, run `able setup` to install the stdlib globall
 ## The library in one minute
 
 ```able
-import able.collections.array
 import able.fs
 import able.io.temp
-import able.numbers.parse
-import able.text.format
-import able.text.string
+import able.std
 
 struct Sale { city: String, amount: f64 }
 
@@ -51,6 +48,9 @@ fn main() -> !void {
 }
 ```
 
+- `import able.std` gives strings, arrays, maps, sets and numbers their everyday
+  methods in one line. A file that needs only one of them can import that
+  package itself (`import able.text.string`).
 - What can fail returns `!T`: pass the error on with `!`, or handle it with
   `or` and `match`. What can be absent is `?T`. A mistake in the program
   itself (a negative repeat count) raises.

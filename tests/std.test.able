@@ -1,0 +1,39 @@
+package tests.std
+
+## `able.std` is one import for the everyday library.
+
+import able.spec.*
+import able.std
+import able.std.{HashSet, StringBuilder}
+
+## A function of one's own may have the name of a method in the bundle.
+fn split(n: i64) -> i64 { n // 2 }
+
+describe("able.std") { suite =>
+  suite.it("gives the built-in types their everyday methods") { _ =>
+    words := "one two three two".split(" ")
+    expect(words.map { word => word.to_upper() }).to(eq(["ONE", "TWO", "THREE", "TWO"]))
+    expect("  padded ".trim()).to(eq("padded"))
+    expect('a'.is_alphabetic()).to(eq(true))
+    expect(#{ "a": 1, "b": 2 }.map_values { n => n * 10 }["b"]!).to(eq(20))
+  }
+
+  suite.it("reads, converts and formats numbers") { _ =>
+    expect(i32.parse("42")!).to(eq(42))
+    expect(3.14159.format("%.2f")).to(eq("3.14"))
+    expect((0.0 / 0.0).is_nan()).to(eq(true))
+    expect(7.to_i64()!).to(eq(7_i64))
+  }
+
+  suite.it("has the everyday types by name") { _ =>
+    expect(HashSet.from([1, 2, 2]).len()).to(eq(2_i64))
+    builder := StringBuilder.new()
+    builder.push_string("built")
+    expect(builder.finish()).to(eq("built"))
+  }
+
+  suite.it("leaves the names of a file alone") { _ =>
+    expect(split(10_i64)).to(eq(5_i64))
+    expect("a b".split(" ").len()).to(eq(2_i64))
+  }
+}
