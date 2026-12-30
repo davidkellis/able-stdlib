@@ -66,7 +66,9 @@ struct JsonObject { entries: HashMap String JsonValue }
 ## null print as JSON; a string prints as its text.
 union JsonValue = JsonNull | bool | i64 | BigInt | f64 | Decimal | String | JsonArray | JsonObject
 
-derive PartialEq for JsonArray
+derive PartialEq, Clone for JsonArray
+derive Clone for JsonNull
+derive Clone for JsonObject
 
 impl PartialEq JsonObject for JsonObject {
   fn eq(self: Self, other: JsonObject) -> bool {

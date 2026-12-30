@@ -1,6 +1,7 @@
 package persistent_sorted_map
 
 import able.kernel.{Array, PartialEq, Eq, Hash, Hasher}
+import able.kernel.{__able_clone_is_same}
 import able.collections.array
 import able.collections.hash_map.{MissingKeyError}
 import able.collections.map.{MapEntry}
@@ -12,7 +13,7 @@ import able.collections.sorted_tree.{
   sorted_empty, sorted_node_len, sorted_node_max, sorted_node_min,
   sorted_lower_bound, sorted_upper_bound, sorted_get, sorted_contains,
   sorted_first, sorted_last, sorted_floor, sorted_ceiling,
-  sorted_each_entry, sorted_cursor, sorted_cursor_at,
+  sorted_each_entry, sorted_clone, sorted_cursor, sorted_cursor_at,
   sorted_entries_equal, sorted_hash_entries, sorted_entries_text,
   sorted_array_inserted, sorted_array_removed, sorted_array_replaced,
   sorted_split_leaf, sorted_split_branch, sorted_grown_root, sorted_shrunk_root,
@@ -166,9 +167,13 @@ impl Extend (MapEntry K V) for PersistentSortedMap K V where K: Ord {
   fn extend(self: Self, entry: MapEntry K V) -> Self { self.set(entry.key, entry.value) }
 }
 
-## The map itself: it never changes. O(1).
-impl Clone for PersistentSortedMap K V where K: Ord {
-  fn clone(self: Self) -> PersistentSortedMap K V { self }
+## An independent copy, keys and values included: O(n). The map itself, O(1),
+## when neither can ever change, such as String keys with i64 values.
+impl Clone for PersistentSortedMap K V where K: Ord + Clone, V: Clone {
+  fn clone(self: Self) -> PersistentSortedMap K V {
+    if __able_clone_is_same<K>() && __able_clone_is_same<V>() { return self }
+    PersistentSortedMap { root: sorted_clone(self.root), size: self.size }
+  }
 }
 
 ## Maps are equal when they hold the same keys, by the ordering, with equal

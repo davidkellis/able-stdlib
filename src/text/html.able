@@ -30,6 +30,7 @@ private APOS := __able_String_from_builtin("&#39;")
 ## inserts it as it is. Only a call to `Html.trusted` turns text into it, so
 ## those calls are the places to check.
 struct Html { source: String }
+derive Clone for Html
 
 methods Html {
   ## `source`, which must be HTML that is safe to show: from your own program or

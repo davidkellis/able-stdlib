@@ -44,6 +44,7 @@ struct Int128 {
   high: u64,
   low: u64
 }
+derive Clone for Int128
 
 methods Int128 {
   fn zero() -> Int128 { Int128 { high: 0_u64, low: 0_u64 } }

@@ -234,6 +234,7 @@ impl Extend i64 for BitSet {
   }
 }
 
+## An independent copy. O(words).
 impl Clone for BitSet {
   fn clone(self: Self) -> BitSet { BitSet { words: self.words.clone() } }
 }

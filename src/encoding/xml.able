@@ -40,6 +40,7 @@ struct Name {
   namespace: String,
   prefix: String
 }
+derive Clone for Name
 
 methods Name {
   ## `local` in `namespace`, written with `prefix` or, without one, by making
@@ -70,13 +71,13 @@ union Label = Name | String
 
 struct Attribute { name: Name, value: String }
 
-derive Eq for Attribute
+derive Eq, Clone for Attribute
 
 ## `prefix` stands for the namespace `uri` in an element and everything in it;
 ## the prefix "" for names without one.
 struct NamespacePrefix { prefix: String, uri: String }
 
-derive Eq for NamespacePrefix
+derive Eq, Clone for NamespacePrefix
 
 ## What an element contains.
 union Node = Element | String
@@ -91,6 +92,7 @@ struct Element {
   ## texts that mention prefixes, since names carry their namespaces.
   namespaces: Array NamespacePrefix
 }
+derive Clone for Element
 
 methods Element {
   ## An empty element, to be completed with `set` and `add`:

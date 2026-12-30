@@ -40,6 +40,10 @@ methods OrderedMap K V where K: Hash + Eq {
     result
   }
 
+  ## A new map with the same keys and values in the same order; `clone` copies
+  ## those too. O(n) expected.
+  fn clone_shallow(self: Self) -> OrderedMap K V { OrderedMap.from(self) }
+
   ## O(1).
   fn len(self: Self) -> i64 { self.nodes.len() }
   ## O(1).
@@ -206,8 +210,15 @@ impl Extend (MapEntry K V) for OrderedMap K V where K: Hash + Eq {
   }
 }
 
-## A map with its own order; keys and values are shared. O(n).
-impl Clone for OrderedMap K V where K: Hash + Eq { fn clone(self: Self) -> OrderedMap K V { OrderedMap.from(self) } }
+## An independent copy in the same order, keys and values included. O(n)
+## expected.
+impl Clone for OrderedMap K V where K: Hash + Eq + Clone, V: Clone {
+  fn clone(self: Self) -> OrderedMap K V {
+    copy: OrderedMap K V := OrderedMap.new()
+    for { key, value } in self { copy.set(key.clone(), value.clone()) }
+    copy
+  }
+}
 
 impl PartialEq (OrderedMap K V) for OrderedMap K V where K: Hash + Eq, V: PartialEq V {
   fn eq(self: Self, other: OrderedMap K V) -> bool {

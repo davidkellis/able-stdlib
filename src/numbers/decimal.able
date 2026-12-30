@@ -31,6 +31,7 @@ struct Decimal {
   coefficient: i64 | BigInt,
   scale: i32
 }
+derive Clone for Decimal
 
 ## Where a number goes that lies between two results.
 union Rounding = HalfEven | HalfUp | HalfDown | Up | Down | Ceiling | Floor

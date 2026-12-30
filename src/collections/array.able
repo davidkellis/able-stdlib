@@ -1,5 +1,5 @@
 package array
-import able.core.interfaces.{Default, Extend, Clone, Index, IndexMut, PartialEq}
+import able.core.interfaces.{Extend, Index, IndexMut, PartialEq}
 import able.core.iteration.{Iterable, Iterator, IteratorEnd, Enumerable, Pair}
 import able.core.errors.{IndexError}
 import able.kernel.{Array::KernelArray, ArrayIterator}
@@ -251,20 +251,10 @@ methods Array T {
   }
 }
 
-impl Default for Array T {
-  fn default() -> Array T { Array.new() }
-}
-
 impl Extend T for Array T {
   fn extend(self: Self, value: T) -> Self {
     self.push(value)
     self
-  }
-}
-
-impl Clone for Array T {
-  fn clone(self: Self) -> Array T {
-    self.clone_shallow()
   }
 }
 

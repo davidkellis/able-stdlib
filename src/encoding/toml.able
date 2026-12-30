@@ -72,11 +72,12 @@ union TomlValue =
   TomlArray |
   TomlTable
 
-derive Eq, Hash for TomlOffsetDateTime
-derive Eq, Hash for TomlLocalDateTime
-derive Eq, Ord, Hash for TomlLocalDate
-derive Eq, Ord, Hash for TomlLocalTime
-derive PartialEq for TomlArray
+derive Eq, Hash, Clone for TomlOffsetDateTime
+derive Eq, Hash, Clone for TomlLocalDateTime
+derive Eq, Ord, Hash, Clone for TomlLocalDate
+derive Eq, Ord, Hash, Clone for TomlLocalTime
+derive PartialEq, Clone for TomlArray
+derive Clone for TomlTable
 
 impl PartialEq TomlTable for TomlTable {
   fn eq(self: Self, other: TomlTable) -> bool {

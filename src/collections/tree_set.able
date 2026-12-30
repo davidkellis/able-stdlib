@@ -103,9 +103,12 @@ methods TreeSet T where T: Ord {
   ## Removes every value. O(1).
   fn clear(self: Self) -> void { self.map.clear() }
 
+  ## A new set with the same values; `clone` copies those too. O(n).
+  fn clone_shallow(self: Self) -> TreeSet T { TreeSet { map: self.map.clone_shallow() } }
+
   ## Values in either set. O(m log(n + m)) for m values in `other`.
   fn union(self: Self, other: TreeSet T) -> TreeSet T {
-    result := self.clone()
+    result := self.clone_shallow()
     for value in other { result.add(value) }
     result
   }
@@ -168,8 +171,8 @@ impl Extend T for TreeSet T where T: Ord {
   }
 }
 
-## A set with its own nodes; the values are shared. O(n).
-impl Clone for TreeSet T where T: Ord {
+## An independent copy, values included. O(n).
+impl Clone for TreeSet T where T: Ord + Clone {
   fn clone(self: Self) -> TreeSet T { TreeSet { map: self.map.clone() } }
 }
 

@@ -113,6 +113,13 @@ methods Deque T {
     value
   }
 
+  ## A new deque with the same elements; `clone` copies those too. O(n).
+  fn clone_shallow(self: Self) -> Deque T {
+    result: Deque T := Deque.with_capacity(self.capacity())
+    self.each { value => result.push_back(value) }
+    result
+  }
+
   ## Removes every element. O(capacity).
   fn clear(self: Self) -> void {
     self.head = 0
@@ -151,17 +158,11 @@ impl Extend T for Deque T {
   }
 }
 
-impl Clone for Deque T {
+## An independent copy, elements included. O(n).
+impl Clone for Deque T where T: Clone {
   fn clone(self: Self) -> Deque T {
-    result := Deque.with_capacity(self.capacity())
-    i := 0
-    loop {
-      if i >= self.count { break }
-      idx := wrap_index(self.head + i, self.capacity())
-      val := self.data.read_slot(idx)
-      result.push_back(val)
-      i = i + 1
-    }
+    result: Deque T := Deque.with_capacity(self.capacity())
+    self.each { value => result.push_back(value.clone()) }
     result
   }
 }

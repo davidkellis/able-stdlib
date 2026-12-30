@@ -53,6 +53,9 @@ methods Queue T {
     self.data.len() == 0
   }
 
+  ## A new queue with the same values; `clone` copies those too. O(n).
+  fn clone_shallow(self: Self) -> Queue T { Queue { data: self.data.clone_shallow() } }
+
   ## O(capacity).
   fn clear(self: Self) -> void {
     self.data.clear()
@@ -70,7 +73,8 @@ impl<T> Extend T for Queue T {
   }
 }
 
-impl<T> Clone for Queue T {
+## An independent copy, values included. O(n).
+impl<T> Clone for Queue T where T: Clone {
   fn clone(self: Self) -> Queue T {
     Queue { data: self.data.clone() }
   }

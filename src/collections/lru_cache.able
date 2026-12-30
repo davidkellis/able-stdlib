@@ -3,7 +3,7 @@ package lru_cache
 import able.collections.map.{Map, MapEntry}
 import able.collections.ordered_map.{OrderedMap}
 import able.core.errors.{RangeError}
-import able.core.interfaces.{Display, Eq, Hash}
+import able.core.interfaces.{Clone, Display, Eq, Hash}
 
 ## A map with room for `limit` entries. When it is full, a new key takes the
 ## place of the one that was used least recently:
@@ -26,6 +26,10 @@ methods LruCache K V where K: Hash + Eq {
     if limit < 1 { raise RangeError { message: `a cache needs room for at least 1 entry, not ${limit}` } }
     LruCache { limit, entries: OrderedMap.new() }
   }
+
+  ## A new cache with the same entries and the same order of use; `clone`
+  ## copies the keys and values too. O(n) expected.
+  fn clone_shallow(self: Self) -> LruCache K V { LruCache { limit: self.limit, entries: self.entries.clone_shallow() } }
 
   ## O(1).
   fn len(self: Self) -> i64 { self.entries.len() }
@@ -50,6 +54,11 @@ methods LruCache K V where K: Hash + Eq {
   fn remove(self: Self, key: K) -> ?V { self.entries.remove(key) }
 
   fn clear(self: Self) -> void { self.entries.clear() }
+}
+
+## An independent copy with the same order of use. O(n) expected.
+impl Clone for LruCache K V where K: Hash + Eq + Clone, V: Clone {
+  fn clone(self: Self) -> LruCache K V { LruCache { limit: self.limit, entries: self.entries.clone() } }
 }
 
 ## The entries from the least to the most recently used.

@@ -22,6 +22,7 @@ fn biguint_conversion_error(message: String) -> NumericConversionError {
 struct BigUint {
   digits: Array i64
 }
+derive Clone for BigUint
 
 fn biguint_trim(digits: Array i64) -> void {
   loop {

@@ -1,7 +1,7 @@
 package hash_map
 import able.kernel.{HashMap::KernelHashMap, raw_get, raw_set, raw_remove, raw_contains, raw_size, raw_clear, raw_for_each, raw_clone, raw_stamp, raw_next_slot, raw_slot_seq, raw_slot_key, raw_slot_value}
 import able.collections.map.{Map, MapEntry}
-import able.core.interfaces.{Clone, Default, Error, Extend, Index, IndexMut, Hash, Eq}
+import able.core.interfaces.{Error, Extend, Index, IndexMut, Hash, Eq}
 import able.core.iteration.{Iterable, Iterator, IteratorEnd}
 
 ## A mutable hash map (the kernel HashMap). Keys need Hash + Eq. Iteration
@@ -37,6 +37,8 @@ methods HashMap K V {
   fn len(self: Self) -> i64 { self.raw_size() }
   ## O(1).
   fn is_empty(self: Self) -> bool { self.raw_size() == 0 }
+  ## A new map with the same keys and values; `clone` copies those too. O(n).
+  fn clone_shallow(self: Self) -> HashMap K V { self.raw_clone() }
   ## O(capacity).
   fn clear(self: Self) -> void { self.raw_clear() }
 
@@ -100,19 +102,11 @@ impl IndexMut K V for HashMap K V {
   }
 }
 
-impl Default for HashMap K V {
-  fn default() -> HashMap K V { HashMap.new() }
-}
-
 impl Extend (MapEntry K V) for HashMap K V {
   fn extend(self: Self, entry: MapEntry K V) -> Self {
     self.raw_set(entry.key, entry.value)
     self
   }
-}
-
-impl Clone for HashMap K V {
-  fn clone(self: Self) -> HashMap K V { self.raw_clone() }
 }
 
 ## Cursors over a HashMap's keys or values. `slot` is the position

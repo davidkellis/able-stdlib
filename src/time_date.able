@@ -28,7 +28,7 @@ struct DateTime {
   nanosecond: i32
 }
 
-derive Eq, Ord, Hash for DateTime
+derive Eq, Ord, Hash, Clone for DateTime
 
 ## True when `year` has a February 29.
 fn is_leap_year(year: i32) -> bool {

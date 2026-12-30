@@ -134,7 +134,7 @@ methods PublicKey {
   }
 }
 
-derive Eq, Hash for PublicKey
+derive Eq, Hash, Clone for PublicKey
 
 ## Without the secret, so that it does not end up in a log.
 impl Display for SigningKey {

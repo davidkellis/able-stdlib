@@ -20,7 +20,7 @@ struct Uuid {
   low: u64
 }
 
-derive Eq, Ord, Hash for Uuid
+derive Eq, Ord, Hash, Clone for Uuid
 
 ## Returned by `Uuid.parse` for text that is not a UUID.
 struct UuidError {

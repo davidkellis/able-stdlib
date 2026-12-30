@@ -8,6 +8,7 @@ struct Popped T C {
   value: T,
   rest: C
 }
+derive Clone for Popped T C
 
 ## Eager, type-preserving transforms for collections: each builds a new
 ## collection of the same kind through Default + Extend (`set.map(f)` is a

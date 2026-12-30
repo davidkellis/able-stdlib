@@ -31,7 +31,7 @@ struct QueryParam {
   value: String
 }
 
-derive Eq, Hash for QueryParam
+derive Eq, Hash, Clone for QueryParam
 
 ## A parsed URL or relative reference, an immutable value.
 ## - `scheme`: lowercased; "" for a relative reference ("/a?b").
@@ -53,7 +53,7 @@ struct Url {
   fragment: ?String
 }
 
-derive Eq for Url
+derive Eq, Clone for Url
 
 methods Url {
   ## Parses an absolute URL ("https://user@example.com:8443/a%20b?q=1#top")

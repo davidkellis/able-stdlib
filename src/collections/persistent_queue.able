@@ -89,9 +89,12 @@ impl Extend T for PersistentQueue T {
   fn extend(self: Self, value: T) -> Self { self.enqueue(value) }
 }
 
-## The queue itself: it never changes. O(1).
-impl Clone for PersistentQueue T {
-  fn clone(self: Self) -> PersistentQueue T { self }
+## An independent copy, elements included: O(n), or O(1) when they can never
+## change.
+impl Clone for PersistentQueue T where T: Clone {
+  fn clone(self: Self) -> PersistentQueue T {
+    PersistentQueue { front: self.front.clone(), start: self.start, rear: self.rear.clone(), count: self.count }
+  }
 }
 
 impl Iterator T for PersistentQueueIterator T {

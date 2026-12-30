@@ -99,7 +99,7 @@ struct IpAddr {
   low: u64
 }
 
-derive Eq, Hash for IpAddr
+derive Eq, Hash, Clone for IpAddr
 
 methods IpAddr {
   ## The IPv4 address a.b.c.d. O(1).
@@ -202,7 +202,7 @@ struct SocketAddr {
   port: i32
 }
 
-derive Eq, Hash for SocketAddr
+derive Eq, Hash, Clone for SocketAddr
 
 methods SocketAddr {
   ## The address `ip`:`port`. O(1).

@@ -11,7 +11,7 @@ import able.collections.sorted_tree.{
   sorted_empty, sorted_node_len, sorted_node_max, sorted_node_min,
   sorted_lower_bound, sorted_upper_bound, sorted_get, sorted_contains,
   sorted_first, sorted_last, sorted_floor, sorted_ceiling,
-  sorted_each_entry, sorted_copy, sorted_cursor, sorted_cursor_at,
+  sorted_each_entry, sorted_copy, sorted_clone, sorted_cursor, sorted_cursor_at,
   sorted_entries_equal, sorted_hash_entries, sorted_entries_text,
   sorted_array_insert, sorted_array_remove, sorted_split_leaf, sorted_split_branch,
   sorted_grown_root, sorted_shrunk_root, sorted_rebalanced
@@ -44,6 +44,9 @@ methods TreeMap K V where K: Ord {
 
   ## O(1).
   fn is_empty(self: Self) -> bool { self.size == 0 }
+
+  ## A new map with the same keys and values; `clone` copies those too. O(n).
+  fn clone_shallow(self: Self) -> TreeMap K V { TreeMap { root: sorted_copy(self.root), size: self.size } }
 
   ## The value stored under `key`; nil when the key is absent, or holds nil:
   ## `contains` tells which. O(log n).
@@ -174,9 +177,9 @@ impl Extend (MapEntry K V) for TreeMap K V where K: Ord {
   }
 }
 
-## A map with its own nodes; keys and values are shared. O(n).
-impl Clone for TreeMap K V where K: Ord {
-  fn clone(self: Self) -> TreeMap K V { TreeMap { root: sorted_copy(self.root), size: self.size } }
+## An independent copy, keys and values included. O(n): no key is compared.
+impl Clone for TreeMap K V where K: Ord + Clone, V: Clone {
+  fn clone(self: Self) -> TreeMap K V { TreeMap { root: sorted_clone(self.root), size: self.size } }
 }
 
 ## Maps are equal when they hold the same keys, by the ordering, with equal

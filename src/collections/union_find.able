@@ -2,7 +2,7 @@ package union_find
 
 import able.collections.array
 import able.collections.hash_map
-import able.core.interfaces.{Default, Eq, Hash}
+import able.core.interfaces.{Clone, Default, Eq, Hash}
 import able.kernel.{HashMap}
 
 ## Items in groups that only ever grow together (a disjoint-set forest):
@@ -36,6 +36,14 @@ methods UnionFind T where T: Hash + Eq {
     result: UnionFind T := UnionFind.new()
     for item in items { result.add(item) }
     result
+  }
+
+  ## A copy with the same items; `clone` copies those too. O(n).
+  fn clone_shallow(self: Self) -> UnionFind T {
+    UnionFind {
+      indexes: self.indexes.clone_shallow(), items: self.items.clone_shallow(),
+      parents: self.parents.clone(), sizes: self.sizes.clone(), groups_left: self.groups_left
+    }
   }
 
   ## Adds `item` as a group of its own; false if it was there already.
@@ -112,6 +120,16 @@ methods UnionFind T where T: Hash + Eq {
       self.parents.write_slot(index, above)
       index = above
     }
+  }
+}
+
+## An independent copy, items included. O(n) expected.
+impl Clone for UnionFind T where T: Hash + Eq + Clone {
+  fn clone(self: Self) -> UnionFind T {
+    items := self.items.clone()
+    indexes: HashMap T i64 := HashMap.with_capacity(items.len())
+    for { index, value } in items.lazy().enumerate() { indexes.set(value, index) }
+    UnionFind { indexes, items, parents: self.parents.clone(), sizes: self.sizes.clone(), groups_left: self.groups_left }
   }
 }
 

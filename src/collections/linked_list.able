@@ -1,7 +1,7 @@
 package linked_list
 import able.kernel.{Array}
 import able.collections.array
-import able.core.interfaces.{Default, Extend}
+import able.core.interfaces.{Clone, Default, Extend}
 import able.kernel.{PartialEq, Eq, Hash, Hasher, Display}
 import able.core.iteration.{Iterable, Iterator, IteratorEnd, Enumerable}
 
@@ -145,6 +145,9 @@ methods LinkedList T {
     node.value
   }
 
+  ## A new list with the same elements; `clone` copies those too. O(n).
+  fn clone_shallow(self: Self) -> LinkedList T { LinkedList.from(self) }
+
   fn clear(self: Self) -> void {
     self.head = nil
     self.tail = nil
@@ -161,6 +164,12 @@ impl Extend T for LinkedList T {
     self.push_back(value)
     self
   }
+}
+
+## An independent copy, elements included. O(n). Node handles belong to the
+## list they came from.
+impl Clone for LinkedList T where T: Clone {
+  fn clone(self: Self) -> LinkedList T { LinkedList.from(self.lazy().map { value => value.clone() }) }
 }
 
 impl Iterator T for LinkedListIterator T {

@@ -8,7 +8,7 @@ import able.core.iteration.{Iterator}
 ## `add_days` and `days_since` are O(1).
 struct Date { year: i32, month: i32, day: i32 }
 
-derive Eq, Ord, Hash for Date
+derive Eq, Ord, Hash, Clone for Date
 
 methods Date {
   ## TimeError for a day that the calendar does not have.
