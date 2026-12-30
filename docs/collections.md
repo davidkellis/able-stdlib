@@ -19,7 +19,7 @@ with the old one, which stays valid.
 | `Deque T` | mutable | front to back | - | pushing and popping at both ends |
 | `Queue T` | mutable | FIFO | - | work queues |
 | `LinkedList T` | mutable | insertion | - | O(1) insert/remove next to a node you hold |
-| `Heap T` | mutable | smallest first (`pop`) | `T: Ord` | priority queues, top-k |
+| `Heap T` | mutable | smallest first, or as told to `new_with` (`pop`) | `T: Ord`, or none with `new_with` | priority queues, top-k |
 | `HashMap K V` | mutable | insertion (current JVM) | `K: Hash + Eq` | lookups by key |
 | `HashSet T` | mutable | insertion (current JVM) | `T: Hash + Eq` | membership, de-duplication |
 | `BitSet` | mutable | ascending | small non-negative `i64` | dense integer sets |
