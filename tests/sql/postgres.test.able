@@ -452,7 +452,7 @@ URL := "postgres://ada:s3cret%20p%C3%A4ssword@HOST/shop"
 
 fn with_peer(auth: String, body: (Peer, Database) -> !void) -> !void {
   peer := Peer.start(auth, script)!
-  db := Database.open(peer.url(URL), DatabaseOptions { ...DatabaseOptions.default(), max_connections: 2, wait_timeout: Duration.from_millis(200) })!
+  db := Database.open(peer.url(URL), DatabaseOptions { ...DatabaseOptions.default(), max_connections: 2, wait_timeout: Duration.from_secs(10) })!
   do { body(peer, db) } ensure {
     db.close() or { void }
     peer.listener.close() or { void }

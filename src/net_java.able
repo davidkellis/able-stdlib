@@ -80,7 +80,13 @@ final class AbleNet {
   }
 
   static Object accept(Object listener) throws java.io.IOException {
-    java.net.Socket socket = ((java.net.ServerSocket) listener).accept();
+    java.net.ServerSocket server = (java.net.ServerSocket) listener;
+    java.net.Socket socket = server.accept();
+    // An accept that was waiting can still get a connection just after close().
+    if (server.isClosed()) {
+      socket.close();
+      throw new java.net.SocketException("Socket closed");
+    }
     return new Conn(socket);
   }
 
