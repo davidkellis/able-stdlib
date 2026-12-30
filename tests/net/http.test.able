@@ -187,25 +187,25 @@ describe("able.net.http server and client") { suite =>
     expect(head.ends_with("\r\n\r\n")).to(eq(true))
     expect(raw_exchange(addr, "BROKEN\r\n\r\n").starts_with("HTTP/1.1 400 Bad Request\r\n")).to(eq(true))
     expect(raw_exchange(addr, "GET / HTTP/2.0\r\n\r\n").starts_with("HTTP/1.1 505 ")).to(eq(true))
-    expect(raw_exchange(addr, "GET / HTTP/1.1\r\nbad header\r\n\r\n").starts_with("HTTP/1.1 400 ")).to(eq(true))
-    expect(raw_exchange(addr, "GET /empty HTTP/1.1\r\nConnection: close\r\n\r\n").contains("Content-Length")).to(eq(false))
+    expect(raw_exchange(addr, "GET / HTTP/1.1\r\nHost: a\r\nbad header\r\n\r\n").starts_with("HTTP/1.1 400 ")).to(eq(true))
+    expect(raw_exchange(addr, "GET /empty HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n").contains("Content-Length")).to(eq(false))
     server.close()!!
     serving.value()
   }
 
   suite.it("enforces size limits") { _ctx =>
-    options := ServerOptions { max_head_bytes: 256, max_body_bytes: 8, idle_timeout: Duration.from_secs(5) }
+    options := ServerOptions { ...ServerOptions.default(), max_head_bytes: 256, max_body_bytes: 8, idle_timeout: Duration.from_secs(5) }
     server := Server.bind_with(SocketAddr.localhost(0), { req => Response.text(200, "ok") }, options)!!
     serving := spawn { server.serve() }
     addr := server.local_addr()
-    big_body := raw_exchange(addr, "POST / HTTP/1.1\r\nContent-Length: 9\r\n\r\n123456789")
+    big_body := raw_exchange(addr, "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 9\r\n\r\n123456789")
     expect(big_body.starts_with("HTTP/1.1 413 ")).to(eq(true))
-    long_header := "GET / HTTP/1.1\r\nX-Long: " 
+    long_header := "GET / HTTP/1.1\r\nHost: a\r\nX-Long: " 
     filler: Array u8 := Array.new()
     for _ in 0...300 { filler.push(97_u8) }
     big_head := raw_exchange(addr, `${long_header}${String.from_bytes_unchecked(filler)}\r\n\r\n`)
     expect(big_head.starts_with("HTTP/1.1 431 ")).to(eq(true))
-    expect(raw_exchange(addr, "POST / HTTP/1.1\r\nContent-Length: 8\r\nConnection: close\r\n\r\n12345678").ends_with("ok")).to(eq(true))
+    expect(raw_exchange(addr, "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 8\r\nConnection: close\r\n\r\n12345678").ends_with("ok")).to(eq(true))
     server.close()!!
     serving.value()
   }

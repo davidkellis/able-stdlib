@@ -1,0 +1,189 @@
+package xml_test
+
+import able.collections.array
+import able.encoding.xml
+import able.encoding.xml.{Comment, Element, End, Instruction, Name, XmlError, XmlReader, XmlWriter}
+import able.io.{BytesReader, BytesWriter, Reader}
+import able.spec.*
+import able.spec.gen
+import able.spec.gen.{Gen}
+import able.text.string
+
+ATOM := "http://www.w3.org/2005/Atom"
+
+## Hands out one byte at a time, so that every boundary lies between two reads.
+struct Drip { source: Reader }
+
+impl Reader for Drip {
+  fn read(self: Self, into: Array u8, max: i64) -> !i64 { self.source.read(into, if max > 1 { 1_i64 } else { max }) }
+}
+
+fn events(text: String) -> !(Array String) {
+  reader := XmlReader.new(Drip { source: BytesReader.from_string(text) })
+  seen: Array String := []
+  loop {
+    reader.read() match {
+      case nil => { return seen },
+      case error: Error => { return error },
+      case { name }: Element => seen.push(`<${name}>`),
+      case End { name } => seen.push(`</${name}>`),
+      case text: String => seen.push(text),
+      case Comment { text } => seen.push(`#${text}`),
+      case Instruction { target, data } => seen.push(`?${target} ${data}`)
+    }
+  }
+}
+
+struct Broken { text: String, message: String }
+
+describe("reading XML") { suite =>
+  suite.it("gives the pieces of a document") { _ =>
+    text := "\u{FEFF}<?xml version='1.0' encoding=\"utf-8\"?>\n<!-- hi -->\n<a x = '1'><b/>t<![CDATA[<&>]]>u<?go now?></a >\n<!--end-->"
+    expect(events(text)!).to(eq(["# hi ", "<a>", "<b>", "</b>", "t<&>u", "?go now", "</a>", "#end"]))
+  }
+
+  suite.it("replaces references and line ends") { _ =>
+    root := xml.parse("<a b='1&#10;2\n3&quot;'>&lt;&#x1F4A1;&#233;&apos;\r\n\rz</a>")!
+    expect(root["b"]!).to(eq("1\n2 3\""))
+    expect(root.text()).to(eq("<💡é'\n\nz"))
+  }
+
+  suite.it("resolves namespaces") { _ =>
+    root := xml.parse(`<feed xmlns="${ATOM}" xmlns:x="urn:x"><entry id="1" x:id="2" xml:lang="en"/><plain xmlns=""/></feed>`)!
+    entry := root.child("entry")!
+    expect(root.name).to(eq(Name.new("feed", ATOM)))
+    expect(entry.name.namespace).to(eq(ATOM))
+    expect(entry["id"]!).to(eq("1"))
+    expect(entry[Name.new("id", "urn:x")]!).to(eq("2"))
+    expect(entry.attribute("lang")).to(be_nil())
+    expect(root.child("plain")!.name.namespace).to(eq(""))
+    expect(root.children(Name.new("entry", "")).len()).to(eq(0))
+  }
+
+  suite.it("skips a document type declaration and what it declares") { _ =>
+    text := `<!DOCTYPE a [ <!ENTITY e "]>"> <!-- ]> ' --> <!ENTITY f SYSTEM "file:///etc/passwd"> ] ><a>1</a>`
+    expect(xml.parse(text)!.text()).to(eq("1"))
+    expect(xml.parse("<!DOCTYPE a [<!ENTITY f SYSTEM 'file:///etc/passwd'>]><a>&f;</a>"))
+      .to(fail_with("XML line 1, column 58: &f; is unknown; \"&\" itself is written &amp;"))
+  }
+
+  suite.it("finds elements") { _ =>
+    root := xml.parse("<a><b n='1'><b n='2'/></b><c>x<b n='3'/>y</c></a>")!
+    expect(root.descendants("b").map { b => b["n"]!! }).to(eq(["1", "2", "3"]))
+    expect(root.children("b").len()).to(eq(1))
+    expect(root.children().len()).to(eq(2))
+    expect(root.child("c")!.text()).to(eq("xy"))
+    expect(root.child("d")).to(fail_with("XML: <a> has no <d>"))
+    expect(root["n"]).to(fail_with<XmlError>())
+  }
+
+  suite.it("gives large documents element by element") { _ =>
+    reader := XmlReader.new(Drip { source: BytesReader.from_string("<a><b>1</b><x><b>2<b>3</b></b></x><c/><b/></a>") })
+    expect(reader.elements("b").map { b => b.text() }.to_array()).to(eq(["1", "23", ""]))
+    expect({ => XmlReader.new(BytesReader.from_string("<a><b></a>")).elements("b").to_array() }).to(raise_error())
+  }
+
+  suite.it("ends after an error") { _ =>
+    reader := XmlReader.new(BytesReader.from_string("<a></b></a>"))
+    reader.read()
+    expect(reader.read() match { case _: Error => true, case _ => false }).to(be_truthy())
+    expect(reader.read() match { case nil => true, case _ => false }).to(be_truthy())
+  }
+
+  suite.it_each("refuses", [
+    Broken { text: "", message: "line 1, column 1: the document has no element" },
+    Broken { text: "<a>", message: "line 1, column 4: <a> is not closed" },
+    Broken { text: "<a>\n é</b>", message: "line 2, column 3: </b> where </a> was expected" },
+    Broken { text: "<a/><b/>", message: "line 1, column 5: a second outermost element" },
+    Broken { text: "<a/>x", message: "line 1, column 5: text outside the outermost element" },
+    Broken { text: "<a b=1/>", message: "line 1, column 6: the value of an attribute must be in quotes" },
+    Broken { text: "<a b/>", message: "line 1, column 5: expected \"=\" and a value for the attribute b" },
+    Broken { text: "<a b='1'c='2'/>", message: "line 1, column 9: expected a space, \">\" or \"/>\"" },
+    Broken { text: "<a b='1' b='2'/>", message: "line 1, column 10: the attribute b is given twice" },
+    Broken { text: "<a xmlns:p='u' xmlns:q='u' p:b='1' q:b='2'/>", message: "line 1, column 1: the attribute q:b is given twice" },
+    Broken { text: "<a b='<'/>", message: "line 1, column 7: \"<\" in the value of an attribute must be written &lt;" },
+    Broken { text: "<a>1 & 2</a>", message: "line 1, column 6: \"&\" must be written &amp;" },
+    Broken { text: "<a>&#0;</a>", message: "line 1, column 4: &#0; is unknown; \"&\" itself is written &amp;" },
+    Broken { text: "<a>&#xD800;</a>", message: "line 1, column 4: &#xD800; is unknown; \"&\" itself is written &amp;" },
+    Broken { text: "<a>]]></a>", message: "line 1, column 4: \"]]>\" in a text must be written ]]&gt;" },
+    Broken { text: "<a>\u{1}</a>", message: "line 1, column 4: the control character 1 is not allowed" },
+    Broken { text: "<p:a/>", message: "line 1, column 1: the prefix p is not declared" },
+    Broken { text: "<1a/>", message: "line 1, column 1: \"1a\" is not a name" },
+    Broken { text: "<a:b:c/>", message: "line 1, column 1: \"a:b:c\" is not a name" },
+    Broken { text: "<a xmlns:p=''/>", message: "line 1, column 1: the prefix p needs a namespace" },
+    Broken { text: "<a xmlns:xml='u'/>", message: "line 1, column 1: the prefixes xml and xmlns cannot be changed" },
+    Broken { text: "<a><!-- -- --></a>", message: "line 1, column 11: \"--\" inside a comment" },
+    Broken { text: " <?xml version='1.0'?><a/>", message: "line 1, column 2: an XML declaration must be the very first thing in a document" },
+    Broken { text: "<?xml version='1.0' encoding='latin1'?><a/>", message: "line 1, column 1: the encoding is latin1; only UTF-8 can be read" },
+    Broken { text: "<a/><!DOCTYPE a>", message: "line 1, column 5: a document type declaration must come once, before the outermost element" },
+    Broken { text: "<![CDATA[x]]><a/>", message: "line 1, column 1: a CDATA section outside the outermost element" }
+  ]) { row => expect(xml.parse(row.text)).to(fail_with(`XML ${row.message}`)) }
+
+  suite.it("refuses endless nesting") { _ =>
+    expect(xml.parse("<a>".repeat(512) + "</a>".repeat(512))!.children().len()).to(eq(1))
+    expect(xml.parse("<a>".repeat(513))).to(fail_with("XML line 1, column 1537: more than 512 elements inside each other"))
+  }
+}
+
+describe("writing XML") { suite =>
+  suite.it("escapes") { _ =>
+    element := Element.new("a").set("b", "<\"&'\n>").add("1 < 2 ]]> \r")
+    expect(xml.encode(element)!).to(eq("<a b=\"&lt;&quot;&amp;'&#10;&gt;\">1 &lt; 2 ]]&gt; &#13;</a>"))
+  }
+
+  suite.it("declares namespaces once, where they are needed") { _ =>
+    feed := Element.new(Name.new("feed", ATOM)).add(Element.new(Name.new("entry", ATOM)).set(Name.new("id", "urn:x", "x"), "1"))
+    expect(xml.encode(feed)!).to(eq(`<feed xmlns="${ATOM}"><entry xmlns:x="urn:x" x:id="1"/></feed>`))
+    expect(xml.encode(Element.new(Name.new("a", "u")).set(Name.new("b", "u"), "1"))!)
+      .to(eq("<a xmlns=\"u\" xmlns:ns1=\"u\" ns1:b=\"1\"/>"))
+    expect(xml.encode(Element.new(Name.new("a", "u")).add(Element.new("b")))!).to(eq("<a xmlns=\"u\"><b xmlns=\"\"/></a>"))
+    clash := Element.new(Name.new("a", "u", "p")).set(Name.new("b", "v", "p"), "1")
+    expect(xml.encode(clash)!).to(eq("<p:a xmlns:p=\"u\" xmlns:ns1=\"v\" ns1:b=\"1\"/>"))
+  }
+
+  suite.it("keeps declarations that only a text needs") { _ =>
+    text := "<a xmlns:s=\"urn:s\" type=\"s:int\">1</a>"
+    expect(xml.encode(xml.parse(text)!)!).to(eq(text))
+  }
+
+  suite.it("indents elements but not texts") { _ =>
+    root := xml.parse("<a> <b><c/><c>1</c></b>\n<p>x<i>y</i></p><s xml:space='preserve'> <t/></s></a>")!
+    expect(xml.encode_pretty(root)!)
+      .to(eq("<a>\n  <b>\n    <c/>\n    <c>1</c>\n  </b>\n  <p>x<i>y</i></p>\n  <s xml:space=\"preserve\"> <t/></s>\n</a>"))
+  }
+
+  suite.it("refuses what XML cannot hold") { _ =>
+    expect(xml.encode(Element.new("a b"))).to(fail_with("XML: \"a b\" is not a name"))
+    expect(xml.encode(Element.new("a").add("\u{0}"))).to(fail_with("XML: the character number 0 cannot be written"))
+    expect(xml.encode(Element.new(Name.new("a", "u", "xml")))).to(fail_with("XML: \"xml\" cannot be a prefix"))
+  }
+
+  suite.it("writes in pieces") { _ =>
+    out := BytesWriter.new()
+    writer := XmlWriter.new(out)
+    writer.within(Element.new("log").set("day", "1").add("\n")) { =>
+      for n in 1..2 { writer.write(Element.new("line").add(`${n}`))! }
+    }!
+    expect(String.from_bytes(out.bytes)!)
+      .to(eq("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<log day=\"1\">\n<line>1</line><line>2</line></log>"))
+  }
+
+  names := gen.build { from =>
+    Name.new(from.draw(gen.one_of(["a", "b", "é-1"])), from.draw(gen.one_of(["", "urn:x", ATOM])), from.draw(gen.one_of(["", "p", "q"])))
+  }
+  texts := gen.text().filter { text => xml.encode(Element.new("a").add(text)) match { case _: Error => false, case _ => true } }
+  fn trees(depth: i64) -> Gen Element {
+    gen.build { from =>
+      element := Element.new(from.draw(names))
+      for _ in 0...from.draw(gen.int_in(0, 3)) { element.set(from.draw(names), from.draw(texts)) }
+      for _ in 0...from.draw(gen.int_in(0, 3)) {
+        if depth > 0 && from.draw(gen.boolean()) { element.add(from.draw(trees(depth - 1))) } else {
+          text := from.draw(texts)
+          if text != "" { element.add(text) }
+        }
+      }
+      element
+    }
+  }
+  suite.property("can be read back", trees(3)) { tree => expect(xml.parse(xml.encode(tree)!)!).to(eq(tree)) }
+}

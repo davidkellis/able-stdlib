@@ -1,0 +1,245 @@
+package watch
+
+## Changes of files as they happen: `with_changes` gives a channel of them.
+
+import able.collections.array
+import able.concurrency.{Channel}
+import able.core.interfaces.{Default, Display, Error}
+import able.fs
+import able.io.{IOError, NotFound, PermissionDenied, io_java_error}
+import able.io.path.{Path}
+import able.kernel.{Array}
+import able.text.string
+
+struct Created {}
+struct Modified {}
+struct Removed {}
+
+## More happened than the system could report. Look at everything again.
+struct Missed {}
+
+union ChangeKind = Created | Modified | Removed | Missed
+
+impl Display for Created { fn to_string(self: Self) -> String { "created" } }
+impl Display for Modified { fn to_string(self: Self) -> String { "modified" } }
+impl Display for Removed { fn to_string(self: Self) -> String { "removed" } }
+impl Display for Missed { fn to_string(self: Self) -> String { "missed" } }
+
+## `path` begins with the path that is watched. Moving a file removes it in one
+## place and creates it in the other.
+struct Change { path: Path, kind: ChangeKind }
+
+## With `recursive`, the default, everything below a directory is watched, new
+## directories too; otherwise only what is directly in it.
+struct WatchOptions { recursive: bool }
+
+impl Default for WatchOptions {
+  fn default() -> WatchOptions { WatchOptions { recursive: true } }
+}
+
+## Runs `body` with a channel of the changes of `path`, a directory or a file,
+## from now on, and stops watching at the end. The channel is closed when `path`
+## itself is removed.
+fn with_changes<T>(path: Path | String, body: Channel Change -> !T) -> !T {
+  with_changes(path, WatchOptions.default(), body)
+}
+
+fn with_changes<T>(path: Path | String, options: WatchOptions, body: Channel Change -> !T) -> !T {
+  watcher := Watcher.open(path, options)!
+  body(watcher.changes) ensure { watcher.close() }
+}
+
+## A watch that lasts until `close`; `with_changes` closes by itself.
+struct Watcher {
+  changes: Channel Change,
+  watch: IoHandle
+}
+
+methods Watcher {
+  ## Starts to watch `path`, or returns an IOError, NotFound for one.
+  fn open(path: Path | String, options: ?WatchOptions) -> !Watcher {
+    root := Path.new(path)
+    fs.stat(root)!
+    { recursive } := options or { WatchOptions.default() }
+    handle := io_result(watch_open())!
+    source := Source { root, only: if fs.is_dir(root) { nil } else { root }, recursive, watch: handle }
+    watcher := Watcher { changes: Channel.new(256), watch: handle }
+    source.add(source.directory()) match {
+      case error: Error => {
+        watcher.close()
+        return error
+      },
+      case _ => {}
+    }
+    spawn { source.report(watcher.changes) }
+    watcher
+  }
+
+  ## Stops watching and closes the channel. Closing twice does no harm.
+  fn close(self: Self) -> void {
+    watch_close(self.watch) or {}
+    if !self.changes.is_closed() { self.changes.close() }
+  }
+}
+
+## What is watched: `root` and, if it is a file, only that.
+private struct Source {
+  root: Path,
+  only: ?Path,
+  recursive: bool,
+  watch: IoHandle
+}
+
+methods Source {
+  private fn directory(self: Self) -> Path { if self.only == nil { self.root } else { self.root.parent() } }
+
+  ## Watches `dir` and, if wanted, the directories below it, except those that
+  ## are gone already or cannot be read.
+  private fn add(self: Self, dir: Path) -> !void {
+    io_result(watch_add(self.watch, `${dir}`))!
+    if !self.recursive || self.only != nil { return void }
+    for entry in fs.read_dir(dir)! {
+      if entry.is_dir {
+        self.add(entry.path) match {
+          case error: IOError if error.kind != NotFound && error.kind != PermissionDenied => { return error },
+          case _ => {}
+        }
+      }
+    }
+    void
+  }
+
+  ## Sends changes until the watcher or the channel is closed.
+  private fn report(self: Self, changes: Channel Change) -> void {
+    do {
+      while self.pass_on(watch_next(self.watch), changes) {}
+    } rescue {
+      ## The channel was closed while there was something to send.
+      case _ => {}
+    }
+    if !changes.is_closed() { changes.close() }
+  }
+
+  ## Each event is a kind, a directory and a name in it. False at the end.
+  private fn pass_on(self: Self, events: Array String, changes: Channel Change) -> bool {
+    for event in events {
+      parts := event.split("\u{0}")
+      dir := Path.new(parts.read_slot(1))
+      path := dir / parts.read_slot(2)
+      parts.read_slot(0) match {
+        case "gone" => { if dir == self.directory() { return false } },
+        case "missed" => changes.send(Change { path: self.root, kind: Missed }),
+        case kind if self.only == nil || self.only == path => {
+          changes.send(Change { path, kind: kind_of(kind) })
+          if kind == "created" && self.recursive && self.only == nil && is_real_dir(path) { self.enter(path, changes) }
+        },
+        case _ => {}
+      }
+    }
+    !events.is_empty()
+  }
+
+  ## Watches a new directory. What was put into it before the watch began had no
+  ## event of its own, so it is reported here; something may be reported twice.
+  private fn enter(self: Self, dir: Path, changes: Channel Change) -> void {
+    self.add(dir) match {
+      case error: IOError if error.kind == NotFound => { return },
+      case _: Error => { changes.send(Change { path: dir, kind: Missed }) },
+      case _ => {}
+    }
+    do {
+      for entry in fs.walk(dir)!! { changes.send(Change { path: entry.path, kind: Created }) }
+    } rescue {
+      case error: Error if changes.is_closed() => raise error,
+      case _ => { changes.send(Change { path: dir, kind: Missed }) }
+    }
+  }
+}
+
+private fn kind_of(name: String) -> ChangeKind {
+  name match {
+    case "created" => Created,
+    case "removed" => Removed,
+    case _ => Modified
+  }
+}
+
+private fn is_real_dir(path: Path) -> bool { fs.is_dir(path) && !fs.is_symlink(path) }
+
+private fn io_result<T>(result: !T) -> !T {
+  result match { case error: Error => io_java_error(error.message()), case value: T => value }
+}
+
+prelude java {
+  final class AbleWatch {
+    private static final java.nio.file.WatchEvent.Kind<?>[] KINDS = {
+      java.nio.file.StandardWatchEventKinds.ENTRY_CREATE,
+      java.nio.file.StandardWatchEventKinds.ENTRY_MODIFY,
+      java.nio.file.StandardWatchEventKinds.ENTRY_DELETE
+    };
+
+    final java.nio.file.WatchService service;
+    // The directories as the program calls them.
+    private final java.util.Map<java.nio.file.WatchKey, String> directories = new java.util.HashMap<>();
+
+    AbleWatch(java.nio.file.WatchService service) { this.service = service; }
+
+    synchronized void add(String directory) throws java.io.IOException {
+      directories.put(FileSystem.path(directory).register(service, KINDS), directory);
+    }
+
+    private synchronized String directory(java.nio.file.WatchKey key) { return directories.get(key); }
+
+    private synchronized void forget(java.nio.file.WatchKey key) { directories.remove(key); }
+
+    // One save is several events of the system. Those that follow each other
+    // within a moment and are equal are reported once.
+    String[] next() {
+      java.util.LinkedHashSet<String> events = new java.util.LinkedHashSet<>();
+      try {
+        while (events.isEmpty()) {
+          java.nio.file.WatchKey key = service.take();
+          Thread.sleep(20);
+          for (; key != null; key = service.poll()) {
+            String directory = directory(key);
+            for (java.nio.file.WatchEvent<?> event : key.pollEvents()) events.add(line(event, directory));
+            if (!key.reset()) {
+              forget(key);
+              events.add("gone\0" + directory + "\0");
+            }
+          }
+        }
+      } catch (InterruptedException | java.nio.file.ClosedWatchServiceException closed) {
+        return new String[0];
+      }
+      return events.toArray(new String[0]);
+    }
+
+    private static String line(java.nio.file.WatchEvent<?> event, String directory) {
+      String kind = event.kind() == KINDS[0] ? "created"
+        : event.kind() == KINDS[1] ? "modified"
+        : event.kind() == KINDS[2] ? "removed"
+        : "missed";
+      return kind + "\0" + directory + "\0" + (event.context() == null ? "" : event.context());
+    }
+  }
+}
+
+private extern java fn watch_open() -> !IoHandle {
+  try { return new AbleWatch(java.nio.file.FileSystems.getDefault().newWatchService()); }
+  catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
+}
+
+private extern java fn watch_add(watch: IoHandle, directory: String) -> !void {
+  try { ((AbleWatch) watch).add(directory); }
+  catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
+}
+
+## Waits for events, each a kind, a directory and a name with NUL between them.
+## Empty when the watch was closed.
+private extern java fn watch_next(watch: IoHandle) -> Array String { return ((AbleWatch) watch).next(); }
+
+private extern java fn watch_close(watch: IoHandle) -> !void {
+  try { ((AbleWatch) watch).service.close(); }
+  catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
+}

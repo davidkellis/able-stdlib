@@ -1,0 +1,34 @@
+package os_user_dirs_test
+
+import able.io.path.{Path}
+import able.os
+import able.spec.*
+
+## Runs `body` with the environment variable `name` set, and puts it back.
+fn with_env(name: String, value: String, body: () -> !void) -> !void {
+  before := os.env(name)
+  os.set_env(name, value)!
+  body() ensure {
+    before match {
+      case nil => os.unset_env(name)!!,
+      case value: String => os.set_env(name, value)!!
+    }
+  }
+}
+
+fn shown(place: ?Path) -> String { place match { case nil => "nil", case place: Path => `${place}` } }
+
+## These follow the rules of Linux.
+describe("the user's directories") { suite =>
+  suite.it("follow the environment") { _ =>
+    with_env("XDG_CONFIG_HOME", "/settings") { => expect(shown(os.config_dir("tea"))).to(eq("/settings/tea")) }!
+    with_env("XDG_DATA_HOME", "/data") { => expect(shown(os.data_dir("tea"))).to(eq("/data/tea")) }!
+    with_env("XDG_CACHE_HOME", "/cache") { => expect(shown(os.cache_dir("tea"))).to(eq("/cache/tea")) }
+  }
+
+  suite.it("are in the home directory otherwise") { _ =>
+    home := shown(os.home_dir())
+    with_env("XDG_CONFIG_HOME", "relative") { => expect(shown(os.config_dir("tea"))).to(eq(`${home}/.config/tea`)) }!
+    with_env("XDG_CACHE_HOME", "") { => expect(shown(os.cache_dir("tea"))).to(eq(`${home}/.cache/tea`)) }
+  }
+}

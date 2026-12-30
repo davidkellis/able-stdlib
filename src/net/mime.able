@@ -1,0 +1,115 @@
+package mime
+
+## Media types ("MIME types") of files, by the extension of their name. The
+## content is not looked at.
+
+import able.collections.array
+import able.collections.hash_map
+import able.io.path.{Path}
+import able.kernel.{Array}
+import able.text.string
+
+## The usual extension comes first.
+private KNOWN := [
+  "text/html html htm",
+  "text/css css",
+  "text/javascript js mjs cjs",
+  "text/plain txt text log ini conf",
+  "text/csv csv",
+  "text/tab-separated-values tsv",
+  "text/markdown md markdown",
+  "text/calendar ics",
+  "text/vcard vcf",
+  "application/json json map",
+  "application/ld+json jsonld",
+  "application/manifest+json webmanifest",
+  "application/xml xml xsd xsl",
+  "application/xhtml+xml xhtml",
+  "application/atom+xml atom",
+  "application/rss+xml rss",
+  "application/yaml yaml yml",
+  "application/toml toml",
+  "application/sql sql",
+  "application/wasm wasm",
+  "application/pdf pdf",
+  "application/rtf rtf",
+  "application/epub+zip epub",
+  "application/zip zip",
+  "application/gzip gz tgz",
+  "application/x-bzip2 bz2",
+  "application/x-xz xz",
+  "application/zstd zst",
+  "application/x-7z-compressed 7z",
+  "application/x-tar tar",
+  "application/java-archive jar",
+  "application/msword doc",
+  "application/vnd.ms-excel xls",
+  "application/vnd.ms-powerpoint ppt",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document docx",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet xlsx",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation pptx",
+  "application/vnd.oasis.opendocument.text odt",
+  "application/vnd.oasis.opendocument.spreadsheet ods",
+  "application/vnd.oasis.opendocument.presentation odp",
+  "image/png png",
+  "image/jpeg jpg jpeg",
+  "image/gif gif",
+  "image/webp webp",
+  "image/avif avif",
+  "image/svg+xml svg svgz",
+  "image/x-icon ico",
+  "image/bmp bmp",
+  "image/tiff tif tiff",
+  "image/heic heic",
+  "audio/mpeg mp3",
+  "audio/mp4 m4a",
+  "audio/ogg ogg oga opus",
+  "audio/wav wav",
+  "audio/flac flac",
+  "audio/aac aac",
+  "audio/midi mid midi",
+  "video/mp4 mp4 m4v",
+  "video/webm webm",
+  "video/ogg ogv",
+  "video/quicktime mov",
+  "video/x-msvideo avi",
+  "video/x-matroska mkv",
+  "font/woff woff",
+  "font/woff2 woff2",
+  "font/ttf ttf",
+  "font/otf otf"
+].map { line => line.split(" ") }
+
+private BY_EXTENSION: HashMap String String := HashMap.new()
+for words in KNOWN { for extension in words.drop(1) { BY_EXTENSION[extension] = words.read_slot(0) } }
+
+private OTHER := "application/octet-stream"
+
+## The type of a file with this name: "image/png" for `logo.png`, in capitals
+## too, and "application/octet-stream", which says nothing, for unknown ones.
+fn type_of(path: Path | String) -> String {
+  extension := Path.new(path).extension() or { "" }
+  BY_EXTENSION.get(extension.to_lower()) or { OTHER }
+}
+
+## `type_of` as a Content-Type header needs it: with `; charset=utf-8` when the
+## type is a text.
+fn content_type(path: Path | String) -> String {
+  found := type_of(path)
+  if is_text(found) { `${found}; charset=utf-8` } else { found }
+}
+
+## The usual extension of files of this type, without a dot: "jpg" for
+## "image/jpeg". Parameters such as `; charset=utf-8` do not matter. nil for an
+## unknown type.
+fn extension_of(media_type: String) -> ?String {
+  wanted := media_type.split(";").read_slot(0).trim().to_lower()
+  KNOWN.find { words => words.read_slot(0) == wanted } match {
+    case nil => nil,
+    case words => words.get(1)
+  }
+}
+
+private fn is_text(media_type: String) -> bool {
+  media_type.starts_with("text/") || ["application/xml", "application/yaml", "application/toml", "application/sql"].contains(media_type)
+}

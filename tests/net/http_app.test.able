@@ -1,0 +1,429 @@
+package net_http_app_test
+
+## What applications use beside plain requests and responses.
+
+import able.collections.array
+import able.compress.gzip
+import able.concurrency.{Channel}
+import able.fs
+import able.kernel.{Array}
+import able.net.{ShutdownWrite, SocketAddr, TcpStream}
+import able.net.http.{
+  AnySite, BadRequest, Client, ClientOptions, Cookie, Event, Handler, HttpError, Request, Response, Router, Server, ServerOptions, TimedOut, compressed, files_in, http_date,
+  send_file
+}
+import able.spec.*
+import able.text.string
+import able.time.{Duration, SystemTime, sleep}
+
+struct Tea { name: String, grams: i64 }
+
+fn body_of(response: Response) -> String { response.body_text()!! }
+
+## Runs `body` with the address of a server of `handler`.
+fn with_server(handler: Handler, body: SocketAddr -> !void) -> !void { with_server(ServerOptions.default(), handler, body) }
+
+fn with_server(options: ServerOptions, handler: Handler, body: SocketAddr -> !void) -> !void {
+  server := Server.bind_with(SocketAddr.localhost(0), handler, ServerOptions { ...options, on_error: { _, _ => {} } })!
+  spawn { server.serve() }
+  body(server.local_addr()) ensure { server.shutdown(Duration.from_secs(5))! }
+}
+
+fn exchange(address: SocketAddr, text: String) -> !String {
+  stream := TcpStream.connect(address)!
+  stream.write_string(text)!
+  stream.shutdown(ShutdownWrite)!
+  stream.read_to_string()! ensure { stream.close()! }
+}
+
+fn multipart(parts: Array String) -> Request {
+  text := parts.map { part => `--XyZ\r\n${part}\r\n` }.join("")
+  Request.post("/", `preamble\r\n${text}--XyZ--\r\nepilogue`.bytes().to_array(), "multipart/form-data; boundary=\"XyZ\"")
+}
+
+fn field(name: String, value: String) -> String { `Content-Disposition: form-data; name="${name}"\r\n\r\n${value}` }
+
+describe("routes") { suite =>
+  router := Router.new()
+    .get("/teas/:id") { request => Response.text(200, `tea ${request.param<i64>("id")! + 1}`) }
+    .get("/teas/:id/notes/:note") { request => Response.text(200, `${request.param<String>("id")!} ${request.param<String>("note")!}`) }
+    .get("/search") { request => Response.text(200, `${request.query_value<String>("q")!} ${request.query_or("page", 1_i64)!}`) }
+    .get("/files/*") { request => Response.text(200, request.param<String>("*")!) }
+    .post("/names") { request => Response.json(201, request.body_json<Array String>()!) }
+    .get("/fails") { _ => RangeError { message: "secret" } }
+    .get("/raises") { _ => raise HttpError { kind: BadRequest, message: "raised" } }
+
+  suite.it("read parameters of the path") { _ =>
+    expect(body_of(router.handle(Request.get("/teas/41")))).to(eq("tea 42"))
+    expect(body_of(router.handle(Request.get("/teas/a%2Fb%20c/notes/x?y=1")))).to(eq("a/b c x"))
+    expect(body_of(router.handle(Request.get("/files/a/b%20c.txt")))).to(eq("a/b c.txt"))
+    expect(router.handle(Request.get("/teas/")).status).to(eq(404))
+    expect(router.handle(Request.get("/teas/1/2")).status).to(eq(404))
+    expect(router.handle(Request.new("DELETE", "/teas/1")).status).to(eq(405))
+    expect(router.handle(Request.get("/teas/%zz/notes/1")).status).to(eq(400))
+  }
+
+  suite.it("read parameters of the query") { _ =>
+    expect(body_of(router.handle(Request.get("/search?q=a+b&page=3")))).to(eq("a b 3"))
+    expect(body_of(router.handle(Request.get("/search?q=a")))).to(eq("a 1"))
+    expect(body_of(router.handle(Request.get("/search")))).to(eq("\"q\" is missing in the query"))
+  }
+
+  suite.it("turn errors into responses") { _ =>
+    wrong := router.handle(Request.get("/teas/x"))
+    expect(wrong.status).to(eq(400))
+    expect(body_of(wrong)).to(start_with("\"id\": "))
+    expect(router.handle(Request.post("/names", "[1]".bytes().to_array(), "application/json")).status).to(eq(400))
+    expect(router.handle(Request.get("/raises")).status).to(eq(400))
+    failed := router.handle(Request.get("/fails"))
+    expect(failed.status).to(eq(500))
+    expect(body_of(failed)).not_to(include_substring("secret"))
+  }
+
+  suite.it("go through layers, the first outermost") { _ =>
+    fn marking(mark: String) -> (Handler -> Handler) {
+      { next => { request =>
+        response := next(request)!
+        response.header("X-Mark", mark)
+      } }
+    }
+    inner := Router.new().get("/x") { _ => Response.new(204) }.use(marking("inner"))
+    app := Router.new().mount("/in", inner).get("/out") { _ => Response.new(204) }.use(marking("b")).use(marking("a"))
+    expect(app.handle(Request.get("/in/x")).headers.get_all("X-Mark")).to(eq(["inner", "a", "b"]))
+    expect(app.handle(Request.get("/nothing")).headers.get_all("X-Mark")).to(eq(["a", "b"]))
+  }
+}
+
+describe("cookies") { suite =>
+  suite.it("are set with careful defaults") { _ =>
+    response := Response.new(204).set_cookie(Cookie.new("id", "a b;c")).delete_cookie("old")
+      .set_cookie(Cookie { ...Cookie.new("x", "1"), max_age: Duration.from_mins(1), domain: "example.com", same_site: AnySite, http_only: false })
+    expect(response.headers.get_all("Set-Cookie")).to(eq([
+      "id=a%20b%3Bc; Path=/; HttpOnly; SameSite=Lax",
+      "old=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax",
+      "x=1; Path=/; Domain=example.com; Max-Age=60; Secure; SameSite=None"
+    ]))
+    expect({ => Response.new(204).set_cookie(Cookie.new("a b", "")) }).to(raise_error())
+  }
+
+  suite.it("are read") { _ =>
+    request := Request.get("/").header("Cookie", "a=1; id=a%20b%3Bc;q=\"x\"; rate=100%")
+    expect(request.cookie("id")).to(eq("a b;c"))
+    expect(request.cookie("q")).to(eq("x"))
+    expect(request.cookie("rate")).to(eq("100%"))
+    expect(request.cookie("b")).to(be_nil())
+  }
+}
+
+describe("forms") { suite =>
+  suite.it("are read from urlencoded bodies") { _ =>
+    form := Request.post("/", "name=Ann+B&tag=1&tag=2&empty=".bytes().to_array(), "application/x-www-form-urlencoded; charset=utf-8").form()!
+    expect(form["name"]!).to(eq("Ann B"))
+    expect(form.get_all("tag")).to(eq(["1", "2"]))
+    expect(form.value<i64>("tag")!).to(eq(1_i64))
+    expect(form.value_or("empty", 7_i64)!).to(eq(7_i64))
+    expect(form["age"]).to(fail_with("\"age\" is missing in the form"))
+    expect(Request.post("/", [], "text/plain").form()).to(fail_with("the body is not a form"))
+  }
+
+  suite.it("are read from multipart bodies") { t =>
+    contents := "line\r\n--Xy\r\n--XyZnot?\r-"
+    request := multipart([
+      field("note", "a\r\nb"),
+      `content-disposition: form-data; name="photo"; filename="C:\\dir\\a \\"b\\".png"\r\nContent-Type: image/png\r\n\r\n\r\n${contents.replace("XyZnot", "XyNot")}`,
+      "Content-Disposition: form-data; name=\"none\"; filename=\"\"\r\n\r\n",
+      field("empty", "")
+    ])
+    form := request.form()!
+    expect(form.fields.map { field => `${field.name}=${field.value}` }).to(eq(["note=a\r\nb", "empty="]))
+    expect(form.upload("none") == nil).to(be_truthy())
+    photo := form.upload("photo") or { raise RangeError { message: "no upload" } }
+    expect(photo.filename).to(eq("a \"b\".png"))
+    expect(photo.content_type).to(eq("image/png"))
+    expect(String.from_bytes(photo.read_bytes()!)!).to(eq("\r\n" + contents.replace("XyZnot", "XyNot")))
+    expect(photo.size).to(eq(photo.read_bytes()!.len()))
+    kept := t.temp_dir() / "kept.png"
+    photo.save_as(kept)!
+    request.discard_uploads()
+    expect(fs.exists(kept)).to(be_truthy())
+    expect(fs.exists(photo.path.parent())).to(be_false())
+  }
+
+  suite.it("report what is malformed") { _ =>
+    cut := multipart([field("a", "1")])
+    cut.body = cut.body.take(60)
+    expect(cut.form()).to(fail_with("the form ends too early"))
+    expect(multipart(["X: 1\r\n\r\n"]).form()).to(fail_with("a part of the form has no name"))
+    expect(Request.post("/", [], "multipart/form-data").form()).to(fail_with("the form has no boundary"))
+  }
+
+  suite.it("stream large files from the connection") { _ =>
+    router := Router.new()
+      .post("/size") { request =>
+        form := request.form()!
+        Response.text(200, `${form["note"]!} ${form.uploads.map { upload => upload.size }}`)
+      }
+      .post("/ignored") { _ => Response.text(200, "not read") }
+    options := ServerOptions { ...ServerOptions.default(), max_body_bytes: 1000, max_upload_bytes: 6_000_000 }
+    with_server(options, router.handler()) { address =>
+      request := multipart([field("note", "big"), `Content-Disposition: form-data; name="f"; filename="f"\r\n\r\n${"0123456789".repeat(500_000)}`])
+      request.target = `http://${address}/size`
+      client := Client.new()
+      expect(body_of(client.send(request)!)).to(eq("big [5000000]"))
+      small := multipart([field("note", "small")])
+      small.target = `http://${address}/ignored`
+      expect(body_of(client.send(small)!)).to(eq("not read"))
+      request.body.push_all(request.body)
+      expect(client.send(request)!.status).to(eq(413))
+      void
+    }
+  }
+}
+
+describe("files as responses") { suite =>
+  suite.it("are found below their directory only") { t =>
+    root := t.temp_dir()
+    fs.write_text(root / "secret.txt", "no")!
+    fs.write_text(root / "public" / "index.html", "<p>", fs.WriteOptions { create_dirs: true })!
+    fs.write_text(root / "public" / "sub" / "index.html", "sub", fs.WriteOptions { create_dirs: true })!
+    fs.write_text(root / "public" / ".hidden", "no")!
+    router := Router.new().get("/s/*", files_in(root / "public"))
+    with_server(router.handler()) { address =>
+      client := Client.new()
+      page := client.get(`http://${address}/s/`)!
+      expect(body_of(page)).to(eq("<p>"))
+      expect(page.headers.get("Content-Type")).to(eq("text/html; charset=utf-8"))
+      expect(body_of(client.get(`http://${address}/s/sub`)!)).to(eq("sub"))
+      for path in ["../secret.txt", "%2e%2e/secret.txt", "..%2fsecret.txt", ".hidden", "a%00", "nothing", "index.html/x", "..%5csecret.txt"] {
+        expect(exchange(address, `GET /s/${path} HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n`)!).to(start_with("HTTP/1.1 404 "))
+      }
+      void
+    }
+  }
+
+  suite.it("are sent in part and not twice") { t =>
+    file := t.temp_dir() / "a.txt"
+    fs.write_text(file, "0123456789")!
+    with_server({ request => send_file(request, file) }) { address =>
+      client := Client.new()
+      fn asked(name: String, value: String) -> Response { client.send(Request.get(`http://${address}/`).header(name, value))!! }
+      whole := client.get(`http://${address}/`)!
+      tag := whole.headers.get("ETag") or { "" }
+      expect(asked("If-None-Match", `"x", W/${tag}`).status).to(eq(304))
+      expect(asked("If-Modified-Since", whole.headers.get("Last-Modified") or { "" }).status).to(eq(304))
+      expect(asked("If-Modified-Since", http_date(SystemTime.unix_epoch())).status).to(eq(200))
+      part := asked("Range", "bytes=2-4")
+      expect(part.status).to(eq(206))
+      expect(body_of(part)).to(eq("234"))
+      expect(part.headers.get("Content-Range")).to(eq("bytes 2-4/10"))
+      expect(body_of(asked("Range", "bytes=8-"))).to(eq("89"))
+      expect(body_of(asked("Range", "bytes=-3"))).to(eq("789"))
+      expect(body_of(asked("Range", "bytes=8-99"))).to(eq("89"))
+      expect(asked("Range", "bytes=10-").status).to(eq(416))
+      expect(asked("Range", "bytes=-0").status).to(eq(416))
+      open_end := asked("Range", "bytes=0-")
+      expect(open_end.status).to(eq(206))
+      expect(open_end.headers.get("Content-Range")).to(eq("bytes 0-9/10"))
+      expect(asked("Range", "bytes=0-1,3-4").status).to(eq(200))
+      expect(asked("Range", "bytes=x").status).to(eq(200))
+      expect(client.send(Request.get(`http://${address}/`).header("Range", "bytes=0-1").header("If-Range", "\"old\""))!.status).to(eq(200))
+      expect(exchange(address, "HEAD / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")!).to(include_substring("Content-Length: 10\r\n"))
+      void
+    }
+  }
+}
+
+describe("streamed responses") { suite =>
+  suite.it("are sent in chunks, or up to the end to an old client") { _ =>
+    with_server({ _ => Response.stream("text/plain") { out =>
+      out.write_string("ab")!
+      out.flush()!
+      out.write_string("c")
+    } }) { address =>
+      expect(exchange(address, "GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")!).to(end_with("\r\n\r\n2\r\nab\r\n1\r\nc\r\n0\r\n\r\n"))
+      old := exchange(address, "GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n")!
+      expect(old).to(end_with("Connection: close\r\n\r\nabc"))
+      expect(body_of(Client.new().get(`http://${address}/`)!)).to(eq("abc"))
+      void
+    }
+  }
+
+  suite.it("are cut when they fail") { _ =>
+    with_server({ _ => Response.stream("text/plain") { out =>
+      out.write_string("part")!
+      out.flush()!
+      raise RangeError { message: "no more" }
+    } }) { address =>
+      expect(exchange(address, "GET / HTTP/1.1\r\nHost: a\r\n\r\n")!).to(end_with("4\r\npart\r\n"))
+      expect(Client.new().get(`http://${address}/`)).to(fail_with<HttpError>())
+      void
+    }
+  }
+
+  suite.it("carry events") { _ =>
+    with_server({ _ => Response.events { events =>
+      events.send("one\ntwo")!
+      events.keep_alive()!
+      events.send(Event { name: "news", id: "7", data: "" })
+    } }) { address =>
+      response := Client.new().get(`http://${address}/`)!
+      expect(response.headers.get("Content-Type")).to(eq("text/event-stream"))
+      expect(body_of(response)).to(eq("data: one\ndata: two\n\n:\n\nevent: news\nid: 7\ndata:\n\n"))
+    }
+  }
+
+  suite.it("never let a value write another header") { _ =>
+    with_server({ _ => Response.redirect("/\r\nSet-Cookie: a=1") }) { address =>
+      reply := exchange(address, "GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")!
+      expect(reply).to(start_with("HTTP/1.1 500 "))
+      expect(reply).not_to(include_substring("Set-Cookie"))
+    }
+  }
+}
+
+struct Raw { version: String, fields: String, status: i32 }
+
+describe("a connection") { suite =>
+  suite.it("closes when one of the Connection items says so") { _ =>
+    with_server({ _ => Response.text(200, "tea") }) { address =>
+      reply := exchange(address, "GET / HTTP/1.1\r\nHost: a\r\nConnection: TE, Close\r\n\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n")!
+      expect(reply.split("HTTP/1.1 ").len()).to(eq(2_i64))
+      expect(reply).to(include_substring("Connection: close\r\n"))
+    }
+  }
+
+  suite.it("delivers a refusal to a client that is still sending") { _ =>
+    with_server({ _ => Response.text(200, "tea") }) { address =>
+      client := Client.new()
+      for _ in 0...20 {
+        expect(client.post(`http://${address}/`, Array.filled(17_000_000, 65_u8), "text/plain")!.status).to(eq(413))
+      }
+    }
+  }
+}
+
+describe("a request whose length is in doubt") { suite =>
+  suite.it("is refused and ends the connection") { _ =>
+    with_server({ request => Response.text(200, request.body_text()!) }) { address =>
+      for fields in ["Content-Length: 3\r\nTransfer-Encoding: chunked", "Content-Length: 3\r\nContent-Length: 4", "Content-Length: +3"] {
+        reply := exchange(address, `POST / HTTP/1.1\r\nHost: a\r\n${fields}\r\n\r\n0\r\n\r\nGET /hidden HTTP/1.1\r\nHost: a\r\n\r\n`)!
+        expect(reply).to(start_with("HTTP/1.1 400 "))
+        expect(reply.split("HTTP/1.1 ").len()).to(eq(2_i64))
+      }
+      for { version, fields, status } in [
+        Raw { version: "1.1", fields: "Host: a\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: identity", status: 501 },
+        Raw { version: "1.1", fields: "Host: a\r\nTransfer-Encoding:\r\nContent-Length: 3", status: 501 },
+        Raw { version: "1.0", fields: "Transfer-Encoding: chunked", status: 400 },
+        Raw { version: "1.1", fields: "Host: a\r\nX: a\rb", status: 400 },
+        Raw { version: "1.1", fields: "Host: a\r\nHost: b", status: 400 },
+        Raw { version: "1.1", fields: "X: a", status: 400 }
+      ] {
+        expect(exchange(address, `POST / HTTP/${version}\r\n${fields}\r\n\r\n0\r\n\r\n`)!).to(start_with(`HTTP/1.1 ${status} `))
+      }
+      same := "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\nContent-Length: 3\r\nConnection: close\r\n\r\ntea"
+      expect(exchange(address, same)!).to(end_with("tea"))
+      void
+    }
+  }
+}
+
+describe("compression") { suite =>
+  long := "tea ".repeat(1000)
+  router := Router.new()
+    .get("/long") { _ => Response.text(200, long).header("ETag", "\"1\"") }
+    .get("/short") { _ => Response.text(200, "tea") }
+    .get("/image") { _ => Response.bytes(200, long.bytes().to_array(), "image/png") }
+    .get("/stream") { _ => Response.stream("text/csv") { out => out.write_string(long) } }
+    .use(compressed)
+  fn asked(path: String, coding: String) -> Response { router.handle(Request.get(path).header("Accept-Encoding", coding)) }
+
+  suite.it("is for clients that ask and bodies that gain") { _ =>
+    packed := asked("/long", "br, gzip;q=0.5")
+    expect(packed.headers.get("Content-Encoding")).to(eq("gzip"))
+    expect(packed.headers.get("Vary")).to(eq("Accept-Encoding"))
+    expect(packed.headers.get("ETag")).to(eq("W/\"1\""))
+    expect(String.from_bytes(gzip.decompress(packed.body)!)!).to(eq(long))
+    expect(asked("/long", "gzip;q=0, br").headers.contains("Content-Encoding")).to(be_false())
+    expect(asked("/short", "gzip").headers.contains("Content-Encoding")).to(be_false())
+    expect(asked("/image", "gzip").headers.contains("Content-Encoding")).to(be_false())
+  }
+
+  suite.it("is undone by the client") { _ =>
+    with_server(router.handler()) { address =>
+      client := Client.new()
+      expect(body_of(client.get(`http://${address}/long`)!)).to(eq(long))
+      streamed := client.get(`http://${address}/stream`)!
+      expect(body_of(streamed)).to(eq(long))
+      expect(streamed.headers.contains("Content-Encoding")).to(be_false())
+    }
+  }
+}
+
+describe("the client") { suite =>
+  suite.it("limits the whole exchange, not only the wait for the head") { _ =>
+    with_server({ _ => Response.stream("text/plain") { out =>
+      out.write_string("slow")!
+      out.flush()!
+      sleep(Duration.from_secs(2))
+      void
+    } }) { address =>
+      client := Client.with_options(ClientOptions { ...ClientOptions.default(), timeout: Duration.from_millis(300) })
+      client.get(`http://${address}/`) match {
+        case { kind }: HttpError => expect(kind == TimedOut).to(be_truthy()),
+        case _ => fail("expected a timeout")
+      }
+      void
+    }
+  }
+
+  suite.it("keeps cookies when asked, also over a redirect") { _ =>
+    router := Router.new()
+      .get("/in") { _ => Response.redirect("/who").set_cookie(Cookie.new("name", "Ann")) }
+      .get("/who") { request => Response.text(200, request.cookie("name") or { "nobody" }) }
+    with_server(router.handler()) { address =>
+      keeping := Client.with_options(ClientOptions { ...ClientOptions.default(), keep_cookies: true })
+      expect(body_of(keeping.get(`http://${address}/in`)!)).to(eq("Ann"))
+      expect(body_of(Client.new().get(`http://${address}/in`)!)).to(eq("nobody"))
+    }
+  }
+}
+
+describe("shutdown") { suite =>
+  suite.it("answers what has begun and closes what is idle") { _ =>
+    entered: Channel bool := Channel.new(1)
+    server := Server.bind(SocketAddr.localhost(0)) { request =>
+      if request.path() == "/slow" {
+        entered.send(true)
+        sleep(Duration.from_millis(300))
+      }
+      Response.text(200, "done")
+    }!
+    serving := spawn { server.serve() }
+    address := server.local_addr()
+    idle := TcpStream.connect(address)!
+    idle.write_string("GET / HTTP/1.1\r\nHost: a\r\n\r\n")!
+    idle.read(1000)!
+    slow := spawn { exchange(address, "GET /slow HTTP/1.1\r\nHost: a\r\n\r\n") }
+    entered.receive()
+    expect(server.shutdown(Duration.from_secs(10))!).to(be_truthy())
+    reply := slow.value()!
+    expect(reply).to(include_substring("Connection: close"))
+    expect(reply).to(end_with("done"))
+    expect(idle.read(10) match { case bytes: Array u8 => bytes.is_empty(), case _ => true }).to(be_truthy())
+    serving.value()!
+    expect(TcpStream.connect(address)).to(fail_with<Error>())
+  }
+
+  suite.it("cuts what takes too long") { _ =>
+    entered: Channel bool := Channel.new(1)
+    server := Server.bind(SocketAddr.localhost(0)) { _ =>
+      entered.send(true)
+      sleep(Duration.from_secs(3))
+      Response.new(204)
+    }!
+    spawn { server.serve() }
+    slow := spawn { exchange(server.local_addr(), "GET / HTTP/1.1\r\nHost: a\r\n\r\n") }
+    entered.receive()
+    expect(server.shutdown(Duration.from_millis(50))!).to(be_false())
+  }
+}

@@ -96,19 +96,20 @@ needs no import. [docs/collections.md](docs/collections.md) says which is which.
 | `numbers.*` | exact decimals for money (`decimal`), `bigint`, `biguint`, `rational`; `parse`, `float`, `bounds` | [numbers](docs/numbers.md) |
 | `math.stats` | mean, median, quantiles, deviation, correlation, linear fit, histogram | [numbers](docs/numbers.md) |
 | `math`, `random` | functions and constants; a seedable generator with `int_in`, `shuffle`, `choose` | |
-| `fs`, `io.path`, `io.temp`, `io.glob` | files, directories, paths, temporary files, patterns | [files](docs/files.md), [glob](docs/glob.md) |
+| `fs`, `fs.watch`, `io.path`, `io.temp`, `io.glob` | files, directories, their changes, paths, temporary files, patterns | [files](docs/files.md), [glob](docs/glob.md) |
 | `io` | `Reader`, `Writer`, buffering, the standard streams | |
-| `os`, `process`, `term` | arguments, environment and directories; other programs; the terminal | [process](docs/process.md) |
+| `os`, `os.signals`, `process`, `term` | arguments, environment and directories; Ctrl-C and `kill`; other programs; the terminal | [process](docs/process.md) |
 | `cli`, `log` | options and subcommands with help; structured logging | [cli](docs/cli.md), [log](docs/log.md) |
 | `time`, `time.zone` | `Date`, `DateTime`, `Duration`, `Instant`, `SystemTime`, ISO 8601, patterns such as `%d/%m/%Y`, `sleep`; time zones | [time](docs/time.md) |
 | `json` | JSON values, your own types, streams, JSON Lines | [json](docs/json.md) |
 | `encoding.*` | `csv`, `toml`, `binary`, `base32`, `base64`, `hex`, `url` | [encoding](docs/encoding.md) |
+| `encoding.xml`, `net.mime` | XML trees and streams with namespaces; media types by extension | [xml](docs/xml.md) |
 | `compress.*` | `gzip`, `zlib`, `deflate`, `zip` | [compress](docs/compress.md) |
-| `crypto.*`, `hash.crc32`, `uuid` | digests, HMAC, secure random bytes; checksums; UUIDs v4 and v7 | [crypto](docs/crypto.md) |
-| `net`, `net.tls`, `net.url`, `net.http`, `net.websocket` | addresses, TCP, UDP; encrypted connections; URLs; an HTTP server, router and client; messages both ways | [net](docs/net.md) |
+| `crypto.*`, `hash.crc32`, `uuid` | passwords, encryption, signatures, digests, HMAC, secure random bytes; checksums; UUIDs v4 and v7 | [crypto](docs/crypto.md) |
+| `net`, `net.tls`, `net.url`, `net.http`, `net.websocket` | addresses, TCP, UDP; encrypted connections; URLs; an HTTP server, router and client; messages both ways | [net](docs/net.md), [http](docs/http.md) |
 | `sql` | SQLite files and PostgreSQL servers: rows, transactions, a pool of connections | [sql](docs/sql.md) |
 | `concurrency` | `Channel`, `Mutex`, `with_tasks`, `parallel_map`, `retry`, `with_timeout`, `RateLimiter`, semaphores, atomics | [concurrency](docs/concurrency.md) |
-| `spec` | `describe`, `it` and `expect` for `able test` | [testing](docs/testing.md) |
+| `spec` | `describe`, `it` and `expect` for `able test`; tables, properties of generated values, snapshots | [testing](docs/testing.md) |
 
 ## License
 

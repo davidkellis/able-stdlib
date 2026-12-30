@@ -49,9 +49,9 @@ func ableHttpError(kind string, message string) map[string]any {
 }
 }
 
-extern go fn http_host_client(connect_timeout_nanos: i64, follow_redirects: bool, context: IoHandle) -> IoHandle {
-  // The settings for TLS exist on the JVM only.
-  _ = context
+extern go fn http_host_client(connect_timeout_nanos: i64, follow_redirects: bool, keep_cookies: bool, context: IoHandle) -> IoHandle {
+  // Cookies and the settings for TLS exist on the JVM only.
+  _, _ = keep_cookies, context
   dialer := &net.Dialer{Timeout: time.Duration(connect_timeout_nanos), KeepAlive: 30 * time.Second}
   transport := &http.Transport{
     Proxy:               http.ProxyFromEnvironment,

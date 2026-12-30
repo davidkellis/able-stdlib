@@ -1,0 +1,130 @@
+package spec_property_test
+
+import able.collections.array
+import able.collections.hash_map
+import able.fs
+import able.numbers.parse
+import able.io.path.{Path}
+import able.spec.*
+import able.spec.gen
+import able.spec.gen.{Gen}
+import able.spec.property.{check_property}
+
+struct Sale { city: String, amount: i64 }
+
+struct Doubling { of: i64, gives: i64 }
+
+fn sale() -> Gen Sale {
+  gen.build { from => Sale { city: from.draw(gen.text_of("xyz")), amount: from.draw(gen.int_in(1, 1000)) } }
+}
+
+## The message for the simplest value of `inputs` for which `holds` is false.
+fn counterexample<T>(inputs: Gen T, holds: T -> bool) -> String {
+  check_property(inputs, PropertyOptions.default()) { value => if !holds(value) { fail("wrong") }; void } match {
+    case error: Error => error.message(),
+    case _ => "none"
+  }
+}
+
+describe("properties") { suite =>
+  suite.it("find the simplest number") { _ =>
+    expect(counterexample(gen.int()) { n => n < 1000 }).to(eq("wrong, for 1000"))
+    expect(counterexample(gen.int()) { n => n > -77 }).to(eq("wrong, for -77"))
+    expect(counterexample(gen.int_in(10, 500)) { _ => false }).to(eq("wrong, for 10"))
+    expect(counterexample(gen.float_in(0.0, 100.0)) { x => x < 50.0 }).to(eq("wrong, for 50.0"))
+  }
+
+  suite.it("find the simplest array and text") { _ =>
+    expect(counterexample(gen.array(gen.int())) { xs => xs == xs.sorted() }).to(match_regex("for \\[(0, -1|1, 0)\\]$"))
+    expect(counterexample(gen.array(gen.int_in(0, 1000))) { xs => xs.lazy().distinct().to_array() == xs })
+      .to(eq("wrong, for [0, 0]"))
+    expect(counterexample(gen.text()) { text => !text.contains("\"") }).to(eq("wrong, for \"\\\"\""))
+  }
+
+  suite.it("find the simplest struct") { _ =>
+    expect(counterexample(sale().map { sale => sale.amount }) { amount => amount < 200 }).to(eq("wrong, for 200"))
+    expect(counterexample(sale().map { sale => sale.city }) { city => city.len_bytes() < 2 }).to(eq("wrong, for \"xx\""))
+  }
+
+  suite.it("simplify what a filter lets through") { _ =>
+    expect(counterexample(gen.int().filter { n => n % 7 == 3 }) { n => n < 100 }).to(eq("wrong, for 101"))
+  }
+
+  suite.it("say so when a filter rejects everything") { _ =>
+    expect(counterexample(gen.int().filter { _ => false }) { _ => true })
+      .to(eq("the filter of a generator rejects nearly every value"))
+  }
+
+  suite.it("count an error as a failure") { _ =>
+    expect(check_property(gen.int(), PropertyOptions.default()) { n => i64.parse(`${n}!`)!; void }).to(fail_with<Error>())
+  }
+
+  suite.it("repeat with a seed") { _ =>
+    fn drawn() -> !(Array i64) {
+      values: Array i64 := []
+      check_property(gen.int(), PropertyOptions { cases: 20, seed: 7_i64 }) { n => values.push(n) }!
+      values
+    }
+    values := drawn()!
+    expect(values.len()).to(eq(20))
+    expect(drawn()!).to(eq(values))
+  }
+
+  suite.it("run on values changed by the test") { _ =>
+    expect(counterexample(gen.array_sized(gen.int_in(0, 9), 2, 4)) { xs => xs.clear(); false }).to(eq("wrong, for [0, 0]"))
+  }
+}
+
+describe("generators") { suite =>
+  suite.property("stay within bounds", gen.int_in(-5, 6)) { n => expect(n).to(be_between(-5_i64, 5)) }
+  suite.property("make floats within bounds", gen.float_in(-1.0, 2.0)) { x => expect(-1.0 <= x && x < 2.0).to(be_truthy()) }
+  suite.property("keep to sizes", gen.array_sized(gen.boolean(), 2, 4)) { xs => expect(xs.len()).to(be_between(2_i64, 4)) }
+  suite.property("choose among values", gen.one_of(["a", "b"])) { s => expect(["a", "b"]).to(contain(s)) }
+  suite.property("make valid text", gen.text()) { s => expect(s.chars().to_array().join("")).to(eq(s)) }
+  suite.property("make maps", gen.hash_map(gen.text(), gen.byte())) { map =>
+    expect(map.len()).to(eq(map.keys().count { _ => true }))
+  }
+  suite.property_opts("reach both ends", gen.constant(0), PropertyOptions { cases: 1, seed: 3_i64 }) { _ =>
+    seen: Array i64 := []
+    check_property(gen.int(), PropertyOptions { cases: 3000, seed: 3_i64 }) { n => seen.push(n) }!
+    expect(seen).to(contain_all([0, 9223372036854775807, -9223372036854775808]))
+  }
+
+  suite.it("refuse impossible bounds") { _ =>
+    expect({ => gen.int_in(3, 3) }).to(raise_error_with_message("gen.int_in: lo must be less than hi"))
+    expect({ => gen.array_sized(gen.int(), 2, 1) }).to(raise_error())
+  }
+}
+
+describe("tables") { suite =>
+  suite.it_each("doubles", [Doubling { of: 0, gives: 0 }, Doubling { of: -2, gives: -4 }]) { row =>
+    expect(row.of * 2).to(eq(row.gives))
+  }
+}
+
+describe("temporary directories") { suite =>
+  made: Array Path := []
+
+  suite.it("are empty and private to the example") { t =>
+    dir := t.temp_dir()
+    fs.write_text(dir / "a" / "b.txt", "x", fs.WriteOptions { create_dirs: true })!
+    expect(fs.read_dir(t.temp_dir())!.len()).to(eq(0))
+    made.push(dir)
+  }
+
+  suite.it("are gone afterwards") { _ =>
+    expect(made.len()).to(eq(1))
+    expect(made.any { dir => fs.exists(dir) }).to(be_false())
+  }
+}
+
+describe("snapshots") { suite =>
+  suite.it("equal the file") { t => expect("one\ntwo\n").to(t.match_snapshot("lines.txt")) }
+
+  suite.it("show the first line that differs") { t =>
+    expect({ => expect("one\nzwei\n").to(t.match_snapshot("lines.txt")) })
+      .to(raise_error_with_message("expected the text of tests/snapshots/lines.txt"))
+    expect("one\n").not_to(t.match_snapshot("lines.txt"))
+    expect("one\n").not_to(t.match_snapshot("missing.txt"))
+  }
+}

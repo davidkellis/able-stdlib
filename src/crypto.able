@@ -1,0 +1,48 @@
+package crypto
+
+## What the packages below share. Each does one job:
+##
+##   able.crypto.cipher       encrypt data under a key
+##   able.crypto.password     store passwords; keys from a passphrase
+##   able.crypto.ed25519      sign, and check signatures
+##   able.crypto.hmac         message authentication; compare secrets
+##   able.crypto.hkdf         several keys from one
+##   able.crypto.random       keys, tokens, unpredictable numbers
+##   able.crypto.sha256, sha512, sha3_256, sha3_512 (and md5, sha1 for old formats)
+
+import able.core.interfaces.{Error}
+import able.kernel.{Array, __able_String_from_builtin}
+
+## A key of the wrong length, or bytes that are not a key.
+struct InvalidKey {}
+
+## Data that was changed, or was not made with this key.
+struct NotAuthentic {}
+
+## Text or bytes that do not have the expected form.
+struct Malformed {}
+
+union CryptoErrorKind = InvalidKey | NotAuthentic | Malformed
+
+## The error of every `able.crypto` operation that can fail. It never holds
+## the key or the data.
+struct CryptoError {
+  kind: CryptoErrorKind,
+  message: String
+}
+
+impl Error for CryptoError {
+  fn message(self: Self) -> String { self.message }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+## What is encrypted, signed or compared: bytes, or text that counts as its UTF-8.
+union Data = Array u8 | String
+
+## The bytes of `data`.
+fn bytes_of(data: Data) -> Array u8 {
+  data match {
+    case bytes: Array u8 => bytes,
+    case text: String => __able_String_from_builtin(text)
+  }
+}

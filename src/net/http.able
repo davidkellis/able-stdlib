@@ -4,13 +4,21 @@ package http
 ## by the host (`Client`; JVM java.net.http.HttpClient, Go net/http, so
 ## HTTPS works) and a small server written in Able over `able.net`
 ## (`Server`, `Router`; see http_server.able for its limits).
+##
+## This file has the messages. http_values.able reads typed parameters,
+## http_form.able forms and uploads, http_cookie.able cookies;
+## http_stream.able sends bodies piece by piece, http_files.able files, and
+## http_compress.able compresses. docs/http.md shows them together.
 
 import able.kernel.{Array, __able_String_from_builtin}
 import able.collections.array
+import able.collections.hash_map
+import able.collections.hash_map.{HashMap}
 import able.core.interfaces.{Error}
 import able.core.iteration.{Iterable, Iterator}
 import able.json
 import able.json.{FromJson, ToJson}
+import able.io.path.{Path}
 import able.text.string.{String}
 import able.net.{NetStream, SocketAddr}
 import able.net.url.{Url}
@@ -20,12 +28,15 @@ struct ConnectionFailed {}
 struct TimedOut {}
 struct MalformedMessage {}
 struct TooLarge {}
+## The request is not as the handler needs it.
+struct BadRequest {}
 struct Other {}
 
 ## Why an HTTP exchange failed: a URL the client cannot use, no connection,
 ## a timeout, a message that breaks HTTP/1.1 syntax, a message over the
-## server's size limits, or anything else the host reports.
-union HttpErrorKind = InvalidUrl | ConnectionFailed | TimedOut | MalformedMessage | TooLarge | Other
+## server's size limits, a request that a handler cannot use, or anything else
+## the host reports.
+union HttpErrorKind = InvalidUrl | ConnectionFailed | TimedOut | MalformedMessage | TooLarge | BadRequest | Other
 
 ## The error of every `able.net.http` operation.
 struct HttpError {
@@ -37,6 +48,14 @@ impl Error for HttpError {
   fn message(self: Self) -> String { self.message }
   fn cause(self: Self) -> ?Error { nil }
 }
+
+private fn bad_request(message: String) -> HttpError { HttpError { kind: BadRequest {}, message } }
+
+## What answers requests. A returned or raised error becomes a response too: 400
+## with its message for an HttpError of kind BadRequest, which is what the
+## methods of Request return, 413 for TooLarge, and otherwise a 500 that does not
+## tell the client more.
+type Handler = Request -> !Response
 
 private fn http_error_kind(name: String) -> HttpErrorKind {
   name match {
@@ -148,14 +167,26 @@ struct Request {
   method: String,
   target: String,
   headers: Headers,
+  ## Empty for a multipart form, which `form` and `each_part` read as it arrives.
   body: Array u8,
-  remote_addr: ?SocketAddr
+  remote_addr: ?SocketAddr,
+  ## Parts of the path that a Router found, decoded; see `param`.
+  params: HashMap String String,
+  form_state: FormState
 }
 
 methods Request {
   ## A request with no headers and an empty body.
   fn new(method: String, target: String) -> Request {
-    Request { method, target, headers: Headers.new(), body: Array.new(), remote_addr: nil }
+    Request {
+      method,
+      target,
+      headers: Headers.new(),
+      body: Array.new(),
+      remote_addr: nil,
+      params: HashMap.new(),
+      form_state: FormState { unread: nil, form: nil, uploads: nil }
+    }
   }
 
   ## A GET request for `url`.
@@ -211,12 +242,18 @@ methods Request {
     }
   }
 
-  ## The body as UTF-8 text.
-  fn body_text(self: Self) -> !String { utf8_text(self.body) }
+  ## The body as UTF-8 text, or an HttpError of kind BadRequest.
+  fn body_text(self: Self) -> !String { utf8_text(self.body) or { error => bad_request(error.message()) } }
 
-  ## The JSON in the body as a T: `body_json<User>()!`. For a document of any
-  ## shape use `json.parse(body_text()!)`.
-  fn body_json<T: FromJson>(self: Self) -> !T { json.decode<T>(self.body_text()!) }
+  ## The JSON in the body as a T: `body_json<User>()!`. JSON that is malformed or
+  ## no T is an HttpError of kind BadRequest. For a document of any shape use
+  ## `json.parse(body_text()!)`.
+  fn body_json<T: FromJson>(self: Self) -> !T {
+    json.decode<T>(self.body_text()!) match {
+      case error: Error => bad_request(error.message()),
+      case value: T => value
+    }
+  }
 }
 
 ## A connection that has left HTTP after the answer 101 Switching Protocols.
@@ -236,24 +273,24 @@ struct Response {
   status: i32,
   headers: Headers,
   body: Array u8,
+  ## Sent instead of `body`; see `Response.stream`.
+  streamed: ?StreamedBody,
   on_upgrade: ?(Upgraded -> void)
 }
 
 methods Response {
   ## A response with `status`, no headers and an empty body.
-  fn new(status: i32) -> Response { Response { status, headers: Headers.new(), body: Array.new(), on_upgrade: nil } }
+  fn new(status: i32) -> Response { Response { status, headers: Headers.new(), body: Array.new(), streamed: nil, on_upgrade: nil } }
 
   ## A `text/plain; charset=utf-8` response.
   fn text(status: i32, body: String) -> Response {
-    response := Response { status, headers: Headers.new(), body: __able_String_from_builtin(body), on_upgrade: nil }
-    response.headers.add("Content-Type", "text/plain; charset=utf-8")
-    response
+    Response.bytes(status, __able_String_from_builtin(body), "text/plain; charset=utf-8")
   }
 
   ## A response carrying `body`, labelled `content_type`.
   fn bytes(status: i32, body: Array u8, content_type: String) -> Response {
-    response := Response { status, headers: Headers.new(), body, on_upgrade: nil }
-    response.headers.add("Content-Type", content_type)
+    response := Response.new(status).header("Content-Type", content_type)
+    response.body = body
     response
   }
 
@@ -271,6 +308,13 @@ methods Response {
 
   ## 404 Not Found with a short text body.
   fn not_found() -> Response { Response.text(404, "not found") }
+
+  ## Sends the client to `location`, a URL or a path, which it then gets: the
+  ## usual answer to a form. Other statuses are 301 (for good), 302, 307 and 308
+  ## (as 302 and 301, but with the same method and body).
+  fn redirect(location: String, status: ?i32) -> Response {
+    Response.new(status or { 303 }).header("Location", location)
+  }
 
   ## Adds a header field and returns this response.
   fn header(self: Self, name: String, value: String) -> Response {
@@ -317,6 +361,8 @@ fn reason_phrase(status: i32) -> String {
     case 413 => "Content Too Large",
     case 414 => "URI Too Long",
     case 415 => "Unsupported Media Type",
+    case 416 => "Range Not Satisfiable",
+    case 422 => "Unprocessable Content",
     case 426 => "Upgrade Required",
     case 429 => "Too Many Requests",
     case 431 => "Request Header Fields Too Large",

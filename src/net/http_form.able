@@ -1,0 +1,376 @@
+package http
+
+## Forms: `application/x-www-form-urlencoded`, and `multipart/form-data`, which
+## carries files. Files go from the connection to the disk, never whole into
+## memory.
+
+import able.collections.array
+import able.collections.hash_map
+import able.core.interfaces.{Index}
+import able.fs
+import able.fs.{File}
+import able.io
+import able.io.{BytesReader, Reader}
+import able.io.path.{Path}
+import able.io.temp
+import able.kernel.{Array, __able_String_from_builtin}
+import able.net.url.{QueryParam, parse_query}
+import able.text.string
+import able.text.string.{StringBuilder}
+
+## A form that was sent: its fields in order, and the files with it.
+struct Form {
+  fields: Array QueryParam,
+  uploads: Array Upload
+}
+
+## A file that came with a form, until the request is answered. Keep it with
+## `save_as`.
+struct Upload {
+  ## The name of the form's field.
+  name: String,
+  ## What the client calls the file, without directories. Another client may use
+  ## the same name or a surprising one, so do not store the file under it.
+  filename: String,
+  ## What the client says it is; it may be wrong.
+  content_type: String,
+  size: i64,
+  ## Where the file is meanwhile.
+  path: Path
+}
+
+## One part of a multipart form, a field or a file, whose contents can be read
+## once. `text` reads that of a field.
+struct Part {
+  name: String,
+  filename: ?String,
+  content_type: String,
+  scanner: PartScanner
+}
+
+private struct FormState {
+  ## The body of a multipart form that nobody has read yet.
+  unread: ?Reader,
+  form: ?Form,
+  ## The directory of the uploads.
+  uploads: ?Path
+}
+
+## How much the texts of a multipart form may have together, and the head of
+## one part.
+private MAX_TEXTS := 1048576_i64
+private MAX_PART_HEAD := 16384_i64
+private MAX_PARTS := 1000_i64
+
+private SEMICOLON := 59_u8
+private EQUALS := 61_u8
+private QUOTE := 34_u8
+private BACKSLASH := 92_u8
+
+methods Form {
+  ## The value of the first field called `name`, or nil.
+  fn get(self: Self, name: String) -> ?String { self.fields.find { field => field.name == name }?.value }
+
+  ## The values of all fields called `name`, such as those of several ticked boxes.
+  fn get_all(self: Self, name: String) -> Array String {
+    self.fields.lazy().filter { field => field.name == name }.map { field => field.value }.to_array()
+  }
+
+  ## The value of `name` as a T: `form.value<i64>("amount")!`. One that is
+  ## missing or no T is an HttpError of kind BadRequest.
+  fn value<T: FromParam>(self: Self, name: String) -> !T { read_value(name, self.required(name)!) }
+
+  ## The value of `name`, `usual` when it is missing or empty, as a field that
+  ## nobody filled in is.
+  fn value_or<T: FromParam>(self: Self, name: String, usual: T) -> !T {
+    text := self.get(name) or { "" }
+    if text == "" { usual } else { read_value(name, text) }
+  }
+
+  ## The first file of the field `name`, or nil when none was chosen.
+  fn upload(self: Self, name: String) -> ?Upload { self.uploads.find { upload => upload.name == name } }
+
+  private fn required(self: Self, name: String) -> !String {
+    self.get(name) or { bad_request(`"${name}" is missing in the form`) }
+  }
+}
+
+## `form["name"]!` is the value of a field; a missing one is an HttpError of kind
+## BadRequest.
+impl Index String String for Form {
+  fn get(self: Self, name: String) -> !String { self.required(name) }
+}
+
+methods Upload {
+  ## Moves the file to `path`, replacing what is there.
+  fn save_as(self: Self, path: Path | String) -> !void {
+    ## Another disk needs a copy; the first file goes when the request is answered.
+    fs.rename(self.path, path) or { fs.copy_file(self.path, path, fs.CopyOptions { overwrite: true })! }
+    void
+  }
+
+  fn read_bytes(self: Self) -> !Array u8 { fs.read_bytes(self.path) }
+}
+
+methods Request {
+  ## The form in the body. Its files are in temporary ones until the request is
+  ## answered. A body that is no form is an HttpError of kind BadRequest, and one
+  ## over the limits of `ServerOptions` of kind TooLarge.
+  fn form(self: Self) -> !Form {
+    if known: Form = self.form_state.form { return known }
+    form := if media_type(self) == "application/x-www-form-urlencoded" {
+      fields := parse_query(self.body_text()!) or { error => return bad_request(error.message()) }
+      Form { fields, uploads: [] }
+    } else {
+      self.multipart_form()!
+    }
+    self.form_state.form = form
+    form
+  }
+
+  ## Runs `visit` with each part of a multipart form in turn, while it arrives:
+  ## for files that should go somewhere else than to the disk. Each Part is a
+  ## Reader of its contents; what `visit` does not read is skipped. A form can be
+  ## read once, by this or by `form`.
+  fn each_part(self: Self, visit: Part -> !void) -> !void {
+    source := self.form_state.unread or { BytesReader.new(self.body) }
+    self.form_state.unread = nil
+    scanner := PartScanner.new(source, boundary_of(self)!)
+    count := 0
+    loop {
+      scanner.next_part() match {
+        case nil => { return void },
+        case error: Error => { return error },
+        case part: Part => {
+          count += 1
+          if count > MAX_PARTS { return too_large("the form has too many parts") }
+          visit(part)!
+        }
+      }
+    }
+  }
+
+  ## Removes the files of `form`. A Server does this once it has answered.
+  fn discard_uploads(self: Self) -> void {
+    if dir: Path = self.form_state.uploads { fs.remove_all(dir) or {} }
+    self.form_state.uploads = nil
+  }
+
+  private fn multipart_form(self: Self) -> !Form {
+    form := Form { fields: [], uploads: [] }
+    room := MAX_TEXTS
+    self.each_part { part =>
+      part.filename match {
+        case nil => {
+          text := part.text_within(room)!
+          room -= text.len_bytes()
+          form.fields.push(QueryParam { name: part.name, value: text })
+        },
+        case filename: String => {
+          path := self.uploads_dir()! / `${form.uploads.len()}`
+          size := save(part, path)!
+          ## A field for a file sends an empty name when none was chosen.
+          if filename != "" { form.uploads.push(Upload { name: part.name, filename, content_type: part.content_type, size, path }) }
+        }
+      }
+      void
+    }!
+    form
+  }
+
+  private fn uploads_dir(self: Self) -> !Path {
+    if known: Path = self.form_state.uploads { return known }
+    dir := temp.dir()!
+    self.form_state.uploads = dir
+    dir
+  }
+}
+
+methods Part {
+  ## The contents as a text of at most 1 MiB.
+  fn text(self: Self) -> !String { self.text_within(MAX_TEXTS) }
+
+  private fn text_within(self: Self, limit: i64) -> !String {
+    bytes: Array u8 := []
+    while self.scanner.read(bytes, 65536)! > 0 {
+      if bytes.len() > limit { return too_large("the texts of the form are too long") }
+    }
+    utf8_text(bytes) or { bad_request(`"${self.name}" is not valid UTF-8`) }
+  }
+}
+
+impl Reader for Part {
+  fn read(self: Self, into: Array u8, max: i64) -> !i64 { self.scanner.read(into, max) }
+}
+
+private fn save(part: Part, path: Path) -> !i64 {
+  file := File.create(path)!
+  do { io.copy(part, file)! } ensure { file.close()! }
+}
+
+private fn too_large(message: String) -> HttpError { HttpError { kind: TooLarge {}, message } }
+
+private fn media_type(request: Request) -> String {
+  header_lower(request.headers, "Content-Type").split(";").read_slot(0).trim()
+}
+
+private fn boundary_of(request: Request) -> !String {
+  if media_type(request) != "multipart/form-data" { return bad_request("the body is not a form") }
+  field_parameter(request.headers.get("Content-Type") or { "" }, "boundary") match {
+    case boundary: String if boundary != "" && boundary.len_bytes() <= 70 => boundary,
+    case _ => bad_request("the form has no boundary")
+  }
+}
+
+## The value of `name` in a field such as `form-data; name="a"; filename="b.txt"`.
+private fn field_parameter(field: String, name: String) -> ?String {
+  bytes := field.bytes().to_array()
+  position := bytes.index_of(SEMICOLON) or { return nil }
+  while position < bytes.len() {
+    position += 1
+    key := StringBuilder.new()
+    while position < bytes.len() && bytes.read_slot(position) != EQUALS && bytes.read_slot(position) != SEMICOLON {
+      key.push_byte(bytes.read_slot(position))
+      position += 1
+    }
+    position += 1
+    value := StringBuilder.new()
+    if bytes.get(position) == QUOTE {
+      position += 1
+      while position < bytes.len() && bytes.read_slot(position) != QUOTE {
+        ## Only a quote is escaped: some clients send `C:\file.txt` as it is.
+        if bytes.read_slot(position) == BACKSLASH && bytes.get(position + 1) == QUOTE { position += 1 }
+        value.push_byte(bytes.read_slot(position))
+        position += 1
+      }
+      while position < bytes.len() && bytes.read_slot(position) != SEMICOLON { position += 1 }
+    } else {
+      while position < bytes.len() && bytes.read_slot(position) != SEMICOLON {
+        value.push_byte(bytes.read_slot(position))
+        position += 1
+      }
+    }
+    if (key.finish() or { return nil }).trim().to_lower() == name { return (value.finish() or { return nil }).trim() }
+  }
+  nil
+}
+
+## ---- Taking a multipart body apart ----
+
+private struct PartScanner {
+  source: Reader,
+  ## The line end before a boundary belongs to it.
+  delimiter: Array u8,
+  buffer: Array u8,
+  start: i64,
+  ## No delimiter begins between `start` and here.
+  clear: i64,
+  ## The delimiter after the current part was reached and skipped.
+  at_end_of_part: bool
+}
+
+methods PartScanner {
+  private fn new(source: Reader, boundary: String) -> PartScanner {
+    PartScanner {
+      source,
+      delimiter: __able_String_from_builtin(`\r\n--${boundary}`),
+      ## So that the first boundary, which may be the very beginning, looks like the others.
+      buffer: [13_u8, 10],
+      start: 0,
+      clear: 0,
+      at_end_of_part: false
+    }
+  }
+
+  ## Skips the rest of the current part, or what precedes the first one.
+  private fn next_part(self: Self) -> !(?Part) {
+    skipped: Array u8 := []
+    while self.read(skipped, 65536)! > 0 { skipped.clear() }
+    self.at_end_of_part = false
+    if self.line()!.starts_with("--") { return nil }
+    disposition := ""
+    content_type := "application/octet-stream"
+    size := 0_i64
+    loop {
+      line := self.line()!
+      if line == "" { break }
+      size += line.len_bytes()
+      if size > MAX_PART_HEAD { return too_large("the head of a part of the form is too long") }
+      [name, value] := line.split_limit(":", 2) else { return bad_request("a part of the form has a malformed head") }
+      name.trim().to_lower() match {
+        case "content-disposition" => { disposition = value },
+        case "content-type" => { content_type = value.trim() },
+        case _ => {}
+      }
+    }
+    name := field_parameter(disposition, "name") or { return bad_request("a part of the form has no name") }
+    filename := field_parameter(disposition, "filename") match { case nil => nil, case given: String => base_name(given) }
+    Part { name: unescaped(name), filename, content_type, scanner: self }
+  }
+
+  ## Bytes of the current part, 0 at its end.
+  private fn read(self: Self, into: Array u8, max: i64) -> !i64 {
+    if self.at_end_of_part || max <= 0 { return 0 }
+    while self.clear == self.start {
+      if self.start + self.delimiter.len() <= self.buffer.len() && self.may_be_delimiter(self.start) {
+        self.start += self.delimiter.len()
+        self.clear = self.start
+        self.at_end_of_part = true
+        return 0
+      }
+      while self.clear < self.buffer.len() && !self.may_be_delimiter(self.clear) { self.clear += 1 }
+      if self.clear == self.start && !self.fill()! { return bad_request("the form ends too early") }
+    }
+    count := if self.clear - self.start < max { self.clear - self.start } else { max }
+    into.push_all(self.buffer.slice(self.start, self.start + count)!!)
+    self.start += count
+    count
+  }
+
+  ## Whether the bytes at `at`, as far as they have arrived, begin a delimiter.
+  private fn may_be_delimiter(self: Self, at: i64) -> bool {
+    index := 0_i64
+    while index < self.delimiter.len() && at + index < self.buffer.len() {
+      if self.buffer.read_slot(at + index) != self.delimiter.read_slot(index) { return false }
+      index += 1
+    }
+    true
+  }
+
+  private fn fill(self: Self) -> !bool {
+    if self.start > 65536 {
+      self.buffer = self.buffer.drop(self.start)
+      self.clear -= self.start
+      self.start = 0
+    }
+    self.source.read(self.buffer, 65536)! > 0
+  }
+
+  ## The next line of a head, without its end.
+  private fn line(self: Self) -> !String {
+    scanned := self.start
+    loop {
+      while scanned < self.buffer.len() {
+        if self.buffer.read_slot(scanned) == 10 {
+          text := bytes_text(self.buffer, self.start, scanned)
+          self.start = scanned + 1
+          self.clear = self.start
+          return text.trim_end()
+        }
+        scanned += 1
+      }
+      if scanned - self.start > MAX_PART_HEAD { return too_large("the head of a part of the form is too long") }
+      behind := scanned - self.start
+      if !self.fill()! { return bad_request("the form ends too early") }
+      scanned = self.start + behind
+    }
+  }
+}
+
+## Browsers write a quote and line ends in names as percent escapes.
+private fn unescaped(name: String) -> String { name.replace("%22", "\"").replace("%0D", "\r").replace("%0A", "\n") }
+
+private fn base_name(filename: String) -> String {
+  name := unescaped(filename).replace("\\", "/").split("/").last() or { "" }
+  if name == "." || name == ".." { "" } else { name }
+}

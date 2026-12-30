@@ -127,10 +127,10 @@ fn main() -> !void {
   router := Router.new()
     .get("/greet") { request =>
       name := request.query_param("name") or { "world" }
-      Response.json(200, ["hello", name]) or { Response.new(500) }
+      Response.json(200, ["hello", name])
     }
     .get("/files/*") { request => Response.text(200, `you asked for ${request.path()}`) }
-  server := Server.bind(SocketAddr.localhost(0)) { request => router.handle(request) }!
+  server := Server.bind(SocketAddr.localhost(0), router.handler())!
   spawn { server.serve() }
 
   base := `http://localhost:${server.local_addr().port}`
@@ -151,7 +151,8 @@ you asked for /files/a.txt
 `Response.json` and `body_json` also take types of your own; see
 [json](json.md). A response of any status is a `Response`; an `HttpError` means that there was
 none. Create one `Client` and share it: it keeps connections open. Time limits
-and redirects are in `ClientOptions`, limits for requests in `ServerOptions`.
+and redirects are in `ClientOptions`, limits for requests in `ServerOptions`. [http](http.md) shows what applications need
+besides: parameters, forms, cookies, files, streams.
 
 **HTTPS.** The client speaks it for `https` URLs and checks the server as
 `TlsStream.connect` does. A server needs an identity and is otherwise the same:
@@ -204,7 +205,7 @@ fn main() -> !void {
       void
     }
   }
-  server := Server.bind(SocketAddr.localhost(0)) { request => router.handle(request) }!
+  server := Server.bind(SocketAddr.localhost(0), router.handler())!
   spawn { server.serve() }
 
   socket := WebSocket.connect(`ws://localhost:${server.local_addr().port}/shout`)!

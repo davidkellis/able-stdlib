@@ -1,0 +1,98 @@
+package http
+
+## Cookies: small texts that a browser keeps for a server.
+
+import able.collections.array
+import able.encoding.url
+import able.text.string
+import able.time.{Duration}
+
+## Sent only with requests that a page of the same site makes.
+struct Strict {}
+
+## Sent also when somebody follows a link to this site, but not with forms and
+## scripts of other sites.
+struct Lax {}
+
+## Sent with every request, also from other sites.
+struct AnySite {}
+
+union SameSite = Strict | Lax | AnySite
+
+## A cookie to set. Change what `Cookie.new` gives:
+## `Cookie { ...Cookie.new("session", id), secure: true, max_age: Duration.from_days(30) }`.
+struct Cookie {
+  name: String,
+  ## Any text. It is percent-encoded on the way, and `Request.cookie` decodes it.
+  value: String,
+  ## Only for paths below this one; "/" by default, which is all.
+  path: String,
+  ## Also for the subdomains of this one; nil means only this host.
+  domain: ?String,
+  ## How long the browser keeps it; nil means until it is closed.
+  max_age: ?Duration,
+  ## Only over https. False by default; use true wherever the site has https.
+  secure: bool,
+  ## Hidden from scripts in the page. True by default.
+  http_only: bool,
+  ## `Lax` by default.
+  same_site: SameSite
+}
+
+methods Cookie {
+  fn new(name: String, value: String) -> Cookie {
+    Cookie { name, value, path: "/", domain: nil, max_age: nil, secure: false, http_only: true, same_site: Lax }
+  }
+
+  ## The value of a Set-Cookie field.
+  private fn to_field(self: Self) -> String {
+    if !is_token(self.name) { raise RangeError { message: `"${self.name}" cannot be the name of a cookie` } }
+    same_site := self.same_site match { case Strict => "Strict", case Lax => "Lax", case AnySite => "None" }
+    ## Browsers refuse SameSite=None without Secure.
+    secure := self.secure || self.same_site == AnySite
+    [
+      `${self.name}=${url.encode(self.value)}`,
+      `Path=${self.path}`,
+      self.domain match { case nil => "", case domain: String => `Domain=${domain}` },
+      self.max_age match { case nil => "", case age: Duration => `Max-Age=${age.as_secs()}` },
+      if secure { "Secure" } else { "" },
+      if self.http_only { "HttpOnly" } else { "" },
+      `SameSite=${same_site}`
+    ].lazy().filter { part => part != "" }.join("; ")
+  }
+}
+
+methods Request {
+  ## The value of the cookie `name` that the browser sent.
+  fn cookie(self: Self, name: String) -> ?String {
+    for field in self.headers.get_all("Cookie") {
+      for pair in field.split(";") {
+        [found, value] := pair.trim().split_limit("=", 2) else { continue }
+        if found == name { return url.decode(unquoted(value)) or { value } }
+      }
+    }
+    nil
+  }
+}
+
+methods Response {
+  ## Has the browser keep `cookie`, and returns this response.
+  fn set_cookie(self: Self, cookie: Cookie) -> Response { self.header("Set-Cookie", cookie.to_field()) }
+
+  ## Has the browser forget the cookie `name`, and returns this response. One
+  ## that was set with another path or domain is removed with
+  ## `set_cookie(Cookie { ...cookie, max_age: Duration.from_secs(0) })`.
+  fn delete_cookie(self: Self, name: String) -> Response {
+    self.set_cookie(Cookie { ...Cookie.new(name, ""), max_age: Duration.from_secs(0) })
+  }
+}
+
+private fn unquoted(value: String) -> String {
+  if value.len_bytes() < 2 || !value.starts_with("\"") || !value.ends_with("\"") { return value }
+  value.substring_bytes(1, value.len_bytes() - 2) or { value }
+}
+
+## A name of a header field or cookie.
+private fn is_token(text: String) -> bool {
+  text != "" && text.chars().all { c => c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(`${c}`) }
+}

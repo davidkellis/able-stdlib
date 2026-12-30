@@ -1,0 +1,102 @@
+package signals
+
+## Requests of the operating system or the user to end the program.
+## `signals.wait()` waits for one; `signals.listen()` gives a channel of them,
+## for programs that also wait for other things.
+
+import able.concurrency.{Channel}
+import able.core.interfaces.{Display}
+
+## Ctrl-C in the terminal (SIGINT).
+struct Interrupt {}
+
+## The usual request to end: `kill`, a service manager or a container that
+## stops (SIGTERM).
+struct Terminate {}
+
+union Signal = Interrupt | Terminate
+
+impl Display for Interrupt { fn to_string(self: Self) -> String { "interrupt" } }
+impl Display for Terminate { fn to_string(self: Self) -> String { "terminate" } }
+
+## Waits until the program is asked to end. While it waits, the request does not
+## end the program; before and afterwards, it does.
+fn wait() -> Signal {
+  signals := listen()
+  signals.receive()!! ensure { signals.close() }
+}
+
+## A channel of the signals that arrive from now on. They no longer end the
+## program, until the channel is closed. Every channel gets every signal.
+fn listen() -> Channel Signal {
+  signals: Channel Signal := Channel.new(16)
+  inbox := signals_open()
+  spawn { pass_on(inbox, signals) }
+  signals
+}
+
+private fn pass_on(inbox: IoHandle, signals: Channel Signal) -> void {
+  loop {
+    name := signals_next(inbox)
+    do {
+      signals.send(if name == "INT" { Interrupt } else { Terminate })
+    } rescue {
+      ## The channel is closed, so the signal has its usual effect again.
+      case _ => {
+        signals_close(inbox, name)
+        break
+      }
+    }
+  }
+}
+
+prelude java {
+  final class AbleSignals {
+    private static final java.util.List<AbleSignals> OPEN = new java.util.ArrayList<>();
+    private static final java.util.Map<String, sun.misc.SignalHandler> USUAL = new java.util.HashMap<>();
+
+    private final java.util.concurrent.LinkedBlockingQueue<String> names = new java.util.concurrent.LinkedBlockingQueue<>();
+
+    static AbleSignals open() {
+      synchronized (OPEN) {
+        AbleSignals inbox = new AbleSignals();
+        OPEN.add(inbox);
+        if (OPEN.size() == 1) {
+          for (String name : new String[] {"INT", "TERM"})
+            USUAL.put(name, sun.misc.Signal.handle(new sun.misc.Signal(name), AbleSignals::deliver));
+        }
+        return inbox;
+      }
+    }
+
+    private static void deliver(sun.misc.Signal signal) {
+      synchronized (OPEN) {
+        for (AbleSignals inbox : OPEN) inbox.names.add(signal.getName());
+      }
+    }
+
+    String next() {
+      for (;;) {
+        try { return names.take(); }
+        catch (InterruptedException ignored) { }
+      }
+    }
+
+    // The signal that found the channel closed is raised again if nobody else got it.
+    void close(String name) {
+      synchronized (OPEN) {
+        OPEN.remove(this);
+        if (!OPEN.isEmpty()) return;
+        USUAL.forEach((usual, handler) -> sun.misc.Signal.handle(new sun.misc.Signal(usual), handler));
+        USUAL.clear();
+      }
+      sun.misc.Signal.raise(new sun.misc.Signal(name));
+    }
+  }
+}
+
+private extern java fn signals_open() -> IoHandle { return AbleSignals.open(); }
+
+private extern java fn signals_next(inbox: IoHandle) -> String { return ((AbleSignals) inbox).next(); }
+
+private extern java fn signals_close(inbox: IoHandle, name: String) -> void { ((AbleSignals) inbox).close(name); }

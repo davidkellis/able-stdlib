@@ -1,0 +1,136 @@
+package cipher
+
+## Encryption that also detects changes (authenticated encryption): AES-GCM
+## and ChaCha20-Poly1305 (RFC 8439), from the host library.
+##
+## Both need a nonce that is never used twice under one key; a repeated one
+## gives the data away. `encrypt` therefore makes it, 96 random bits, and puts
+## it in front of the result, where `decrypt` finds it. Random nonces are safe
+## for 2^32 messages per key; before that, take a new key.
+
+import able.collections.array
+import able.core.interfaces.{Display}
+import able.crypto.{Data, CryptoError, InvalidKey, NotAuthentic, bytes_of}
+import able.crypto.random
+import able.kernel.{Array}
+import able.text.string.{String}
+
+prelude java {
+final class AbleCipher {
+  private static final int NONCE = 12;
+  private static final int TAG = 16;
+
+  static byte[] seal(boolean aes, byte[] key, byte[] nonce, byte[] data, byte[] context) {
+    try {
+      javax.crypto.Cipher cipher = cipher(aes, true, key, nonce);
+      cipher.updateAAD(context);
+      byte[] sealed = new byte[Math.addExact(NONCE + TAG, data.length)];
+      System.arraycopy(nonce, 0, sealed, 0, NONCE);
+      cipher.doFinal(data, 0, data.length, sealed, NONCE);
+      return sealed;
+    } catch (java.security.GeneralSecurityException error) {
+      throw new IllegalStateException(error);
+    }
+  }
+
+  /** The data, or null when it is not authentic. */
+  static byte[] open(boolean aes, byte[] key, byte[] sealed, byte[] context) {
+    if (sealed.length < NONCE + TAG) return null;
+    try {
+      javax.crypto.Cipher cipher = cipher(aes, false, key, java.util.Arrays.copyOf(sealed, NONCE));
+      cipher.updateAAD(context);
+      return cipher.doFinal(sealed, NONCE, sealed.length - NONCE);
+    } catch (javax.crypto.AEADBadTagException error) {
+      return null;
+    } catch (java.security.GeneralSecurityException error) {
+      throw new IllegalStateException(error);
+    }
+  }
+
+  private static javax.crypto.Cipher cipher(boolean aes, boolean encrypts, byte[] key, byte[] nonce)
+      throws java.security.GeneralSecurityException {
+    javax.crypto.Cipher cipher = javax.crypto.Cipher.getInstance(aes ? "AES/GCM/NoPadding" : "ChaCha20-Poly1305");
+    java.security.spec.AlgorithmParameterSpec parameters = aes
+      ? new javax.crypto.spec.GCMParameterSpec(8 * TAG, nonce)
+      : new javax.crypto.spec.IvParameterSpec(nonce);
+    cipher.init(
+      encrypts ? javax.crypto.Cipher.ENCRYPT_MODE : javax.crypto.Cipher.DECRYPT_MODE,
+      new javax.crypto.spec.SecretKeySpec(key, aes ? "AES" : "ChaCha20"),
+      parameters);
+    return cipher;
+  }
+}
+}
+
+private extern java fn seal(aes: bool, key: Array u8, nonce: Array u8, data: Array u8, context: Array u8) -> Array u8 {
+  return AbleCipher.seal(aes, key, nonce, data, context);
+}
+
+private extern java fn open_sealed(aes: bool, key: Array u8, sealed: Array u8, context: Array u8) -> ?Array u8 {
+  return AbleCipher.open(aes, key, sealed, context);
+}
+
+private NONCE_BYTES := 12_i64
+
+private struct AesGcm {}
+private struct ChaCha20Poly1305 {}
+private union CipherAlgorithm = AesGcm | ChaCha20Poly1305
+
+## An algorithm and its key. Any task may use it.
+struct Cipher {
+  algorithm: CipherAlgorithm,
+  key: Array u8
+}
+
+## A random key of 32 bytes, which fits both ciphers.
+fn new_key() -> Array u8 { random.bytes(32) }
+
+methods Cipher {
+  ## AES-GCM under a key of 32 bytes (AES-256); 16 and 24 are accepted too.
+  ## The usual choice, and the faster one on current processors.
+  fn aes_gcm(key: Array u8) -> !Cipher {
+    if ![16_i64, 24, 32].contains(key.len()) { return invalid_key("16, 24 or 32", key) }
+    Cipher { algorithm: AesGcm, key: key.clone_shallow() }
+  }
+
+  ## ChaCha20-Poly1305 under a key of 32 bytes.
+  fn chacha20_poly1305(key: Array u8) -> !Cipher {
+    if key.len() != 32 { return invalid_key("32", key) }
+    Cipher { algorithm: ChaCha20Poly1305, key: key.clone_shallow() }
+  }
+
+  ## `data` encrypted: a new nonce (12 bytes), the encrypted bytes, and a tag
+  ## (16 bytes). `context` is not part of the result, but `decrypt` succeeds only
+  ## with the same one: name the record that the data belongs to, and it cannot
+  ## be moved to another. O(n).
+  fn encrypt(self: Self, data: Data, context: ?Data) -> Array u8 {
+    seal(self.is_aes(), self.key, random.bytes(NONCE_BYTES), bytes_of(data), bytes_of(context or { "" }))
+  }
+
+  ## The data that `encrypt` was given. A CryptoError of kind NotAuthentic
+  ## when `sealed` was changed or was made with another key or context. O(n).
+  fn decrypt(self: Self, sealed: Array u8, context: ?Data) -> !Array u8 {
+    open_sealed(self.is_aes(), self.key, sealed, bytes_of(context or { "" })) or {
+      CryptoError {
+        kind: NotAuthentic,
+        message: "cannot decrypt: the data was changed, or encrypted with another key or context"
+      }
+    }
+  }
+
+  ## `decrypt` for data that was a String.
+  fn decrypt_text(self: Self, sealed: Array u8, context: ?Data) -> !String {
+    String.from_bytes(self.decrypt(sealed, context)!)
+  }
+
+  private fn is_aes(self: Self) -> bool { self.algorithm == AesGcm }
+}
+
+## Without the key, so that it does not end up in a log.
+impl Display for Cipher {
+  fn to_string(self: Self) -> String { if self.is_aes() { "Cipher(AES-GCM)" } else { "Cipher(ChaCha20-Poly1305)" } }
+}
+
+private fn invalid_key(expected: String, key: Array u8) -> CryptoError {
+  CryptoError { kind: InvalidKey, message: `the key must have ${expected} bytes, not ${key.len()}` }
+}

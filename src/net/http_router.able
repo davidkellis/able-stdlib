@@ -1,64 +1,99 @@
 package http
 
-import able.kernel.{Array, __able_String_from_builtin}
 import able.collections.array
-import able.text.string.{String}
+import able.collections.hash_map
+import able.collections.hash_map.{HashMap}
+import able.encoding.url
+import able.kernel.{Array}
+import able.text.string
 
 ## One routing rule: requests whose method equals `method` ("*" matches
-## any) and whose path equals `path` (or, for a path ending in "/*",
-## starts with the part before "*").
+## any) and whose path matches `path`.
 struct Route {
   method: String,
   path: String,
-  handler: Request -> Response
+  handler: Handler
 }
 
-## Dispatches requests to handlers by method and path. Mutable: the
-## registration methods add a route and return the router, for chaining.
-## Routes are tried in registration order, so register specific paths
-## before prefixes. A path with no route gives 404; a path whose routes
-## all name other methods gives 405 with an Allow header. Dispatch is O(r)
-## in the number of routes.
+## Dispatches requests to handlers by method and path. In the path of a route,
+## `:name` stands for one part, and a `*` at the end for the rest;
+## `request.param` has what they stood for. Mutable: the registration methods add
+## a route and return the router, for chaining. Routes are tried in registration
+## order, so register specific paths before general ones. A path with no route
+## gives 404; a path whose routes all name other methods gives 405 with an Allow
+## header. Dispatch is O(r) in the number of routes.
 ##
 ## ```able
 ## router := Router.new()
-##   .get("/hello") { req => Response.text(200, "hi") }
-##   .post("/items/*") { req => create(req) }
-## server := Server.bind(SocketAddr.localhost(8080)) { req => router.handle(req) }!!
+##   .get("/notes/:id") { request => Response.json(200, find(request.param<i64>("id")!)!) }
+##   .post("/notes") { request => Response.json(201, add(request.body_json<Note>()!)) }
+## server := Server.bind(SocketAddr.localhost(8080), router.handler())!
 ## ```
 struct Router {
-  routes: Array Route
+  routes: Array Route,
+  layers: Array (Handler -> Handler)
 }
 
 methods Router {
   ## A router with no routes.
-  fn new() -> Router { Router { routes: Array.new() } }
+  fn new() -> Router { Router { routes: [], layers: [] } }
 
   ## Routes `method` requests for `path` to `handler`.
-  fn route(self: Self, method: String, path: String, handler: Request -> Response) -> Router {
+  fn route(self: Self, method: String, path: String, handler: Handler) -> Router {
     self.routes.push(Route { method, path, handler })
     self
   }
 
   ## Routes GET (and HEAD) requests for `path`.
-  fn get(self: Self, path: String, handler: Request -> Response) -> Router { self.route("GET", path, handler) }
+  fn get(self: Self, path: String, handler: Handler) -> Router { self.route("GET", path, handler) }
 
   ## Routes POST requests for `path`.
-  fn post(self: Self, path: String, handler: Request -> Response) -> Router { self.route("POST", path, handler) }
+  fn post(self: Self, path: String, handler: Handler) -> Router { self.route("POST", path, handler) }
 
   ## Routes PUT requests for `path`.
-  fn put(self: Self, path: String, handler: Request -> Response) -> Router { self.route("PUT", path, handler) }
+  fn put(self: Self, path: String, handler: Handler) -> Router { self.route("PUT", path, handler) }
 
   ## Routes DELETE requests for `path`.
-  fn delete(self: Self, path: String, handler: Request -> Response) -> Router { self.route("DELETE", path, handler) }
+  fn delete(self: Self, path: String, handler: Handler) -> Router { self.route("DELETE", path, handler) }
 
-  ## The response of the first matching route, 405 or 404.
-  fn handle(self: Self, request: Request) -> Response {
+  ## Routes PATCH requests for `path`.
+  fn patch(self: Self, path: String, handler: Handler) -> Router { self.route("PATCH", path, handler) }
+
+  ## Adds the routes of `router` with `prefix` before their paths:
+  ## `.mount("/admin", admin_routes.use(only_admins))`.
+  fn mount(self: Self, prefix: String, router: Router) -> Router {
+    for { method, path, handler } in router.routes { self.route(method, prefix + path, router.with_layers(handler)) }
+    self
+  }
+
+  ## Puts `layer` around the handling of every request of this router, including
+  ## those without a route: `.use(compressed)`. A layer takes a handler and
+  ## returns one that does something before or after it. The first layer added
+  ## is the outermost.
+  fn use(self: Self, layer: Handler -> Handler) -> Router {
+    self.layers.push(layer)
+    self
+  }
+
+  ## This router as the handler of a Server.
+  fn handler(self: Self) -> Handler { self.with_layers { request => self.dispatch(request) } }
+
+  ## The response to `request`, also when its handler fails; for tests.
+  fn handle(self: Self, request: Request) -> Response { answer(self.handler(), request) { _ => {} } }
+
+  private fn with_layers(self: Self, handler: Handler) -> Handler {
+    layered := handler
+    for index in 0...self.layers.len() { layered = (self.layers.read_slot(self.layers.len() - 1 - index))(layered) }
+    layered
+  }
+
+  private fn dispatch(self: Self, request: Request) -> !Response {
     path := request.path()
-    allowed: Array String := Array.new()
+    allowed: Array String := []
     for route in self.routes {
-      if path_matches(route.path, path) {
+      if params: HashMap String String = match_path(route.path, path) {
         if route.method == "*" || route.method == request.method || (route.method == "GET" && request.method == "HEAD") {
+          request.params = params
           return (route.handler)(request)
         }
         allowed.push(route.method)
@@ -69,17 +104,61 @@ methods Router {
   }
 }
 
-private fn path_matches(pattern: String, path: String) -> bool {
-  if pattern == path { return true }
-  wanted := __able_String_from_builtin(pattern)
-  count := wanted.len()
-  if count == 0 || wanted.read_slot(count - 1) != 42_u8 { return false }
-  actual := __able_String_from_builtin(path)
-  if actual.len() < count - 1 { return false }
-  index := 0
-  while index < count - 1 {
-    if wanted.read_slot(index) != actual.read_slot(index) { return false }
-    index = index + 1
+## The response of `handler`, or the one that its error becomes. `report` gets
+## errors that are not the client's.
+private fn answer(handler: Handler, request: Request, report: Error -> void) -> Response {
+  error: Error := do {
+    handler(request) match {
+      case response: Response => { return response },
+      case error: Error => error
+    }
+  } rescue { case error: Error => error }
+  http_error := error match {
+    case known: HttpError => known,
+    ## An error that was raised carries the one given to `raise` in `value`.
+    case _ => error.value match? { case known: HttpError => known }
   }
-  true
+  http_error match {
+    case { kind: BadRequest, message }: HttpError => Response.text(400, message),
+    case { kind: TooLarge, message }: HttpError => Response.text(413, message),
+    case _ => {
+      report(error)
+      Response.text(500, "internal server error")
+    }
+  }
+}
+
+## What the parameters of `pattern` stand for in `path`, or nil when it does not
+## match. Parts are decoded after the path was split, so that a `%2F` stays in
+## its part; one that cannot be decoded raises an HttpError of kind BadRequest.
+private fn match_path(pattern: String, path: String) -> ?HashMap String String {
+  params: HashMap String String := HashMap.new()
+  if pattern == path { return params }
+  wanted := pattern.split("/")
+  given := path.split("/")
+  open_end := pattern.ends_with("*")
+  if given.len() < wanted.len() || (given.len() > wanted.len() && !open_end) { return nil }
+  index := 0
+  while index < wanted.len() {
+    part := wanted.read_slot(index)
+    if open_end && index == wanted.len() - 1 {
+      rest := given.drop(index).join("/")
+      tail := rest.strip_prefix(part.strip_suffix("*") or { "" }) match {
+        case nil => { return nil },
+        case tail: String => tail
+      }
+      params["*"] = decoded_part(tail)
+    } elsif part.starts_with(":") {
+      if given.read_slot(index) == "" { return nil }
+      params[part.strip_prefix(":") or { "" }] = decoded_part(given.read_slot(index))
+    } elsif part != given.read_slot(index) {
+      return nil
+    }
+    index += 1
+  }
+  params
+}
+
+private fn decoded_part(text: String) -> String {
+  url.decode(text) or { error => raise bad_request(`malformed path: ${error.message()}`) }
 }

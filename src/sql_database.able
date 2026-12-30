@@ -52,8 +52,8 @@ methods Database {
   ## - `sqlite:notes.db`, `sqlite:/var/lib/notes.db`: a file, which is made
   ##   when it is missing. A Path does as well: `Database.open(dir / "a.db")`.
   ## - `sqlite::memory:`: a database in memory, gone when it is closed.
-  ## - `postgres://user:password@host:5432/name`: a PostgreSQL server, without
-  ##   encryption.
+  ## - `postgres://user:password@host:5432/name`: a PostgreSQL server; encrypted
+  ##   when it can, see docs/sql.md for `?sslmode=`.
   ##
   ## Connects once, so that a wrong name or password is an error here.
   fn open(url: Path | String, options: ?DatabaseOptions) -> !Database {

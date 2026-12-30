@@ -1,0 +1,215 @@
+package property
+
+## Property tests: a statement that holds for all values of a generator is
+## tried with many of them. When one fails, simpler ones are tried until none
+## fails any more, and the simplest is reported (`suite.property` of `able.spec`).
+
+import able.collections.array
+import able.core.interfaces.{Default}
+import able.kernel.{Array}
+import able.numbers.parse
+import able.os
+import able.random.{Random}
+import able.spec.assertions.{AssertionError}
+import able.spec.gen.{Choices, Gen, Part, Unsuitable}
+import able.spec.outcome.{failure_of}
+import able.test.protocol.{Failure}
+import able.text.string
+
+## How many values are tried, and the seed they come from; nil takes a new one
+## each time. The environment variable ABLE_TEST_SEED goes before both.
+struct PropertyOptions {
+  cases: i64,
+  seed: ?i64
+}
+
+impl Default for PropertyOptions {
+  fn default() -> PropertyOptions { PropertyOptions { cases: 100, seed: nil } }
+}
+
+private SEED_VARIABLE := "ABLE_TEST_SEED"
+private SHRINK_RUNS := 2000_i64
+private NEARBY := 10_i64
+
+## Tries `holds` with values of `inputs`; an AssertionError about the
+## simplest value found for which it fails.
+fn check_property<T>(inputs: Gen T, options: PropertyOptions, holds: T -> !void) -> !void {
+  seed := chosen_seed(options)!
+  random := Random.seeded(seed)
+  passed := 0_i64
+  unsuitable := 0_i64
+  while passed < options.cases {
+    attempt(inputs, Choices.at_random(random), holds) match {
+      case Passed => { passed += 1 },
+      case NoValue => {
+        unsuitable += 1
+        if unsuitable > options.cases { return Unsuitable }
+      },
+      case found: Counterexample => { return report(inputs, simplest(inputs, found, holds), seed) }
+    }
+  }
+  void
+}
+
+private fn chosen_seed(options: PropertyOptions) -> !i64 {
+  text := os.env(SEED_VARIABLE) or {
+    return options.seed or { Random.from_entropy().int_in(0, 1_000_000_000) }
+  }
+  i64.parse(text)
+}
+
+private struct Passed {}
+
+## The generator found nothing that its filter accepts.
+private struct NoValue {}
+
+private struct Counterexample { choices: Choices, failure: Failure }
+
+private union Attempt = Passed | NoValue | Counterexample
+
+private fn attempt<T>(inputs: Gen T, choices: Choices, holds: T -> !void) -> Attempt {
+  value := do { choices.draw(inputs) } rescue { case _: Unsuitable => { return NoValue } }
+  failure_of { => holds(value) } match {
+    case nil => Passed,
+    case failure: Failure => Counterexample { choices, failure }
+  }
+}
+
+## The value is made anew, since the test may have changed the one it got.
+private fn report<T>(inputs: Gen T, found: Counterexample, seed: i64) -> AssertionError {
+  { choices, failure } := found
+  details := failure.details match { case nil => "", case text: String => `${text}; ` }
+  AssertionError {
+    message: `${failure.message}, for ${shown(Choices.again(choices.made).draw(inputs))}`,
+    details: `${details}${SEED_VARIABLE}=${seed} repeats it`,
+    location: failure.location
+  }
+}
+
+private fn shown<T>(value: T) -> String {
+  value match {
+    case text: String => `"${text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")}"`,
+    case _ => `${value}`
+  }
+}
+
+## ---- Simplifying ----
+
+private struct Search T {
+  inputs: Gen T,
+  holds: T -> !void,
+  best: Counterexample,
+  runs: i64
+}
+
+private fn simplest<T>(inputs: Gen T, found: Counterexample, holds: T -> !void) -> Counterexample {
+  search := Search { inputs, holds, best: found, runs: 0 }
+  loop {
+    before := search.best
+    search.leave_out_parts()
+    search.lower_choices()
+    if same(search.best, before) { break }
+  }
+  search.best
+}
+
+methods Search T {
+  private fn made(self: Self) -> Array u64 { self.best.choices.made }
+
+  ## Takes over `made` if it fails too and is simpler.
+  private fn accepts(self: Self, made: Array u64) -> bool {
+    if self.runs == SHRINK_RUNS { return false }
+    self.runs += 1
+    attempt(self.inputs, Choices.again(made), self.holds) match {
+      case found: Counterexample if is_simpler(found.choices.made, self.made()) => {
+        self.best = found
+        true
+      },
+      case _ => false
+    }
+  }
+
+  private fn leave_out_parts(self: Self) -> void {
+    index := self.best.choices.parts.len() - 1
+    while index >= 0 {
+      if { start, end } := self.best.choices.parts.get(index) {
+        self.accepts(self.made().take(start).chain(self.made().drop(end)))
+      }
+      index -= 1
+    }
+  }
+
+  ## Each choice by itself, then together with the equal ones of its range: two
+  ## equal elements may have to stay equal.
+  private fn lower_choices(self: Self) -> void {
+    index := 0_i64
+    while index < self.made().len() {
+      self.lower([index])
+      twins := self.twins(index)
+      if twins.len() > 1 { self.lower(twins) }
+      index += 1
+    }
+  }
+
+  private fn twins(self: Self, index: i64) -> Array i64 {
+    { made, limits } := self.best.choices
+    (index...made.len()).lazy()
+      .filter { at => made.get(at) == made.get(index) && limits.get(at) == limits.get(index) }
+      .to_array()
+  }
+
+  ## Lowers the equal choices at `places` as far as the property still fails.
+  ## A filter may leave out some numbers, so one round may not find the least.
+  private fn lower(self: Self, places: Array i64) -> void {
+    failing := self.made().get(places.read_slot(0)) or { return }
+    if failing == 0 || self.accepts(self.with_choices(places, 0)) { return }
+    loop {
+      lower := self.a_little_lower(places, self.least_failing(places, failing))
+      if lower == failing { break }
+      failing = lower
+    }
+  }
+
+  ## `failing`, or a lower number that fails: the lowest of its 63 shifts that
+  ## does, and from there by bisection.
+  private fn least_failing(self: Self, places: Array i64, failing: u64) -> u64 {
+    passing := 0_u64
+    for shift in (1..63).lazy().map { n => 64 - n } {
+      shifted := failing .>> shift
+      if shifted > passing {
+        if self.accepts(self.with_choices(places, shifted)) {
+          failing = shifted
+          break
+        }
+        passing = shifted
+      }
+    }
+    while failing - passing > 1 {
+      middle := passing + (failing - passing) // 2
+      if self.accepts(self.with_choices(places, middle)) { failing = middle } else { passing = middle }
+    }
+    failing
+  }
+
+  private fn a_little_lower(self: Self, places: Array i64, failing: u64) -> u64 {
+    (1..NEARBY).lazy()
+      .filter { step => (step as u64) < failing }
+      .map { step => failing - (step as u64) }
+      .find { number => self.accepts(self.with_choices(places, number)) } or { failing }
+  }
+
+  private fn with_choices(self: Self, places: Array i64, value: u64) -> Array u64 {
+    changed := self.made().clone_shallow()
+    for place in places { if place < changed.len() { changed.write_slot(place, value) } }
+    changed
+  }
+}
+
+## Fewer choices, or as many of which the first that differs is less.
+private fn is_simpler(made: Array u64, than: Array u64) -> bool {
+  if made.len() != than.len() { return made.len() < than.len() }
+  made.lazy().zip(than).find { pair => pair.first != pair.second } match {
+    case nil => false,
+    case { first, second } => first < second
+  }
+}

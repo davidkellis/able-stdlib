@@ -1,0 +1,34 @@
+package hkdf
+
+## Keys derived from a secret (HKDF, RFC 5869, with SHA-256). The secret must
+## itself be unpredictable: a key, or what a key exchange agreed on. For
+## something a person typed use `able.crypto.password.derive_key`.
+
+import able.collections.array
+import able.core.errors.{RangeError}
+import able.crypto.{Data, bytes_of}
+import able.crypto.hmac
+import able.kernel.{Array}
+
+private HASH_BYTES := 32_i64
+
+## `length` bytes (at most 8160) for the use that `purpose` names: another
+## purpose gives an unrelated key, so one secret serves many.
+## `hkdf.derive_key(secret, "session cookies", 32)`. `salt` is an optional random
+## value, not secret, that sets this derivation apart from others of the same
+## secret. Raises RangeError for a length out of range. O(length).
+fn derive_key(secret: Array u8, purpose: Data, length: i64, salt: ?Array u8) -> Array u8 {
+  if length < 0 || length > 255 * HASH_BYTES {
+    raise RangeError { message: `hkdf.derive_key: length ${length} is not between 0 and ${255 * HASH_BYTES}` }
+  }
+  key := hmac.sha256(salt or { [] }, secret)
+  info := bytes_of(purpose)
+  output: Array u8 := []
+  block: Array u8 := []
+  while output.len() < length {
+    count := output.len() // HASH_BYTES + 1
+    block = hmac.sha256(key, block.chain(info).chain([count as u8]))
+    output.push_all(block)
+  }
+  output.slice(0, length)!!
+}

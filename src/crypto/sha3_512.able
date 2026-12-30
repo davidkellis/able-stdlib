@@ -1,0 +1,40 @@
+package sha3_512
+
+## SHA3-512 digests (FIPS 202; 64 bytes) of byte arrays and strings, from the
+## host library. SHA-2 (`able.crypto.sha512`) is as sound and more widely
+## used; take SHA-3 where a format asks for it. Every function is O(n) in the
+## input length. Hex text is lowercase.
+
+import able.kernel.{Array}
+
+prelude java {
+final class AbleSha3_512 {
+  static byte[] digest(byte[] input) {
+    try {
+      return java.security.MessageDigest.getInstance("SHA3-512").digest(input);
+    } catch (java.security.NoSuchAlgorithmException error) {
+      throw new IllegalStateException(error);
+    }
+  }
+}
+}
+
+## The 64-byte digest of `bytes`.
+extern java fn digest(bytes: Array u8) -> Array u8 {
+  return AbleSha3_512.digest(bytes);
+}
+
+## The digest of the UTF-8 bytes of `value`.
+extern java fn digest_string(value: String) -> Array u8 {
+  return AbleSha3_512.digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+}
+
+## The digest of `bytes` as lowercase hex.
+extern java fn hex(bytes: Array u8) -> String {
+  return java.util.HexFormat.of().formatHex(AbleSha3_512.digest(bytes));
+}
+
+## The digest of the UTF-8 bytes of `value` as lowercase hex.
+extern java fn hex_string(value: String) -> String {
+  return java.util.HexFormat.of().formatHex(AbleSha3_512.digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+}

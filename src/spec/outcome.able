@@ -1,0 +1,33 @@
+package outcome
+
+## How a block of a test ended.
+
+import able.core.interfaces.{Error}
+import able.spec.assertions.{AssertionError}
+import able.test.protocol.{Failure}
+
+## Runs `block`. A returned Error fails it exactly as a raised one does (spec
+## §17.3); an AssertionError keeps its details. nil when nothing went wrong.
+fn failure_of(block: () -> !void) -> ?Failure {
+  error: ?Error := do {
+    block() match { case error: Error => error, case _ => nil }
+  } rescue {
+    case error: Error => error
+  }
+  error?.describe_failure()
+}
+
+private fn describe_failure(error: Error) -> Failure {
+  assertion_in(error) match {
+    case { message, details, location } => Failure { message, details, location },
+    case nil => Failure { message: error.message(), details: nil, location: nil }
+  }
+}
+
+## An error that was raised carries the one given to `raise` in `value`.
+private fn assertion_in(error: Error) -> ?AssertionError {
+  error match {
+    case assertion: AssertionError => assertion,
+    case _ => error.value match? { case assertion: AssertionError => assertion }
+  }
+}
