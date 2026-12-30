@@ -1,0 +1,95 @@
+package counter_specs
+
+import able.collections.array
+import able.collections.counter.{Counter}
+import able.collections.union_find.{UnionFind}
+import able.spec.*
+import able.text.string
+
+fn letters(text: String) -> Counter char { Counter.from(text.chars()) }
+
+describe("Counter") { suite =>
+  suite.module_path("collections/counter")
+
+  suite.it("counts, and knows what it has not seen") { _ =>
+    found := letters("mississippi")
+    expect(`${found}`).to(eq("{i: 4, s: 4, p: 2, m: 1}"))
+    expect(found.get('s')).to(eq(4_i64))
+    expect(found.get('x')).to(eq(0_i64))
+    expect(`${found.len()} ${found.total()} ${found.contains('m')} ${found.contains('x')}`).to(eq("4 11 true false"))
+  }
+
+  suite.it("lists the commonest first, ties by first sight") { _ =>
+    found := letters("bbaacddd")
+    expect(found.most_common(3).map { entry => entry.key }.join("")).to(eq("dba"))
+    expect(found.most_common().len()).to(eq(4_i64))
+    expect(found.most_common(0).is_empty()).to(be_truthy())
+  }
+
+  suite.it("adds and takes away") { _ =>
+    stock: Counter String := Counter.new()
+    stock.add("pen", 5)
+    stock.add("ink")
+    stock.add("pen", -2)
+    stock.add("ink", -1)
+    stock.add("cap", -1)
+    expect(`${stock}`).to(eq("{pen: 3}"))
+    stock.add_all(["cap", "pen"])
+    expect(`${stock}`).to(eq("{pen: 4, cap: 1}"))
+    stock.clear()
+    expect(stock.is_empty()).to(be_truthy())
+  }
+
+  suite.it("combines counters") { _ =>
+    left := letters("aabc")
+    right := letters("abbd")
+    expect(`${left + right}`).to(eq("{a: 3, b: 3, c: 1, d: 1}"))
+    expect(`${left - right}`).to(eq("{a: 1, c: 1}"))
+    expect(`${left}`).to(eq("{a: 2, b: 1, c: 1}"))
+    expect(letters("abca") == left).to(be_truthy())
+    expect(letters("abc") == left).to(eq(false))
+    left.merge(right)
+    expect(left.get('b')).to(eq(3_i64))
+  }
+
+  suite.it("collects from an iterator") { _ =>
+    sizes: Counter i64 := ["a", "bb", "c"].lazy().map { word => word.len_bytes() }.collect()
+    expect(`${sizes}`).to(eq("{1: 2, 2: 1}"))
+  }
+}
+
+describe("UnionFind") { suite =>
+  suite.module_path("collections/union_find")
+
+  suite.it("joins groups") { _ =>
+    links: UnionFind String := UnionFind.new()
+    expect(links.union("ann", "bob")).to(be_truthy())
+    expect(links.union("cid", "dan")).to(be_truthy())
+    expect(links.connected("ann", "dan")).to(eq(false))
+    expect(links.union("bob", "cid")).to(be_truthy())
+    expect(links.union("dan", "ann")).to(eq(false))
+    expect(links.connected("ann", "dan")).to(be_truthy())
+    expect(links.add("eve")).to(be_truthy())
+    expect(links.add("ann")).to(eq(false))
+    expect(`${links.len()} ${links.group_count()} ${links.group_size("bob")} ${links.group_size("eve")}`).to(eq("5 2 4 1"))
+    expect(links.groups()).to(eq([["ann", "bob", "cid", "dan"], ["eve"]]))
+  }
+
+  suite.it("takes an unknown item for a group of its own") { _ =>
+    links: UnionFind i64 := UnionFind.from([1_i64, 2])
+    expect(links.connected(7, 7)).to(be_truthy())
+    expect(links.connected(1, 7)).to(eq(false))
+    expect(links.group_size(7)).to(eq(1_i64))
+    expect(links.contains(7)).to(eq(false))
+    expect(links.to_array()).to(eq([1_i64, 2]))
+  }
+
+  suite.it("holds long chains") { _ =>
+    links: UnionFind i64 := UnionFind.from(0...10_000_i64)
+    for n in 2...10_000_i64 { links.union(n, n - 2) }
+    expect(links.group_count()).to(eq(2_i64))
+    expect(links.connected(0, 9_998)).to(be_truthy())
+    expect(links.connected(0, 9_999)).to(eq(false))
+    expect(links.group_size(1)).to(eq(5_000_i64))
+  }
+}

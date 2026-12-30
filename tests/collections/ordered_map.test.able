@@ -1,0 +1,182 @@
+package ordered_map_specs
+
+import able.collections.array
+import able.collections.hash_set.{HashSet}
+import able.collections.lru_cache.{LruCache}
+import able.collections.map.{Map, MapEntry}
+import able.collections.ordered_map.{OrderedMap}
+import able.random.{Random}
+import able.spec.*
+
+fn abc() -> OrderedMap String i64 {
+  map: OrderedMap String i64 := OrderedMap.new()
+  for { first, second } in ["a", "b", "c"].zip([1_i64, 2, 3]) { map.set(first, second) }
+  map
+}
+
+fn tally<M: Map String i64>(map: M, words: Array String) -> void {
+  for word in words { map.update(word) { count => (count or { 0 }) + 1 } }
+}
+
+describe("OrderedMap") { suite =>
+  suite.module_path("collections/ordered_map")
+
+  suite.it("keeps the order of first setting") { _ =>
+    map := abc()
+    map.set("a", 10)
+    map.set("d", 4)
+    expect(`${map}`).to(eq("{a: 10, b: 2, c: 3, d: 4}"))
+    expect(map.keys().to_array()).to(eq(["a", "b", "c", "d"]))
+    expect(map.values().to_array()).to(eq([10_i64, 2, 3, 4]))
+    expect(map.reversed().map { entry => entry.key }.join("")).to(eq("dcba"))
+  }
+
+  suite.it("puts a removed key at the end when it returns") { _ =>
+    map := abc()
+    expect(map.remove("b")).to(eq(2_i64))
+    expect(map.remove("b")).to(be_nil())
+    map.set("b", 5)
+    expect(`${map} ${map.len()}`).to(eq("{a: 1, c: 3, b: 5} 3"))
+  }
+
+  suite.it("gives and takes both ends") { _ =>
+    map := abc()
+    expect(map.first()!!.key + map.last()!!.key).to(eq("ac"))
+    expect(map.pop_first()!!.value).to(eq(1_i64))
+    expect(map.pop_last()!!.value).to(eq(3_i64))
+    expect(map.pop_last()!!.value).to(eq(2_i64))
+    expect(map.pop_last()).to(be_nil())
+    expect(map.first()).to(be_nil())
+    expect(map.is_empty()).to(be_truthy())
+    map.set("z", 1)
+    expect(`${map}`).to(eq("{z: 1}"))
+  }
+
+  suite.it("moves entries") { _ =>
+    map := abc()
+    expect(map.move_to_first("c")).to(eq(3_i64))
+    expect(`${map}`).to(eq("{c: 3, a: 1, b: 2}"))
+    map.move_to_first("c")
+    map.move_to_last("b")
+    map.move_to_last("c")
+    map.set_last("a", 7)
+    map.set_last("d", 8)
+    expect(`${map}`).to(eq("{b: 2, c: 3, a: 7, d: 8}"))
+    expect(map.move_to_last("x")).to(be_nil())
+  }
+
+  suite.it("compares and hashes with the order") { _ =>
+    map := abc()
+    other := OrderedMap.from(map)
+    expect(map == other).to(be_truthy())
+    other.move_to_last("a")
+    expect(map == other).to(eq(false))
+    seen: HashSet (OrderedMap String i64) := HashSet.from([map, abc(), other])
+    expect(seen.len()).to(eq(2_i64))
+    copy := map.clone()
+    copy.clear()
+    expect(`${copy.len()} ${map.len()}`).to(eq("0 3"))
+  }
+
+  suite.it("is a Map") { _ =>
+    map: OrderedMap String i64 := OrderedMap.new()
+    tally(map, ["b", "a", "b"])
+    expect(`${map}`).to(eq("{b: 2, a: 1}"))
+    map["c"] = 9
+    expect(map["c"]!).to(eq(9_i64))
+    expect(map["x"]).to(fail_with("key x is not in the map"))
+    map.retain { entry => entry.value > 1 }
+    expect(`${map}`).to(eq("{b: 2, c: 9}"))
+    expect(map.get_or("x", 5)).to(eq(5_i64))
+    collected: OrderedMap String i64 := map.collect()
+    expect(collected == map).to(be_truthy())
+  }
+
+  suite.it("lets the visited entry be removed") { _ =>
+    map := abc()
+    for { key, value } in map { if value != 2 { map.remove(key) } }
+    expect(`${map}`).to(eq("{b: 2}"))
+  }
+
+  suite.it("agrees with a plain array of entries") { _ =>
+    random := Random.seeded(5)
+    map: OrderedMap i64 i64 := OrderedMap.new()
+    model: Array (MapEntry i64 i64) := []
+    for step in 1..3000_i64 {
+      key := random.int_in(0, 40)
+      at := model.position { entry => entry.key == key }
+      random.int_in(0, 5) match {
+        case 0 => {
+          map.remove(key)
+          if index: i64 = at { model.remove_at(index)! }
+        },
+        case 1 => {
+          map.move_to_first(key)
+          if index: i64 = at { model.insert(0, model.remove_at(index)!)! }
+        },
+        case 2 => {
+          map.set_last(key, step)
+          if index: i64 = at { model.remove_at(index)! }
+          model.push(MapEntry { key, value: step })
+        },
+        case 3 => {
+          map.pop_last()
+          model.pop()
+        },
+        case _ => {
+          map.set(key, step)
+          entry := MapEntry { key, value: step }
+          if index: i64 = at { model.set(index, entry)! } else { model.push(entry) }
+        }
+      }
+    }
+    shown := model.map { entry => `${entry.key}: ${entry.value}` }.join(", ")
+    expect(`${map}`).to(eq(`{${shown}}`))
+    expect(map.reversed().map { entry => entry.key }.to_array()).to(eq(OrderedMap.from(map.reversed()).keys().to_array()))
+  }
+}
+
+fn keys(cache: LruCache String i64) -> String { cache.lazy().map { entry => entry.key }.join("") }
+
+describe("LruCache") { suite =>
+  suite.module_path("collections/lru_cache")
+
+  suite.it("drops the least recently used entry") { _ =>
+    cache: LruCache String i64 := LruCache.new(3)
+    for { key, value } in abc() { cache.set(key, value) }
+    expect(cache.get("a")).to(eq(1_i64))
+    cache.set("d", 4)
+    expect(keys(cache)).to(eq("cad"))
+    expect(cache.get("b")).to(be_nil())
+    cache.set("c", 30)
+    cache.set("e", 5)
+    expect(keys(cache)).to(eq("dce"))
+    expect(cache.len()).to(eq(3_i64))
+  }
+
+  suite.it("can be looked at without using it") { _ =>
+    cache: LruCache String i64 := LruCache.new(2)
+    cache.set("a", 1)
+    cache.set("b", 2)
+    expect(cache.peek("a")).to(eq(1_i64))
+    expect(cache.contains("a")).to(be_truthy())
+    cache.set("c", 3)
+    expect(keys(cache)).to(eq("bc"))
+    expect(cache.remove("b")).to(eq(2_i64))
+    expect(cache.peek("b")).to(be_nil())
+    cache.clear()
+    expect(cache.is_empty()).to(be_truthy())
+  }
+
+  suite.it("remembers what was computed") { _ =>
+    computed := 0
+    cache: LruCache i64 i64 := LruCache.new(2)
+    square := { n: i64 => cache.get_or_insert_with(n) { => computed += 1; n * n } }
+    expect([3_i64, 4, 3, 5, 3, 4].map(square)).to(eq([9_i64, 16, 9, 25, 9, 16]))
+    expect(computed).to(eq(4))
+  }
+
+  suite.it("needs room") { _ =>
+    expect({ => LruCache.new<String, i64>(0) }).to(raise_error_with_message("a cache needs room for at least 1 entry, not 0"))
+  }
+}

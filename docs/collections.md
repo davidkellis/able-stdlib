@@ -22,6 +22,10 @@ with the old one, which stays valid.
 | `Heap T` | mutable | smallest first, or as told to `new_with` (`pop`) | `T: Ord`, or none with `new_with` | priority queues, top-k |
 | `HashMap K V` | mutable | insertion (current JVM) | `K: Hash + Eq` | lookups by key |
 | `HashSet T` | mutable | insertion (current JVM) | `T: Hash + Eq` | membership, de-duplication |
+| `OrderedMap K V` | mutable | insertion, can be changed | `K: Hash + Eq` | a map whose order matters: move entries, take from either end |
+| `LruCache K V` | mutable | least recently used first | `K: Hash + Eq` | remembering the last `limit` results |
+| `Counter T` | mutable | insertion | `T: Hash + Eq` | how often each item occurs, the commonest first |
+| `UnionFind T` | mutable | insertion | `T: Hash + Eq` | groups that grow together: what is connected to what |
 | `BitSet` | mutable | ascending | small non-negative `i64` | dense integer sets |
 | `LazySeq T` | mutable cache | source order | - | memoizing an expensive or endless iterator |
 | `Vector T` | persistent | insertion (indexed) | - | an immutable Array; build with `VectorBuilder` |
@@ -216,6 +220,29 @@ counting idiom:
 counts.update(word) { n => (n or { 0 }) + 1 }
 ```
 
+Several values for one key need no type of their own:
+
+```able
+import able.collections.array
+import able.collections.hash_map.{HashMap}
+
+fn main() -> void {
+  tags: HashMap String (Array String) := HashMap.new()
+  for { first::tag, second::post } in ["able", "jvm", "able"].zip(["Intro", "Speed", "Types"]) {
+    tags.get_or_insert_with(tag) { => [] }.push(post)
+  }
+  print(tags.get_or("able", []))
+  print(tags.get_or("go", []))
+}
+```
+
+```
+[Intro, Types]
+[]
+```
+
+If the items are all there already, `posts.group_by { post => post.tag }` does it.
+
 PersistentMap is a CHAMP hash trie (compressed hash array mapped prefix
 trie): each node holds its own entries and its child nodes in separate
 arrays chosen by two 32-bit bitmaps over five bits of the key's 64-bit
@@ -242,6 +269,102 @@ and `PersistentMap.from(hash_map)` (both take any iterable of entries);
 `m.to_array()` and the other terminal operations come from `Iterable`.
 PersistentMap also implements `Clone` (itself, O(1)), `Default`, `Extend`
 (an entry), `PartialEq`/`Eq`, `Hash` and `Display` (`{k: v, ...}`).
+
+### OrderedMap, LruCache and Counter
+
+An `OrderedMap` is a hash map and a linked list: it promises the order of
+insertion, and can change it.
+
+```able
+import able.collections.lru_cache.{LruCache}
+import able.collections.ordered_map.{OrderedMap}
+
+fn main() -> void {
+  tabs: OrderedMap String i64 := OrderedMap.new()
+  for { index, value } in ["mail", "news", "docs"].lazy().enumerate() { tabs.set(value, index) }
+  tabs.move_to_first("docs")
+  tabs.set("mail", 7)
+  print(tabs)
+  print(tabs.pop_last()!!.key)
+
+  pages: LruCache String String := LruCache.new(2)
+  for name in ["a", "b", "a", "c"] { pages.get_or_insert_with(name) { => `page ${name}` } }
+  print(pages.contains("b"))
+}
+```
+
+```
+{docs: 2, mail: 7, news: 1}
+news
+false
+```
+
+| Operation | OrderedMap | LruCache |
+|---|---|---|
+| `get`, `set`, `remove`, `contains`, and the rest of `Map` | O(1) expected | O(1) expected; `get` and `set` make the key the most recently used |
+| `first`, `last`, `pop_first`, `pop_last` | O(1) expected | - |
+| `move_to_first`, `move_to_last`, `set_last` | O(1) expected | - |
+| `peek(k)` | - | O(1) expected, without using the key |
+| iteration | in order; `reversed()` backwards | from the least to the most recently used |
+
+A `Counter` counts. An item that it has not seen has the count 0:
+
+```able
+import able.collections.counter.{Counter}
+import able.text.string
+
+fn main() -> void {
+  words := Counter.from("the cat and the dog and the bird".split_whitespace())
+  for { key, value } in words.most_common(2) { print(`${value} ${key}`) }
+  print(`${words.get("cow")} cows, ${words.len()} different words of ${words.total()}`)
+
+  stock := Counter.from(["pen", "pen", "ink"])
+  sold := Counter.from(["pen", "ink"])
+  print(`${stock - sold} ${stock + sold}`)
+}
+```
+
+```
+3 the
+2 and
+0 cows, 5 different words of 8
+{pen: 1} {pen: 3, ink: 2}
+```
+
+`add(item)`, `add(item, times)`, `get` and `contains` take O(1) expected;
+`most_common` O(n log n). No count is ever negative: taking away the last
+occurrence removes the item. `merge` adds what another task has counted.
+
+Compared with a HashMap of `i64` keys (GraalVM, warmed), an OrderedMap of
+1000 entries takes 1.0 to 1.2 times as long for a `get`, an LruCache 1.5 to 1.7
+times, and a Counter as long as counting in the HashMap by hand. With 100,000
+entries memory decides: about 2.5 and 6 times for a random `get`, which then
+touches one and three more places.
+
+### UnionFind
+
+```able
+import able.collections.union_find.{UnionFind}
+
+fn main() -> void {
+  network: UnionFind String := UnionFind.new()
+  network.union("ann", "bob")
+  network.union("cid", "dan")
+  network.union("bob", "cid")
+  network.add("eve")
+  print(network.connected("ann", "dan"))
+  print(`${network.group_count()} groups: ${network.groups()}`)
+}
+```
+
+```
+true
+2 groups: [[ann, bob, cid, dan], [eve]]
+```
+
+`union`, `connected` and `group_size` take O(1) expected, amortized; `groups`
+O(n) expected. `union` returns false when the two were connected already, which
+is all that [Kruskal's algorithm](../examples/cabling.able) needs.
 
 ## Sets
 

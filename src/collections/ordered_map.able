@@ -1,0 +1,233 @@
+package ordered_map
+
+import able.collections.hash_map
+import able.collections.hash_map.{MissingKeyError}
+import able.collections.map.{Map, MapEntry}
+import able.core.interfaces.{Clone, Default, Display, Eq, Extend, Hash, Hasher, Index, IndexMut, PartialEq}
+import able.kernel.{HashMap}
+
+## A mutable hash map that promises to keep its entries in the order in which
+## their keys were first set, and can change that order: take from either
+## end, or move an entry to one. A key set again keeps its place. Two maps
+## are equal when they have equal entries in the same order.
+##
+## Each entry is in a hash map and in a linked list, so looking up, setting,
+## removing and moving take O(1) expected. While iterating, the entry just
+## visited may be removed; other changes leave the iteration's results
+## unspecified.
+struct OrderedMap K V where K: Hash + Eq {
+  nodes: HashMap K (OrderedNode K V),
+  front: ?OrderedNode K V,
+  back: ?OrderedNode K V
+}
+
+struct OrderedNode K V {
+  key: K,
+  value: V,
+  before: ?OrderedNode K V,
+  after: ?OrderedNode K V
+}
+
+methods OrderedMap K V where K: Hash + Eq {
+  ## An empty map. O(1).
+  fn new() -> OrderedMap K V { OrderedMap { nodes: HashMap.new(), front: nil, back: nil } }
+
+  ## A map of `entries` in their order. Of two with the same key the later
+  ## value counts, in the place of the earlier. O(n) expected.
+  fn from(entries: Iterable (MapEntry K V)) -> OrderedMap K V {
+    result: OrderedMap K V := OrderedMap.new()
+    for { key, value } in entries { result.set(key, value) }
+    result
+  }
+
+  ## O(1).
+  fn len(self: Self) -> i64 { self.nodes.len() }
+  ## O(1).
+  fn is_empty(self: Self) -> bool { self.nodes.is_empty() }
+  ## O(1) expected.
+  fn contains(self: Self, key: K) -> bool { self.nodes.contains(key) }
+  ## O(1) expected.
+  fn get(self: Self, key: K) -> ?V { self.nodes.get(key)?.value }
+
+  ## Stores `value` under `key`: in place if the key is there, else at the
+  ## end. O(1) expected, amortized.
+  fn set(self: Self, key: K, value: V) -> void {
+    self.nodes.get(key) match {
+      case node: OrderedNode K V => { node.value = value },
+      case nil => self.append(key, value)
+    }
+  }
+
+  ## Stores `value` under `key` at the end, also if the key was elsewhere.
+  ## O(1) expected, amortized.
+  fn set_last(self: Self, key: K, value: V) -> void {
+    self.nodes.get(key) match {
+      case node: OrderedNode K V => {
+        node.value = value
+        self.renew(node)
+      },
+      case nil => self.append(key, value)
+    }
+  }
+
+  ## Removes the key, returning its value if it was there. O(1) expected.
+  fn remove(self: Self, key: K) -> ?V {
+    node := self.nodes.remove(key)!
+    self.unlink(node)
+    node.value
+  }
+
+  ## O(capacity).
+  fn clear(self: Self) -> void {
+    self.nodes.clear()
+    self.front = nil
+    self.back = nil
+  }
+
+  ## The first entry. O(1).
+  fn first(self: Self) -> ?MapEntry K V { entry_of(self.front!) }
+  ## The last entry. O(1).
+  fn last(self: Self) -> ?MapEntry K V { entry_of(self.back!) }
+
+  ## Removes and returns the first entry. O(1) expected.
+  fn pop_first(self: Self) -> ?MapEntry K V { self.pop(self.front!) }
+  ## Removes and returns the last entry. O(1) expected.
+  fn pop_last(self: Self) -> ?MapEntry K V { self.pop(self.back!) }
+
+  ## Makes the entry of `key` the first one and returns its value; nil if
+  ## there is none. O(1) expected.
+  fn move_to_first(self: Self, key: K) -> ?V {
+    node := self.nodes.get(key)!
+    self.unlink(node)
+    self.link_first(node)
+    node.value
+  }
+
+  ## Makes the entry of `key` the last one and returns its value; nil if
+  ## there is none. O(1) expected.
+  fn move_to_last(self: Self, key: K) -> ?V {
+    node := self.nodes.get(key)!
+    self.renew(node)
+    node.value
+  }
+
+  ## The keys in order, lazily. O(1) per key.
+  fn keys(self: Self) -> (Iterator K) { self.iterator().map { entry => entry.key } }
+  ## The values in the order of their keys, lazily. O(1) per value.
+  fn values(self: Self) -> (Iterator V) { self.iterator().map { entry => entry.value } }
+  ## The entries from the last to the first, lazily. O(1) per entry.
+  fn reversed(self: Self) -> (Iterator (MapEntry K V)) { OrderedEntries { next_node: self.back, backwards: true } }
+
+  private fn append(self: Self, key: K, value: V) -> void {
+    node: OrderedNode K V := OrderedNode { key, value, before: nil, after: nil }
+    self.nodes.set(key, node)
+    self.link_last(node)
+  }
+
+  private fn renew(self: Self, node: OrderedNode K V) -> void {
+    self.unlink(node)
+    self.link_last(node)
+  }
+
+  private fn pop(self: Self, node: OrderedNode K V) -> MapEntry K V {
+    self.nodes.remove(node.key)
+    self.unlink(node)
+    entry_of(node)
+  }
+
+  private fn link_last(self: Self, node: OrderedNode K V) -> void {
+    node.before = self.back
+    node.after = nil
+    if tail: OrderedNode K V = self.back { tail.after = node } else { self.front = node }
+    self.back = node
+  }
+
+  private fn link_first(self: Self, node: OrderedNode K V) -> void {
+    node.before = nil
+    node.after = self.front
+    if head: OrderedNode K V = self.front { head.before = node } else { self.back = node }
+    self.front = node
+  }
+
+  ## The node keeps its own links, for an iterator that is on it.
+  private fn unlink(self: Self, node: OrderedNode K V) -> void {
+    if before: OrderedNode K V = node.before { before.after = node.after } else { self.front = node.after }
+    if after: OrderedNode K V = node.after { after.before = node.before } else { self.back = node.before }
+  }
+}
+
+private fn entry_of<K, V>(node: OrderedNode K V) -> MapEntry K V { MapEntry { key: node.key, value: node.value } }
+
+## Walks the list in one direction.
+struct OrderedEntries K V {
+  next_node: ?OrderedNode K V,
+  backwards: bool
+}
+
+impl Iterator (MapEntry K V) for OrderedEntries K V {
+  fn next(self: Self) -> MapEntry K V | IteratorEnd {
+    node := self.next_node or { return IteratorEnd {} }
+    self.next_node = if self.backwards { node.before } else { node.after }
+    entry_of(node)
+  }
+}
+
+impl Iterable (MapEntry K V) for OrderedMap K V where K: Hash + Eq {
+  fn iterator(self: Self) -> (Iterator (MapEntry K V)) { OrderedEntries { next_node: self.front, backwards: false } }
+}
+
+impl Map K V for OrderedMap K V where K: Hash + Eq {
+  fn get(self: Self, key: K) -> ?V { self.get(key) }
+  fn set(self: Self, key: K, value: V) -> void { self.set(key, value) }
+  fn remove(self: Self, key: K) -> ?V { self.remove(key) }
+  fn contains(self: Self, key: K) -> bool { self.contains(key) }
+  fn len(self: Self) -> i64 { self.len() }
+}
+
+impl Index K V for OrderedMap K V where K: Hash + Eq {
+  fn get(self: Self, key: K) -> !V { self.nodes.get(key)?.value or { MissingKeyError { key } } }
+}
+impl IndexMut K V for OrderedMap K V where K: Hash + Eq {
+  fn set(self: Self, key: K, value: V) -> !void { self.set(key, value) }
+}
+
+impl Default for OrderedMap K V where K: Hash + Eq { fn default() -> OrderedMap K V { OrderedMap.new() } }
+
+impl Extend (MapEntry K V) for OrderedMap K V where K: Hash + Eq {
+  fn extend(self: Self, entry: MapEntry K V) -> Self {
+    self.set(entry.key, entry.value)
+    self
+  }
+}
+
+## A map with its own order; keys and values are shared. O(n).
+impl Clone for OrderedMap K V where K: Hash + Eq { fn clone(self: Self) -> OrderedMap K V { OrderedMap.from(self) } }
+
+impl PartialEq (OrderedMap K V) for OrderedMap K V where K: Hash + Eq, V: PartialEq V {
+  fn eq(self: Self, other: OrderedMap K V) -> bool {
+    self.len() == other.len() && self.lazy().zip(other).all { pair => pair.first.key == pair.second.key && pair.first.value == pair.second.value }
+  }
+}
+impl Eq for OrderedMap K V where K: Hash + Eq, V: Eq {
+  fn eq(self: Self, other: Self) -> bool {
+    self.len() == other.len() && self.lazy().zip(other).all { pair => pair.first.key == pair.second.key && pair.first.value == pair.second.value }
+  }
+}
+
+impl Hash for OrderedMap K V where K: Hash + Eq, V: Hash {
+  fn hash(self: Self, hasher: Hasher) -> void {
+    self.len().hash(hasher)
+    for { key, value } in self {
+      key.hash(hasher)
+      value.hash(hasher)
+    }
+  }
+}
+
+## `{k: v, ...}`. O(n).
+impl Display for OrderedMap K V where K: Hash + Eq + Display, V: Display {
+  fn to_string(self: Self) -> String {
+    inside := self.lazy().map { entry => `${entry.key}: ${entry.value}` }.join(", ")
+    `{${inside}}`
+  }
+}

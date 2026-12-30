@@ -1,0 +1,123 @@
+package union_find
+
+import able.collections.array
+import able.collections.hash_map
+import able.core.interfaces.{Default, Eq, Hash}
+import able.kernel.{HashMap}
+
+## Items in groups that only ever grow together (a disjoint-set forest):
+## which computers can reach each other, which pixels belong to one shape.
+##
+##     links: UnionFind String := UnionFind.new()
+##     links.union("ann", "bob")
+##     links.union("bob", "cid")
+##     links.connected("ann", "cid")         ## true
+##
+## An item that has not been seen before is a group of its own. Every
+## operation on items takes O(1) expected, amortized (strictly O(a(n)), with
+## the inverse Ackermann function, below 5 for any size).
+struct UnionFind T where T: Hash + Eq {
+  indexes: HashMap T i64,
+  items: Array T,
+  ## The index of another item of the same group, up to the group's root,
+  ## which has its own.
+  parents: Array i64,
+  ## Of a root: how many items its group has.
+  sizes: Array i64,
+  groups_left: i64
+}
+
+methods UnionFind T where T: Hash + Eq {
+  ## No items. O(1).
+  fn new() -> UnionFind T { UnionFind { indexes: HashMap.new(), items: [], parents: [], sizes: [], groups_left: 0 } }
+
+  ## Each of `items` in a group of its own. O(n) expected.
+  fn from(items: Iterable T) -> UnionFind T {
+    result: UnionFind T := UnionFind.new()
+    for item in items { result.add(item) }
+    result
+  }
+
+  ## Adds `item` as a group of its own; false if it was there already.
+  fn add(self: Self, item: T) -> bool {
+    if self.indexes.contains(item) { return false }
+    self.index_of(item)
+    true
+  }
+
+  ## Puts the groups of `a` and `b` together; false if they were one group
+  ## already, which in a graph means that the edge closes a circle.
+  fn union(self: Self, a: T, b: T) -> bool {
+    larger := self.root(self.index_of(a))
+    smaller := self.root(self.index_of(b))
+    if larger == smaller { return false }
+    if self.sizes.read_slot(larger) < self.sizes.read_slot(smaller) { [larger, smaller] = [smaller, larger] }
+    self.parents.write_slot(smaller, larger)
+    self.sizes.write_slot(larger, self.sizes.read_slot(larger) + self.sizes.read_slot(smaller))
+    self.groups_left -= 1
+    true
+  }
+
+  ## Whether `a` and `b` are in one group.
+  fn connected(self: Self, a: T, b: T) -> bool {
+    if a == b { return true }
+    first := self.indexes.get(a) or { return false }
+    second := self.indexes.get(b) or { return false }
+    self.root(first) == self.root(second)
+  }
+
+  ## How many items the group of `item` has, itself included.
+  fn group_size(self: Self, item: T) -> i64 {
+    index := self.indexes.get(item) or { return 1 }
+    self.sizes.read_slot(self.root(index))
+  }
+
+  ## How many groups there are. O(1).
+  fn group_count(self: Self) -> i64 { self.groups_left }
+
+  ## The groups, and the items of each, in the order in which they were
+  ## first seen. O(n) expected.
+  fn groups(self: Self) -> Array (Array T) {
+    self.items.enumerate().group_by { entry => self.root(entry.index) }
+      .values().map { group => group.map { entry => entry.value } }.to_array()
+  }
+
+  ## How many items there are. O(1).
+  fn len(self: Self) -> i64 { self.items.len() }
+  ## O(1).
+  fn is_empty(self: Self) -> bool { self.items.is_empty() }
+  ## O(1) expected.
+  fn contains(self: Self, item: T) -> bool { self.indexes.contains(item) }
+
+  ## The index of `item`, which joins as a group of its own if it is new.
+  private fn index_of(self: Self, item: T) -> i64 {
+    self.indexes.get(item) or {
+      index := self.items.len()
+      self.indexes.set(item, index)
+      self.items.push(item)
+      self.parents.push(index)
+      self.sizes.push(1)
+      self.groups_left += 1
+      index
+    }
+  }
+
+  ## The root above `start`. Halves the path to it on the way.
+  private fn root(self: Self, start: i64) -> i64 {
+    index := start
+    loop {
+      parent := self.parents.read_slot(index)
+      if parent == index { break index }
+      above := self.parents.read_slot(parent)
+      self.parents.write_slot(index, above)
+      index = above
+    }
+  }
+}
+
+## The items in the order in which they were first seen.
+impl Iterable T for UnionFind T where T: Hash + Eq {
+  fn iterator(self: Self) -> (Iterator T) { self.items.iterator() }
+}
+
+impl Default for UnionFind T where T: Hash + Eq { fn default() -> UnionFind T { UnionFind.new() } }

@@ -88,7 +88,7 @@ needs no import. [docs/collections.md](docs/collections.md) says which is which.
 | `core.interfaces`, `core.errors` | `Display`, `Eq`, `Ord`, `Hash`, `Clone`, `Default`, the operators, `Error`; the standard errors | |
 | `core.iteration` | `Iterator`, `Iterable`, `Enumerable`, `Pair` | [collections](docs/collections.md) |
 | `core.options` | methods on `?T` and `!T` | |
-| `collections.*` | `array`, `hash_map`, `hash_set`, `deque`, `queue`, `heap`, `linked_list`, `bit_set`, `tree_map`, `tree_set`, `lazy_seq`; persistent `vector`, `list`, `persistent_map` (and `PersistentSet`), `persistent_queue`, `persistent_sorted_map`, `persistent_sorted_set` | [collections](docs/collections.md) |
+| `collections.*` | `array`, `hash_map`, `hash_set`, `deque`, `queue`, `heap`, `linked_list`, `bit_set`, `tree_map`, `tree_set`, `ordered_map`, `lru_cache`, `counter`, `union_find`, `lazy_seq`; persistent `vector`, `list`, `persistent_map` (and `PersistentSet`), `persistent_queue`, `persistent_sorted_map`, `persistent_sorted_set` | [collections](docs/collections.md) |
 | `text.string` | search, trim, case, split, wrap, pad; chars and graphemes are named | [strings](docs/strings.md) |
 | `text.format` | numbers as text: digits, padding, bases, `1,234.50` | |
 | `text.regex` | regular expressions in linear time, named groups, replacement | [regex](docs/regex.md) |

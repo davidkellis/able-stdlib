@@ -1,0 +1,65 @@
+package lru_cache
+
+import able.collections.map.{Map, MapEntry}
+import able.collections.ordered_map.{OrderedMap}
+import able.core.errors.{RangeError}
+import able.core.interfaces.{Eq, Hash}
+
+## A map with room for `limit` entries. When it is full, a new key takes the
+## place of the one that was used least recently:
+##
+##     pages: LruCache String String := LruCache.new(100)
+##     page := pages.get_or_insert_with(url) { => load(url) }
+##
+## `get`, `set` and what is built on them (`update`, ...) use a key;
+## `contains`, `peek` and iterating do not. All take O(1) expected. A Mutex
+## has to guard a cache that several tasks use, since `get` changes it too.
+struct LruCache K V where K: Hash + Eq {
+  limit: i64,
+  ## From the least to the most recently used.
+  entries: OrderedMap K V
+}
+
+methods LruCache K V where K: Hash + Eq {
+  ## An empty cache. Raises RangeError for a limit below 1.
+  fn new(limit: i64) -> LruCache K V {
+    if limit < 1 { raise RangeError { message: `a cache needs room for at least 1 entry, not ${limit}` } }
+    LruCache { limit, entries: OrderedMap.new() }
+  }
+
+  ## O(1).
+  fn len(self: Self) -> i64 { self.entries.len() }
+  ## O(1).
+  fn is_empty(self: Self) -> bool { self.entries.is_empty() }
+  fn contains(self: Self, key: K) -> bool { self.entries.contains(key) }
+
+  ## The value of `key`, which is now the most recently used.
+  fn get(self: Self, key: K) -> ?V { self.entries.move_to_last(key) }
+
+  ## The value of `key` without using it.
+  fn peek(self: Self, key: K) -> ?V { self.entries.get(key) }
+
+  ## Stores `value` under `key`, which is now the most recently used.
+  fn set(self: Self, key: K, value: V) -> void {
+    self.entries.set_last(key, value)
+    if self.entries.len() > self.limit { self.entries.pop_first() }
+  }
+
+  ## Removes the key, returning its value if it was there.
+  fn remove(self: Self, key: K) -> ?V { self.entries.remove(key) }
+
+  fn clear(self: Self) -> void { self.entries.clear() }
+}
+
+## The entries from the least to the most recently used.
+impl Iterable (MapEntry K V) for LruCache K V where K: Hash + Eq {
+  fn iterator(self: Self) -> (Iterator (MapEntry K V)) { self.entries.iterator() }
+}
+
+impl Map K V for LruCache K V where K: Hash + Eq {
+  fn get(self: Self, key: K) -> ?V { self.get(key) }
+  fn set(self: Self, key: K, value: V) -> void { self.set(key, value) }
+  fn remove(self: Self, key: K) -> ?V { self.remove(key) }
+  fn contains(self: Self, key: K) -> bool { self.contains(key) }
+  fn len(self: Self) -> i64 { self.len() }
+}

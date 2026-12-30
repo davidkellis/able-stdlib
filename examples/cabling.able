@@ -1,0 +1,41 @@
+package cabling
+
+## The cheapest set of cables that connects all houses (Kruskal's
+## algorithm), and what it costs to the cent.
+
+import able.collections.array
+import able.collections.union_find.{UnionFind}
+import able.numbers.decimal.{Decimal}
+import able.text.format
+
+struct Cable { from: String, to: String, meters: i64 }
+
+fn cheapest(cables: Array Cable) -> Array Cable {
+  connected: UnionFind String := UnionFind.new()
+  ## `union` is false when the two are connected already.
+  cables.sorted_by { cable => cable.meters }.filter { cable => connected.union(cable.from, cable.to) }
+}
+
+fn main() -> void {
+  cables := [
+    Cable { from: "mill", to: "farm", meters: 420 },
+    Cable { from: "mill", to: "school", meters: 95 },
+    Cable { from: "farm", to: "school", meters: 380 },
+    Cable { from: "inn", to: "school", meters: 60 },
+    Cable { from: "inn", to: "mill", meters: 70 },
+    Cable { from: "inn", to: "lodge", meters: 510 }
+  ]
+  price_per_meter := Decimal.new(3_85, 2)
+
+  chosen := cheapest(cables)
+  for { from, to, meters } in chosen { print(`${from} - ${to}: ${meters} m`) }
+  meters := chosen.map { cable => cable.meters }.sum()
+  print(`${meters} m cost ${(price_per_meter * meters).format("%,.2f")}`)
+}
+
+## Prints:
+##   inn - school: 60 m
+##   inn - mill: 70 m
+##   farm - school: 380 m
+##   inn - lodge: 510 m
+##   1020 m cost 3,927.00

@@ -1,0 +1,109 @@
+package counter
+
+import able.collections.hash_map
+import able.collections.map.{MapEntry}
+import able.core.interfaces.{Add, Clone, Default, Display, Eq, Extend, Hash, Sub}
+import able.kernel.{HashMap}
+
+## How often each item occurs:
+##
+##     words := Counter.from(text.split_whitespace())
+##     words.get("the")                      ## 0 when it never occurred
+##     for { key, value } in words.most_common(3) { print(`${value} ${key}`) }
+##
+## It holds only items that occur, so taking away the last occurrence
+## removes the item, and no count is ever negative. Iterating gives each
+## item with its count as a `MapEntry`. For the counts alone,
+## `items.count_by { item => item }` gives a plain HashMap.
+struct Counter T where T: Hash + Eq { counts: HashMap T i64 }
+
+derive Eq, Hash for Counter T where T: Hash + Eq
+
+methods Counter T where T: Hash + Eq {
+  ## A counter that has seen nothing. O(1).
+  fn new() -> Counter T { Counter { counts: HashMap.new() } }
+
+  ## The occurrences in `items`. O(n) expected.
+  fn from(items: Iterable T) -> Counter T {
+    counter: Counter T := Counter.new()
+    counter.add_all(items)
+    counter
+  }
+
+  ## One more `item`. O(1) expected, amortized.
+  fn add(self: Self, item: T) -> void { self.counts.set(item, self.get(item) + 1) }
+
+  ## `times` more, or fewer when it is negative. O(1) expected, amortized.
+  fn add(self: Self, item: T, times: i64) -> void {
+    count := self.get(item) + times
+    if count > 0 { self.counts.set(item, count) } else { self.counts.remove(item) }
+  }
+
+  ## One more of each of `items`. O(n) expected.
+  fn add_all(self: Self, items: Iterable T) -> void { for item in items { self.add(item) } }
+
+  ## Adds what `other` has counted, for example in another task. O(m) for m
+  ## different items in `other`.
+  fn merge(self: Self, other: Counter T) -> void { for { key, value } in other { self.add(key, value) } }
+
+  ## How often `item` occurs. O(1) expected.
+  fn get(self: Self, item: T) -> i64 { self.counts.get(item) or { 0_i64 } }
+  ## O(1) expected.
+  fn contains(self: Self, item: T) -> bool { self.counts.contains(item) }
+
+  ## How many different items there are. O(1).
+  fn len(self: Self) -> i64 { self.counts.len() }
+  ## O(1).
+  fn is_empty(self: Self) -> bool { self.counts.is_empty() }
+  ## All occurrences together. O(n).
+  fn total(self: Self) -> i64 { self.counts.values().sum() }
+
+  ## The items with their counts, the commonest first; items that occur
+  ## equally often in the order in which they were first seen. O(n log n).
+  fn most_common(self: Self) -> Array (MapEntry T i64) { self.sorted_with { a, b => b.value.cmp(a.value) } }
+
+  ## The first `limit` of them.
+  fn most_common(self: Self, limit: i64) -> Array (MapEntry T i64) { self.most_common().lazy().take(limit).to_array() }
+
+  ## O(capacity).
+  fn clear(self: Self) -> void { self.counts.clear() }
+}
+
+impl Iterable (MapEntry T i64) for Counter T where T: Hash + Eq {
+  fn iterator(self: Self) -> (Iterator (MapEntry T i64)) { self.counts.iterator() }
+}
+
+## The counts of both together, as a new counter. O(n + m) expected.
+impl Add (Counter T) (Counter T) for Counter T where T: Hash + Eq {
+  fn add(self: Self, other: Counter T) -> Counter T {
+    sum := self.clone()
+    sum.merge(other)
+    sum
+  }
+}
+
+## What is left when the counts of `other` are taken away. O(n + m) expected.
+impl Sub (Counter T) (Counter T) for Counter T where T: Hash + Eq {
+  fn sub(self: Self, other: Counter T) -> Counter T {
+    rest := self.clone()
+    for { key, value } in other { rest.add(key, -value) }
+    rest
+  }
+}
+
+impl Default for Counter T where T: Hash + Eq { fn default() -> Counter T { Counter.new() } }
+impl Extend T for Counter T where T: Hash + Eq {
+  fn extend(self: Self, item: T) -> Self {
+    self.add(item)
+    self
+  }
+}
+impl Clone for Counter T where T: Hash + Eq { fn clone(self: Self) -> Counter T { Counter { counts: self.counts.clone() } } }
+
+## `{a: 3, b: 1}`, the commonest first. O(n log n).
+impl Display for Counter T where T: Hash + Eq + Display {
+  fn to_string(self: Self) -> String {
+    inside := self.most_common().lazy().map { entry => `${entry.key}: ${entry.value}` }.join(", ")
+    `{${inside}}`
+  }
+}
