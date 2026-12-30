@@ -27,7 +27,7 @@ fn main() -> !void {
     planned := DateTime.parse(night)!.at_time(2, 30)!
     paris.moments(planned) match {
       case Once { time } => print(`${night}: ${time}`),
-      case Twice { earlier, later } => print(`${night}: twice, ${later.duration_since(earlier)} apart`),
+      case Twice { earlier, later } => print(`${night}: twice, ${later - earlier} apart`),
       case Skipped { resumes } => print(`${night}: skipped, the next moment is ${resumes}`)
     }
   }

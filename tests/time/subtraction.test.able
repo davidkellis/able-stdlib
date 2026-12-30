@@ -1,0 +1,28 @@
+package subtraction_specs
+
+import able.spec.*
+import able.time.{DateTime, Duration, Instant, SystemTime}
+import able.time.zone.{TimeZone, ZonedDateTime}
+
+describe("later - earlier") { suite =>
+  suite.it("is the duration between two times of each kind") { _ctx =>
+    noon := SystemTime.from_unix_secs(43_200)
+    expect(noon - SystemTime.unix_epoch()).to(eq(Duration.from_hours(12)))
+    expect(SystemTime.unix_epoch() - noon).to(eq(-Duration.from_hours(12)))
+
+    start := Instant.now()
+    expect((start + Duration.from_secs(3)) - start).to(eq(Duration.from_secs(3)))
+
+    first := DateTime.parse("2026-02-28T12:00:00Z")!
+    expect(DateTime.parse("2026-03-01T13:00:00Z")! - first).to(eq(Duration.from_hours(25)))
+
+    paris := TimeZone.load("Europe/Paris")!
+    here := first.in_zone(paris)
+    expect((here + Duration.from_hours(2)) - here).to(eq(Duration.from_hours(2)))
+  }
+
+  suite.it("leaves time - duration as it was") { _ctx =>
+    noon := SystemTime.from_unix_secs(43_200)
+    expect(noon - Duration.from_hours(12)).to(eq(SystemTime.unix_epoch()))
+  }
+}

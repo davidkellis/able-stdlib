@@ -271,8 +271,8 @@ fn zero_pad(value: i64, width: i32) -> String {
 
 ## A reading of the monotonic clock, for measuring elapsed time. Instants
 ## from one process compare and subtract meaningfully; the value has no
-## calendar meaning. `instant + duration` and `instant - duration` work as
-## operators; `later.duration_since(earlier)` gives the Duration between.
+## calendar meaning. `instant + duration` and `instant - duration` are
+## instants; `later - earlier` is the Duration between.
 struct Instant {
   nanos: i64
 }
@@ -300,6 +300,10 @@ impl Sub Duration Instant for Instant {
   fn sub(self: Self, rhs: Duration) -> Instant { Instant { nanos: self.nanos - rhs.nanos } }
 }
 
+## `later - earlier`, as `later.duration_since(earlier)`.
+impl Sub Instant Duration for Instant {
+  fn sub(self: Self, rhs: Instant) -> Duration { self.duration_since(rhs) }
+}
 
 ## A wall-clock time: nanoseconds since 1970-01-01T00:00:00Z, ignoring leap
 ## seconds. Covers 1677-09-21 to 2262-04-11. Display prints ISO 8601 UTC
@@ -348,6 +352,11 @@ impl Add Duration SystemTime for SystemTime {
 
 impl Sub Duration SystemTime for SystemTime {
   fn sub(self: Self, rhs: Duration) -> SystemTime { SystemTime { nanos: self.nanos - rhs.nanos } }
+}
+
+## `later - earlier`, as `later.duration_since(earlier)`.
+impl Sub SystemTime Duration for SystemTime {
+  fn sub(self: Self, rhs: SystemTime) -> Duration { self.duration_since(rhs) }
 }
 
 ## Blocks the calling task for at least `duration`; returns at once for zero

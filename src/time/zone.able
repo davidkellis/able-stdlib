@@ -454,6 +454,11 @@ impl Sub Duration ZonedDateTime for ZonedDateTime {
   fn sub(self: Self, rhs: Duration) -> ZonedDateTime { self + -rhs }
 }
 
+## `later - earlier`, as `later.duration_since(earlier)`.
+impl Sub ZonedDateTime Duration for ZonedDateTime {
+  fn sub(self: Self, rhs: ZonedDateTime) -> Duration { self.duration_since(rhs) }
+}
+
 impl Eq for ZonedDateTime {
   fn eq(self: Self, other: Self) -> bool {
     self.unix_secs() == other.unix_secs() && self.local.nanosecond == other.local.nanosecond

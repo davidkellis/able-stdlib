@@ -196,6 +196,11 @@ impl Sub Duration DateTime for DateTime {
   fn sub(self: Self, rhs: Duration) -> DateTime { self + -rhs }
 }
 
+## `later - earlier`, as `later.duration_since(earlier)`.
+impl Sub DateTime Duration for DateTime {
+  fn sub(self: Self, rhs: DateTime) -> Duration { self.duration_since(rhs) }
+}
+
 impl Display for DateTime {
   fn to_string(self: Self) -> String { self.to_iso8601() }
 }
