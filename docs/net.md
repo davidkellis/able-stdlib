@@ -116,6 +116,70 @@ that it is still valid, and that it is for this host. TLS 1.2 and 1.3 are spoken
   `Identity.from_pkcs12(bytes, password)`.
 - `TlsListenerOptions.client_roots` makes a server ask clients for a certificate.
 
+## HTTP
+
+```able
+import able.net.{SocketAddr}
+import able.net.http.{Client, Response, Router, Server}
+
+fn main() -> !void {
+  router := Router.new()
+    .get("/greet") { request =>
+      name := request.query_param("name") or { "world" }
+      Response.json(200, ["hello", name]) or { Response.new(500) }
+    }
+    .get("/files/*") { request => Response.text(200, `you asked for ${request.path()}`) }
+  server := Server.bind(SocketAddr.localhost(0)) { request => router.handle(request) }!
+  spawn { server.serve() }
+
+  base := `http://localhost:${server.local_addr().port}`
+  client := Client.new()
+  print(client.get(`${base}/greet?name=Ann`)!.body_json<Array String>()!)
+  print(client.get(`${base}/files/a.txt`)!.body_text()!)
+  print(client.get(`${base}/nothing`)!.status)
+  server.close()!
+}
+```
+
+```
+[hello, Ann]
+you asked for /files/a.txt
+404
+```
+
+`Response.json` and `body_json` also take types of your own; see
+[json](json.md). A response of any status is a `Response`; an `HttpError` means that there was
+none. Create one `Client` and share it: it keeps connections open. Time limits
+and redirects are in `ClientOptions`, limits for requests in `ServerOptions`.
+
+**HTTPS.** The client speaks it for `https` URLs and checks the server as
+`TlsStream.connect` does. A server needs an identity and is otherwise the same:
+
+```able
+import able.fs
+import able.net.{SocketAddr}
+import able.net.http.{Client, ClientOptions, Response, Server}
+import able.net.tls.{Certificate, Identity}
+
+fn main() -> !void {
+  identity := Identity.from_pem(fs.read_text("server.pem")!, fs.read_text("server.key")!)!
+  server := Server.bind_tls(SocketAddr.localhost(0), identity) { _ => Response.text(200, "nobody else can read this") }!
+  spawn { server.serve() }
+
+  roots := Certificate.parse_pem(fs.read_text("server.pem")!)!
+  client := Client.with_options(ClientOptions { ...ClientOptions.default(), extra_roots: roots })
+  print(client.get(`https://localhost:${server.local_addr().port}/`)!.body_text()!)
+  server.close()!
+}
+```
+
+```
+nobody else can read this
+```
+
+`Server.on(listener, handler, options)` serves any `TcpListener` or `TlsListener`, for
+example one that asks clients for a certificate.
+
 ## WebSocket
 
 A WebSocket carries messages both ways, each a `String` or an `Array u8`. The

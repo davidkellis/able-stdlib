@@ -106,7 +106,7 @@ private fn ders_of(certificates: Array Certificate) -> Array (Array u8) {
 }
 
 ## The host's settings (a Java SSLContext) for clients that trust the usual
-## roots and `extra_roots`. Contexts that are alike are shared, and with them
+## roots and `extra_roots`; `able.net.http` uses it too. Contexts that are alike are shared, and with them
 ## the sessions that make a second connection to a server faster.
 fn client_context(extra_roots: Array Certificate, identity: ?Identity, verification: Verification) -> IoHandle {
   checks := verification match {

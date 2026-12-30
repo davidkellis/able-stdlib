@@ -1,0 +1,120 @@
+package net_https_specs
+
+## HTTP and WebSocket over TLS, with the certificates of tests/net/keys.
+
+import able.collections.array
+import able.core.interfaces.{Error}
+import able.fs
+import able.kernel.{Array}
+import able.net.{SocketAddr, TcpStream}
+import able.net.http.{Client, ClientOptions, ConnectionFailed, HttpError, Request, Response, Router, Server, ServerOptions}
+import able.net.tls.{Certificate, DangerouslyIgnoreHostName, DangerouslyTrustAnyone, Identity, TlsListener, TlsListenerOptions, TlsOptions}
+import able.net.websocket.{WebSocket, WebSocketOptions}
+import able.spec.*
+import able.text.string
+import able.time.{Duration, sleep}
+
+fn key_text(name: String) -> !String {
+  root := if fs.is_dir("tests/net/keys") { "tests/net/keys" } else { "keys" }
+  fs.read_text(`${root}/${name}`)
+}
+
+fn identity(name: String) -> !Identity { Identity.from_pem(key_text(`${name}.pem`)!, key_text(`${name}.key`)!) }
+fn root() -> !Array Certificate { Certificate.parse_pem(key_text("root.pem")!) }
+fn trusting() -> !ClientOptions { ClientOptions { ...ClientOptions.default(), extra_roots: root()! } }
+
+fn answer(request: Request) -> Response {
+  Router.new()
+    .get("/hello") { request => Response.text(200, `hello ${request.query_param("name") or { "world" }}`) }
+    .post("/echo") { request => Response.bytes(200, request.body, "application/octet-stream") }
+    .get("/socket") { request => WebSocket.accept(request) { socket => for message in socket { socket.send(message)! }; void } }
+    .handle(request)
+}
+
+fn with_server<T>(server: Server, body: String -> !T) -> !T {
+  spawn { server.serve() }
+  do { body(`localhost:${server.local_addr().port}`) } ensure { server.close() or {} }
+}
+
+fn status(outcome: !Response) -> String {
+  outcome match {
+    case response: Response => `${response.status}`,
+    case error: HttpError => error.kind match { case ConnectionFailed => "connection failed", case _ => `other: ${error.message}` },
+    case error: Error => `not an HttpError: ${error.message()}`
+  }
+}
+
+describe("able.net.http over TLS") { suite =>
+  suite.it("serves requests") { _ =>
+    with_server(Server.bind_tls(SocketAddr.localhost(0), identity("ec")!, answer)!) { place =>
+      client := Client.with_options(trusting()!)
+      for name in ["one", "two"] { expect(client.get(`https://${place}/hello?name=${name}`)!.body_text()!).to(eq(`hello ${name}`)) }
+      body: Array u8 := []
+      for index in 0...200000 { body.push((index % 256) as u8) }
+      expect(client.post(`https://${place}/echo`, body, "application/octet-stream")!.body == body).to(be_truthy())
+      void
+    }
+  }
+
+  suite.it("checks the server's certificate") { _ =>
+    with_server(Server.bind_tls(SocketAddr.localhost(0), identity("elsewhere")!, answer)!) { place =>
+      url := `https://${place}/hello`
+      expect(status(Client.new().get(url))).to(eq("connection failed"))
+      expect(status(Client.with_options(trusting()!).get(url))).to(eq("connection failed"))
+      expect(status(Client.with_options(ClientOptions { ...trusting()!, verification: DangerouslyIgnoreHostName }).get(url))).to(eq("200"))
+      expect(status(Client.with_options(ClientOptions { ...ClientOptions.default(), verification: DangerouslyIgnoreHostName }).get(url))).to(eq("connection failed"))
+      expect(status(Client.with_options(ClientOptions { ...ClientOptions.default(), verification: DangerouslyTrustAnyone }).get(url))).to(eq("200"))
+      void
+    }
+  }
+
+  suite.it("asks clients for a certificate") { _ =>
+    options := TlsListenerOptions { ...TlsListenerOptions.default(), client_roots: root()! }
+    listener := TlsListener.bind_with(SocketAddr.localhost(0), identity("rsa")!, options)!
+    with_server(Server.on(listener, answer, ServerOptions.default())) { place =>
+      url := `https://${place}/hello`
+      expect(status(Client.with_options(ClientOptions { ...trusting()!, identity: identity("client")! }).get(url))).to(eq("200"))
+      expect(status(Client.with_options(trusting()!).get(url)) == "200").to(eq(false))
+      void
+    }
+  }
+
+  suite.it("goes on after clients that speak no TLS or nothing at all") { _ =>
+    with_server(Server.bind_tls(SocketAddr.localhost(0), identity("ec")!, answer)!) { place =>
+      silent := TcpStream.connect(SocketAddr.parse(place.replace("localhost", "127.0.0.1"))!)!
+      plain := Client.new().get(`http://${place}/hello`)
+      expect(status(plain) == "200").to(eq(false))
+      expect(status(Client.with_options(trusting()!).get(`https://${place}/hello`))).to(eq("200"))
+      silent.close()
+    }
+  }
+}
+
+describe("able.net.websocket over TLS") { suite =>
+  suite.it("carries messages") { _ =>
+    with_server(Server.bind_tls(SocketAddr.localhost(0), identity("ec")!, answer)!) { place =>
+      options := WebSocketOptions { ...WebSocketOptions.default(), tls: TlsOptions { ...TlsOptions.default(), extra_roots: root()! } }
+      socket := WebSocket.connect_with(`wss://${place}/socket`, options)!
+      socket.send("over TLS")!
+      expect(socket.receive()! match { case text: String => text, case _ => "" }).to(eq("over TLS"))
+      bytes := Array.filled(300000, 7_u8)
+      socket.send(bytes)!
+      expect(socket.receive()! match { case back: Array u8 => back == bytes, case _ => false }).to(be_truthy())
+      socket.close()!
+      expect(WebSocket.connect(`wss://${place}/socket`)).to(fail_with("the certificate of localhost is not trusted: no trusted root vouches for it"))
+      void
+    }
+  }
+
+  suite.it("stays open while nobody speaks") { _ =>
+    options := WebSocketOptions { ...WebSocketOptions.default(), tls: TlsOptions { ...TlsOptions.default(), extra_roots: root()! }, ping_after: Duration.from_millis(30) }
+    with_server(Server.bind_tls(SocketAddr.localhost(0), identity("ec")!, answer)!) { place =>
+      socket := WebSocket.connect_with(`wss://${place}/socket`, options)!
+      waiting := spawn { socket.receive()! }
+      sleep(Duration.from_millis(300))
+      socket.send("still there")!
+      expect(waiting.value()! match { case text: String => text, case _ => "" }).to(eq("still there"))
+      socket.close()
+    }
+  }
+}

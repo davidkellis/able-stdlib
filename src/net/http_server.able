@@ -1,6 +1,6 @@
 package http
 
-## A small HTTP/1.1 server over `able.net.TcpListener`.
+## A small HTTP/1.1 server over TCP, or over TLS for https.
 ##
 ## Each connection runs in its own task; requests on a connection are
 ## handled one at a time, in order (pipelined requests are read and
@@ -14,7 +14,7 @@ package http
 ## - "Expect: 100-continue" is answered with 100 Continue.
 ## - a response with `on_upgrade` hands the connection over to another
 ##   protocol, such as WebSocket.
-## Not supported: TLS, HTTP/2, streaming bodies (requests and responses are
+## Not supported: HTTP/2, streaming bodies (requests and responses are
 ## fully buffered).
 ## Responses always carry Content-Length (none for 1xx/204/304); a handler's
 ## own Content-Length, Transfer-Encoding and Connection fields are replaced.
@@ -25,7 +25,8 @@ import able.kernel.{Array, __able_String_from_builtin}
 import able.collections.array
 import able.text.string.{String}
 import able.time.{Duration, SystemTime}
-import able.net.{TcpListener, TcpStream, NetStream, SocketAddr, NetError, Closed}
+import able.net.{TcpListener, NetStream, SocketAddr, NetError, Closed}
+import able.net.tls.{Identity, TlsListener}
 
 ## Limits for `Server`. `ServerOptions.default()` allows 64 KiB of head,
 ## 16 MiB of body and 60 s of idleness.
@@ -44,7 +45,7 @@ impl Default for ServerOptions {
 ## A listening HTTP server: `bind`, then `serve` (blocks the calling task
 ## until `close`). Pass a `Router`'s `handle` or any function as handler.
 struct Server {
-  listener: TcpListener,
+  listener: TcpListener | TlsListener,
   handler: Request -> Response,
   options: ServerOptions
 }
@@ -57,12 +58,28 @@ methods Server {
 
   ## Listens on `addr` with `options`.
   fn bind_with(addr: SocketAddr, handler: Request -> Response, options: ServerOptions) -> !Server {
-    listener := TcpListener.bind(addr)!
+    Server.on(TcpListener.bind(addr)!, handler, options)
+  }
+
+  ## Listens on `addr` for https, as `identity`, with the default options.
+  fn bind_tls(addr: SocketAddr, identity: Identity, handler: Request -> Response) -> !Server {
+    Server.on(TlsListener.bind(addr, identity)!, handler, ServerOptions.default())
+  }
+
+  ## Serves what `listener` accepts: for https with other options than those
+  ## of `bind_tls`, or for clients that must show a certificate. The server
+  ## closes the listener.
+  fn on(listener: TcpListener | TlsListener, handler: Request -> Response, options: ServerOptions) -> Server {
     Server { listener, handler, options }
   }
 
   ## The bound address (with the actual port when bound to port 0).
-  fn local_addr(self: Self) -> SocketAddr { self.listener.local_addr() }
+  fn local_addr(self: Self) -> SocketAddr {
+    self.listener match {
+      case tcp: TcpListener => tcp.local_addr(),
+      case tls: TlsListener => tls.local_addr()
+    }
+  }
 
   ## Accepts connections until `close`, handling each in its own task.
   ## Returns void after `close`, or the error that stopped accepting.
@@ -70,8 +87,8 @@ methods Server {
     handler := self.handler
     options := self.options
     loop {
-      self.listener.accept() match {
-        case stream: TcpStream => {
+      accept_from(self.listener) match {
+        case stream: NetStream => {
           spawn { serve_connection(stream, handler, options) }
         },
         case error: NetError => {
@@ -88,7 +105,21 @@ methods Server {
 
   ## Stops accepting; `serve` then returns. Open connections finish their
   ## current request and close when idle.
-  fn close(self: Self) -> !void { self.listener.close() }
+  fn close(self: Self) -> !void {
+    self.listener match {
+      case tcp: TcpListener => tcp.close(),
+      case tls: TlsListener => tls.close()
+    }
+  }
+}
+
+## A TLS handshake happens later, in the task of the connection.
+private fn accept_from(listener: TcpListener | TlsListener) -> !NetStream {
+  stream: NetStream := listener match {
+    case tcp: TcpListener => tcp.accept()!,
+    case tls: TlsListener => tls.accept()!
+  }
+  stream
 }
 
 ## Bytes read from a connection and not yet consumed: buffer[start, len).
