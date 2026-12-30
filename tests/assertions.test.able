@@ -130,6 +130,13 @@ describe("able.spec assertions") { suite =>
     expect(fn() { raise_sample("boom") }).to(raise_error_with_message("boom"))
   }
 
+  suite.it("compares whatever has an order") { _ctx =>
+    expect(2.5).to(be_greater_than(2.0))
+    expect(2.5).not_to(be_less_than(2.5))
+    expect("bee").to(be_between("ant", "cat"))
+    expect({ => expect(3).to(be_less_than(2)) }).to(raise_error_with_message("expected value to be less than 2"))
+  }
+
   suite.it("matches the error a call returns") { _ctx =>
     failed: !i64 := RangeError { message: "odd" }
     fine: !i64 := 1_i64
@@ -137,6 +144,11 @@ describe("able.spec assertions") { suite =>
     expect(failed).not_to(fail_with("even"))
     expect(fine).not_to(fail_with("odd"))
     expect({ => expect(fine).to(fail_with("odd")) }).to(raise_error())
+    expect(failed).to(fail_with<RangeError>())
+    expect(failed).not_to(fail_with<DivisionByZeroError>())
+    expect(fine).not_to(fail_with<RangeError>())
+    expect({ => expect(failed).to(fail_with<DivisionByZeroError>()) })
+      .to(raise_error_with_message("expected an error of the given type"))
   }
 }
 

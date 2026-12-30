@@ -1,13 +1,18 @@
 package assertions
 
-import able.kernel.{Array}
+## Expectations and matchers: `expect(value).to(eq(3))`.
+##
+## A matcher of one's own is `matcher(message, negated_message, predicate)`,
+## or a struct that implements `Matcher`.
+
 import able.collections.array
-import able.core.interfaces.{Error, Eq}
+import able.core.interfaces.{Error, PartialEq, PartialOrd}
+import able.kernel.{Array}
+import able.test.protocol.{SourceLocation}
 import able.text.regex.{regex_is_match}
 import able.text.string
-import able.test.protocol.{Failure, SourceLocation}
 
-## Error raised when an expectation does not hold.
+## Raised when an expectation does not hold.
 struct AssertionError {
   message: String,
   details: ?String,
@@ -19,7 +24,8 @@ impl Error for AssertionError {
   fn cause(self: Self) -> ?Error { nil }
 }
 
-## Result returned by matchers to communicate assertion state.
+## What a matcher found. `message` is shown when `to` fails and
+## `negated_message` when `not_to` does, both with `details`.
 struct MatcherResult {
   passed: bool,
   message: String,
@@ -31,62 +37,44 @@ interface Matcher T for M {
   fn matches(self: Self, actual: T) -> MatcherResult
 }
 
-struct Expectation T {
-  actual: T
-}
+struct Expectation T { actual: T }
 
-fn expect<T>(value: T) -> Expectation T {
-  Expectation T { actual: value }
-}
+fn expect<T>(value: T) -> Expectation T { Expectation { actual: value } }
 
 methods Expectation T {
   fn to(self: Self, matcher: Matcher T) -> void {
     result := matcher.matches(self.actual)
-    if result.passed { return }
-    raise AssertionError { message: result.message, details: result.details, location: nil }
+    if !result.passed { raise AssertionError { message: result.message, details: result.details, location: nil } }
   }
 
   fn not_to(self: Self, matcher: Matcher T) -> void {
     result := matcher.matches(self.actual)
-    if !result.passed { return }
-    raise AssertionError {
-      message: result.negated_message,
-      details: result.details,
-      location: nil
-    }
+    if result.passed { raise AssertionError { message: result.negated_message, details: result.details, location: nil } }
   }
 }
 
-fn failure_from_assertion(error: AssertionError) -> Failure {
-  Failure { message: error.message, details: error.details, location: error.location }
+## A result of the usual form: "expected value to be nil" and "expected value
+## not to be nil" for the subject "value" and the claim "to be nil". Only a
+## failure needs the details.
+private fn found(passed: bool, subject: String, claim: String, details: () -> String) -> MatcherResult {
+  MatcherResult {
+    passed,
+    message: `expected ${subject} ${claim}`,
+    negated_message: `expected ${subject} not ${claim}`,
+    details: if passed { nil } else { details() }
+  }
 }
 
-## Equality matcher mirroring expect(...).to(eq(expected)).
-struct EqMatcher T {
-  expected: T
-}
+## ---- Any value ----
 
-fn eq<T>(expected: T) -> EqMatcher T where T: PartialEq T {
-  EqMatcher T { expected }
-}
+struct EqMatcher T { expected: T }
+
+## Equal by `==`.
+fn eq<T>(expected: T) -> EqMatcher T where T: PartialEq T { EqMatcher { expected } }
 
 impl Matcher T for EqMatcher T where T: PartialEq T {
   fn matches(self: Self, actual: T) -> MatcherResult {
-    if actual == self.expected {
-      MatcherResult {
-        passed: true,
-        message: "expected values to be equal",
-        negated_message: "expected values not to be equal",
-        details: nil
-      }
-    } else {
-      MatcherResult {
-        passed: false,
-        message: "expected values to be equal",
-        negated_message: "expected values not to be equal",
-        details: `expected ${self.expected}, got ${actual}`
-      }
-    }
+    found(actual == self.expected, "values", "to be equal") { => `expected ${self.expected}, got ${actual}` }
   }
 }
 
@@ -96,44 +84,18 @@ fn be_nil() -> BeNilMatcher { BeNilMatcher }
 
 impl Matcher (?Value) for BeNilMatcher {
   fn matches(self: Self, actual: ?Value) -> MatcherResult {
-    actual match {
-      case nil => MatcherResult {
-        passed: true,
-        message: "expected value to be nil",
-        negated_message: "expected value not to be nil",
-        details: nil
-      },
-      case _ => MatcherResult {
-        passed: false,
-        message: "expected value to be nil",
-        negated_message: "expected value not to be nil",
-        details: nil
-      }
-    }
+    found(actual match { case nil => true, case _ => false }, "value", "to be nil") { => `actual value: ${actual}` }
   }
 }
 
 struct BeTruthyMatcher {}
 
+## Is true.
 fn be_truthy() -> BeTruthyMatcher { BeTruthyMatcher }
 
 impl Matcher bool for BeTruthyMatcher {
   fn matches(self: Self, actual: bool) -> MatcherResult {
-    if actual {
-      MatcherResult {
-        passed: true,
-        message: "expected value to be truthy",
-        negated_message: "expected value not to be truthy",
-        details: "actual value: true"
-      }
-    } else {
-      MatcherResult {
-        passed: false,
-        message: "expected value to be truthy",
-        negated_message: "expected value not to be truthy",
-        details: "actual value: false"
-      }
-    }
+    found(actual, "value", "to be truthy") { => `actual value: ${actual}` }
   }
 }
 
@@ -143,465 +105,7 @@ fn be_false() -> BeFalseMatcher { BeFalseMatcher }
 
 impl Matcher bool for BeFalseMatcher {
   fn matches(self: Self, actual: bool) -> MatcherResult {
-    if !actual {
-      MatcherResult {
-        passed: true,
-        message: "expected value to be false",
-        negated_message: "expected value not to be false",
-        details: "actual value: false"
-      }
-    } else {
-      MatcherResult {
-        passed: false,
-        message: "expected value to be false",
-        negated_message: "expected value not to be false",
-        details: "actual value: true"
-      }
-    }
-  }
-}
-
-struct FailWithMatcher { expected_message: String }
-
-## Accepts a `!T` that is an error with exactly this message.
-fn fail_with(message: String) -> FailWithMatcher { FailWithMatcher { expected_message: message } }
-
-impl<T> Matcher (!T) for FailWithMatcher {
-  fn matches(self: Self, actual: !T) -> MatcherResult {
-    found := actual match {
-      case error: Error => error.message(),
-      case _ => nil
-    }
-    MatcherResult {
-      passed: found == self.expected_message,
-      message: `expected an error with message "${self.expected_message}"`,
-      negated_message: `expected no error with message "${self.expected_message}"`,
-      details: found match {
-        case message: String => `error message was "${message}"`,
-        case nil => "the call succeeded"
-      }
-    }
-  }
-}
-
-struct RaiseErrorMatcher {
-  expected_message: ?String
-}
-
-fn raise_error() -> RaiseErrorMatcher {
-  RaiseErrorMatcher { expected_message: nil }
-}
-
-fn raise_error_with_message(message: String) -> RaiseErrorMatcher {
-  RaiseErrorMatcher { expected_message: message }
-}
-
-## Accepts a block returning any type; only whether it raises matters.
-impl<R> Matcher (() -> R) for RaiseErrorMatcher {
-  fn matches(self: Self, invocation: () -> R) -> MatcherResult {
-    captured: ?Error := nil
-    do {
-      invocation()
-      void
-    } rescue {
-      case err: Error => {
-        captured = err
-        nil
-      }
-    }
-
-    captured match {
-      case nil => MatcherResult {
-        passed: false,
-        message: "expected block to raise an error",
-        negated_message: "expected block not to raise an error",
-        details: "block executed without raising an error"
-      },
-      case err: Error => {
-        self.expected_message match {
-          case nil => MatcherResult {
-            passed: true,
-            message: "expected block to raise an error",
-            negated_message: "expected block not to raise an error",
-            details: nil
-          },
-          case expected: String => {
-            matches_message := err.message() == expected
-            detail := `expected error message ${expected}, got ${err.message()}`
-            MatcherResult {
-              passed: matches_message,
-              message: detail,
-              negated_message: `expected block not to raise an error with message ${expected}`,
-              details: detail
-            }
-          }
-        }
-      }
-    }
-  }
-}
-
-struct StringEqMatcher {
-  expected: String
-}
-
-fn eq_string(expected: String) -> StringEqMatcher {
-  StringEqMatcher { expected }
-}
-
-impl Matcher String for StringEqMatcher {
-  fn matches(self: Self, actual: String) -> MatcherResult {
-    if actual == self.expected {
-      MatcherResult {
-        passed: true,
-        message: "expected string to equal expected value",
-        negated_message: "expected string not to equal expected value",
-        details: `actual: ${actual}`
-      }
-    } else {
-      MatcherResult {
-        passed: false,
-        message: "expected string to equal expected value",
-        negated_message: "expected string not to equal expected value",
-        details: `expected: ${self.expected}, actual: ${actual}`
-      }
-    }
-  }
-}
-
-struct StartsWithMatcher {
-  prefix: String
-}
-
-struct EndsWithMatcher {
-  suffix: String
-}
-
-fn start_with(prefix: String) -> StartsWithMatcher {
-  StartsWithMatcher { prefix }
-}
-
-fn end_with(suffix: String) -> EndsWithMatcher {
-  EndsWithMatcher { suffix }
-}
-
-impl Matcher String for StartsWithMatcher {
-  fn matches(self: Self, actual: String) -> MatcherResult {
-    if actual.starts_with(self.prefix) {
-      MatcherResult {
-        passed: true,
-        message: `expected string to start with "${self.prefix}"`,
-        negated_message: `expected string not to start with "${self.prefix}"`,
-        details: nil
-      }
-    } else {
-      MatcherResult {
-        passed: false,
-        message: `expected string to start with "${self.prefix}"`,
-        negated_message: `expected string not to start with "${self.prefix}"`,
-        details: `actual value "${actual}"`
-      }
-    }
-  }
-}
-
-impl Matcher String for EndsWithMatcher {
-  fn matches(self: Self, actual: String) -> MatcherResult {
-    if actual.ends_with(self.suffix) {
-      MatcherResult {
-        passed: true,
-        message: `expected string to end with "${self.suffix}"`,
-        negated_message: `expected string not to end with "${self.suffix}"`,
-        details: nil
-      }
-    } else {
-      MatcherResult {
-        passed: false,
-        message: `expected string to end with "${self.suffix}"`,
-        negated_message: `expected string not to end with "${self.suffix}"`,
-        details: `actual value "${actual}"`
-      }
-    }
-  }
-}
-
-struct IncludeSubstringMatcher {
-  substring: String
-}
-
-fn include_substring(substring: String) -> IncludeSubstringMatcher {
-  IncludeSubstringMatcher { substring }
-}
-
-impl Matcher String for IncludeSubstringMatcher {
-  fn matches(self: Self, actual: String) -> MatcherResult {
-    if actual.contains(self.substring) {
-      MatcherResult {
-        passed: true,
-        message: `expected string to include "${self.substring}"`,
-        negated_message: `expected string not to include "${self.substring}"`,
-        details: nil
-      }
-    } else {
-      MatcherResult {
-        passed: false,
-        message: `expected string to include "${self.substring}"`,
-        negated_message: `expected string not to include "${self.substring}"`,
-        details: `actual value "${actual}"`
-      }
-    }
-  }
-}
-
-struct BeEmptyArrayMatcher Item {}
-
-fn be_empty_array<Item>() -> BeEmptyArrayMatcher Item {
-  BeEmptyArrayMatcher Item {}
-}
-
-impl Matcher (Array Item) for BeEmptyArrayMatcher Item {
-  fn matches(self: Self, actual: Array Item) -> MatcherResult {
-    if actual.len() == 0 {
-      MatcherResult {
-        passed: true,
-        message: "expected array to be empty",
-        negated_message: "expected array not to be empty",
-        details: nil
-      }
-    } else {
-      MatcherResult {
-        passed: false,
-        message: "expected array to be empty",
-        negated_message: "expected array not to be empty",
-        details: `length: ${actual.len()}`
-      }
-    }
-  }
-}
-
-struct ContainMatcher Item {
-  expected: Item
-}
-
-fn contain<Item>(value: Item) -> ContainMatcher Item {
-  ContainMatcher { expected: value }
-}
-
-impl Matcher (Array Item) for ContainMatcher Item where Item: Eq {
-  fn matches(self: Self, actual: Array Item) -> MatcherResult {
-    idx := 0
-    loop {
-      if idx >= actual.len() { break }
-      actual.get(idx) match {
-        case nil => {},
-        case value: Item => {
-          if value == self.expected {
-            return MatcherResult {
-              passed: true,
-              message: "expected array to contain value",
-              negated_message: "expected array not to contain value",
-              details: nil
-            }
-          }
-        }
-      }
-      idx = idx + 1
-    }
-
-    MatcherResult {
-      passed: false,
-      message: "expected array to contain value",
-      negated_message: "expected array not to contain value",
-      details: "value not present"
-    }
-  }
-}
-
-struct BeWithinMatcher {
-  target: f64,
-  delta: f64
-}
-
-fn be_within(delta: f64, target: f64) -> BeWithinMatcher {
-  BeWithinMatcher { target, delta }
-}
-
-struct BeGreaterThanMatcher T {
-  threshold: T
-}
-
-struct BeLessThanMatcher T {
-  threshold: T
-}
-
-fn be_greater_than<T>(value: T) -> BeGreaterThanMatcher T {
-  BeGreaterThanMatcher { threshold: value }
-}
-
-fn be_less_than<T>(value: T) -> BeLessThanMatcher T {
-  BeLessThanMatcher { threshold: value }
-}
-
-impl Matcher i64 for BeGreaterThanMatcher i64 {
-  fn matches(self: Self, actual: i64) -> MatcherResult {
-    if actual > self.threshold {
-      MatcherResult { passed: true, message: `expected value > ${self.threshold}`, negated_message: `expected value <= ${self.threshold}`, details: nil }
-    } else {
-      MatcherResult { passed: false, message: `expected value > ${self.threshold}`, negated_message: `expected value <= ${self.threshold}`, details: `actual ${actual}` }
-    }
-  }
-}
-
-impl Matcher i64 for BeLessThanMatcher i64 {
-  fn matches(self: Self, actual: i64) -> MatcherResult {
-    if actual < self.threshold {
-      MatcherResult { passed: true, message: `expected value < ${self.threshold}`, negated_message: `expected value >= ${self.threshold}`, details: nil }
-    } else {
-      MatcherResult { passed: false, message: `expected value < ${self.threshold}`, negated_message: `expected value >= ${self.threshold}`, details: `actual ${actual}` }
-    }
-  }
-}
-
-struct ContainAllMatcher Item {
-  expected: Array Item
-}
-
-fn contain_all<Item>(values: Array Item) -> ContainAllMatcher Item {
-  ContainAllMatcher { expected: values }
-}
-
-impl Matcher (Array Item) for ContainAllMatcher Item where Item: Eq {
-  fn matches(self: Self, actual: Array Item) -> MatcherResult {
-    missing_count := 0
-    idx := 0
-    loop {
-      if idx >= self.expected.len() { break }
-      self.expected.get(idx) match {
-        case nil => {},
-        case value: Item => {
-          if !array_contains(actual, value) {
-            missing_count = missing_count + 1
-          }
-        }
-      }
-      idx = idx + 1
-    }
-
-    if missing_count == 0 {
-      MatcherResult {
-        passed: true,
-        message: "expected array to contain all values",
-        negated_message: "expected array not to contain all values",
-        details: nil
-      }
-    } else {
-      MatcherResult {
-        passed: false,
-        message: "expected array to contain all values",
-        negated_message: "expected array not to contain all values",
-        details: `missing ${missing_count} value(s)`
-      }
-    }
-  }
-}
-
-fn array_contains<T>(array: Array T, target: T) -> bool where T: Eq {
-  idx := 0
-  loop {
-    if idx >= array.len() { break }
-    array.get(idx) match {
-      case nil => {},
-      case value: T => {
-        if value == target { return true }
-      }
-    }
-    idx = idx + 1
-  }
-  false
-}
-
-impl Matcher f64 for BeWithinMatcher {
-  fn matches(self: Self, actual: f64) -> MatcherResult {
-    lower := self.target - self.delta
-    upper := self.target + self.delta
-    if actual >= lower && actual <= upper {
-      MatcherResult {
-        passed: true,
-        message: `expected value within ±${self.delta} of ${self.target}`,
-        negated_message: `expected value outside ±${self.delta} of ${self.target}`,
-        details: nil
-      }
-    } else {
-      MatcherResult {
-        passed: false,
-        message: `expected value within ±${self.delta} of ${self.target}`,
-        negated_message: `expected value outside ±${self.delta} of ${self.target}`,
-        details: `actual value ${actual}`
-      }
-    }
-  }
-}
-
-struct BeBetweenMatcher T {
-  lower: T,
-  upper: T
-}
-
-fn be_between(lower: i64, upper: i64) -> BeBetweenMatcher i64 {
-  BeBetweenMatcher i64 { lower, upper }
-}
-
-impl Matcher i64 for BeBetweenMatcher i64 {
-  fn matches(self: Self, actual: i64) -> MatcherResult {
-    if actual >= self.lower && actual <= self.upper {
-      MatcherResult {
-        passed: true,
-        message: `expected value between ${self.lower} and ${self.upper}`,
-        negated_message: `expected value outside ${self.lower}..${self.upper}`,
-        details: nil
-      }
-    } else {
-      MatcherResult {
-        passed: false,
-        message: `expected value between ${self.lower} and ${self.upper}`,
-        negated_message: `expected value outside ${self.lower}..${self.upper}`,
-        details: `actual value ${actual}`
-      }
-    }
-  }
-}
-struct MatchRegexMatcher {
-  pattern: String
-}
-
-fn match_regex(pattern: String) -> MatchRegexMatcher {
-  MatchRegexMatcher { pattern }
-}
-
-impl Matcher String for MatchRegexMatcher {
-  fn matches(self: Self, actual: String) -> MatcherResult {
-    if regex_match(self.pattern, actual) {
-      MatcherResult {
-        passed: true,
-        message: `expected value to match /${self.pattern}/`,
-        negated_message: `expected value not to match /${self.pattern}/`,
-        details: nil
-      }
-    } else {
-      MatcherResult {
-        passed: false,
-        message: `expected value to match /${self.pattern}/`,
-        negated_message: `expected value not to match /${self.pattern}/`,
-        details: `value \"${actual}\" did not match`
-      }
-    }
-  }
-}
-
-fn regex_match(pattern: String, value: String) -> bool {
-  regex_is_match(pattern, value) match {
-    case matched: bool => matched,
-    case _: Error => pattern == value
+    found(!actual, "value", "to be false") { => `actual value: ${actual}` }
   }
 }
 
@@ -612,52 +116,240 @@ struct CustomMatcher T {
   detail: ?(T -> ?String)
 }
 
-fn matcher<T>(
-  message: String,
-  negated_message: String,
-  predicate: T -> bool
-) -> CustomMatcher T {
-  CustomMatcher T {
-    message,
-    negated_message,
-    predicate,
-    detail: nil
-  }
+## A matcher of one's own: `matcher("expected an even number", "expected an
+## odd number") { n => n % 2 == 0 }`.
+fn matcher<T>(message: String, negated_message: String, predicate: T -> bool) -> CustomMatcher T {
+  CustomMatcher { message, negated_message, predicate, detail: nil }
 }
 
+## `matcher` that also explains the value it was given.
 fn matcher_with_details<T>(
   message: String,
   negated_message: String,
   predicate: T -> bool,
   detail: T -> ?String
 ) -> CustomMatcher T {
-  CustomMatcher T {
-    message,
-    negated_message,
-    predicate,
-    detail: detail
-  }
+  CustomMatcher { message, negated_message, predicate, detail }
 }
 
 impl Matcher T for CustomMatcher T {
   fn matches(self: Self, actual: T) -> MatcherResult {
-    if self.predicate(actual) {
-      MatcherResult {
-        passed: true,
-        message: self.message,
-        negated_message: self.negated_message,
-        details: nil
-      }
-    } else {
-      details := self.detail match {
-        case nil => nil,
-        case detail_fn: (T -> ?String) => detail_fn(actual)
-      }
-      MatcherResult {
-        passed: false,
-        message: self.message,
-        negated_message: self.negated_message,
-        details
+    MatcherResult {
+      passed: (self.predicate)(actual),
+      message: self.message,
+      negated_message: self.negated_message,
+      details: self.detail match { case nil => nil, case explain: (T -> ?String) => explain(actual) }
+    }
+  }
+}
+
+## ---- Numbers and everything else with an order ----
+
+struct BeGreaterThanMatcher T { threshold: T }
+
+fn be_greater_than<T>(value: T) -> BeGreaterThanMatcher T where T: PartialOrd T { BeGreaterThanMatcher { threshold: value } }
+
+impl Matcher T for BeGreaterThanMatcher T where T: PartialOrd T {
+  fn matches(self: Self, actual: T) -> MatcherResult {
+    found(actual > self.threshold, "value", `to be greater than ${self.threshold}`) { => `actual value ${actual}` }
+  }
+}
+
+struct BeLessThanMatcher T { threshold: T }
+
+fn be_less_than<T>(value: T) -> BeLessThanMatcher T where T: PartialOrd T { BeLessThanMatcher { threshold: value } }
+
+impl Matcher T for BeLessThanMatcher T where T: PartialOrd T {
+  fn matches(self: Self, actual: T) -> MatcherResult {
+    found(actual < self.threshold, "value", `to be less than ${self.threshold}`) { => `actual value ${actual}` }
+  }
+}
+
+struct BeBetweenMatcher T { lower: T, upper: T }
+
+## Between the two, or one of them.
+fn be_between<T>(lower: T, upper: T) -> BeBetweenMatcher T where T: PartialOrd T { BeBetweenMatcher { lower, upper } }
+
+impl Matcher T for BeBetweenMatcher T where T: PartialOrd T {
+  fn matches(self: Self, actual: T) -> MatcherResult {
+    found(
+      actual >= self.lower && actual <= self.upper,
+      "value",
+      `to be between ${self.lower} and ${self.upper}`
+    ) { => `actual value ${actual}` }
+  }
+}
+
+struct BeWithinMatcher { target: f64, delta: f64 }
+
+## At most `delta` away from `target`, for results of float arithmetic.
+fn be_within(delta: f64, target: f64) -> BeWithinMatcher { BeWithinMatcher { target, delta } }
+
+impl Matcher f64 for BeWithinMatcher {
+  fn matches(self: Self, actual: f64) -> MatcherResult {
+    found(
+      actual >= self.target - self.delta && actual <= self.target + self.delta,
+      "value",
+      `to be within ±${self.delta} of ${self.target}`
+    ) { => `actual value ${actual}` }
+  }
+}
+
+## ---- Text ----
+
+struct StringEqMatcher { expected: String }
+
+## `eq` for a String, which shows both without other text around them.
+fn eq_string(expected: String) -> StringEqMatcher { StringEqMatcher { expected } }
+
+impl Matcher String for StringEqMatcher {
+  fn matches(self: Self, actual: String) -> MatcherResult {
+    found(actual == self.expected, "string", "to equal expected value") { => `expected: ${self.expected}, actual: ${actual}` }
+  }
+}
+
+struct StartsWithMatcher { prefix: String }
+
+fn start_with(prefix: String) -> StartsWithMatcher { StartsWithMatcher { prefix } }
+
+impl Matcher String for StartsWithMatcher {
+  fn matches(self: Self, actual: String) -> MatcherResult {
+    found(actual.starts_with(self.prefix), "string", `to start with "${self.prefix}"`) { => `actual value "${actual}"` }
+  }
+}
+
+struct EndsWithMatcher { suffix: String }
+
+fn end_with(suffix: String) -> EndsWithMatcher { EndsWithMatcher { suffix } }
+
+impl Matcher String for EndsWithMatcher {
+  fn matches(self: Self, actual: String) -> MatcherResult {
+    found(actual.ends_with(self.suffix), "string", `to end with "${self.suffix}"`) { => `actual value "${actual}"` }
+  }
+}
+
+struct IncludeSubstringMatcher { substring: String }
+
+fn include_substring(substring: String) -> IncludeSubstringMatcher { IncludeSubstringMatcher { substring } }
+
+impl Matcher String for IncludeSubstringMatcher {
+  fn matches(self: Self, actual: String) -> MatcherResult {
+    found(actual.contains(self.substring), "string", `to include "${self.substring}"`) { => `actual value "${actual}"` }
+  }
+}
+
+struct MatchRegexMatcher { pattern: String }
+
+## The pattern matches somewhere in the text. One that is not well-formed
+## fails the example with its own error.
+fn match_regex(pattern: String) -> MatchRegexMatcher { MatchRegexMatcher { pattern } }
+
+impl Matcher String for MatchRegexMatcher {
+  fn matches(self: Self, actual: String) -> MatcherResult {
+    found(regex_is_match(self.pattern, actual)!!, "value", `to match /${self.pattern}/`) { => `actual value "${actual}"` }
+  }
+}
+
+## ---- Arrays ----
+
+struct BeEmptyArrayMatcher Item {}
+
+fn be_empty_array<Item>() -> BeEmptyArrayMatcher Item { BeEmptyArrayMatcher Item {} }
+
+impl Matcher (Array Item) for BeEmptyArrayMatcher Item {
+  fn matches(self: Self, actual: Array Item) -> MatcherResult {
+    found(actual.is_empty(), "array", "to be empty") { => `length: ${actual.len()}` }
+  }
+}
+
+struct ContainMatcher Item { expected: Item }
+
+fn contain<Item>(value: Item) -> ContainMatcher Item where Item: PartialEq Item { ContainMatcher { expected: value } }
+
+impl Matcher (Array Item) for ContainMatcher Item where Item: PartialEq Item {
+  fn matches(self: Self, actual: Array Item) -> MatcherResult {
+    found(actual.any { item => item == self.expected }, "array", "to contain value") { => `${self.expected} in ${actual}` }
+  }
+}
+
+struct ContainAllMatcher Item { expected: Array Item }
+
+## Each of these, in any order; the array may have others.
+fn contain_all<Item>(values: Array Item) -> ContainAllMatcher Item where Item: PartialEq Item { ContainAllMatcher { expected: values } }
+
+impl Matcher (Array Item) for ContainAllMatcher Item where Item: PartialEq Item {
+  fn matches(self: Self, actual: Array Item) -> MatcherResult {
+    missing := self.expected.filter { wanted => !actual.any { item => item == wanted } }
+    found(missing.is_empty(), "array", "to contain all values") { => `missing ${missing} in ${actual}` }
+  }
+}
+
+## ---- Errors ----
+
+struct FailWithMatcher { expected_message: String }
+
+## A `!T` that is an error with exactly this message:
+## `expect(i64.parse("x")).to(fail_with("..."))`.
+fn fail_with(message: String) -> FailWithMatcher { FailWithMatcher { expected_message: message } }
+
+impl<T> Matcher (!T) for FailWithMatcher {
+  fn matches(self: Self, actual: !T) -> MatcherResult {
+    message := actual match { case error: Error => error.message(), case _ => nil }
+    MatcherResult {
+      passed: message == self.expected_message,
+      message: `expected an error with message "${self.expected_message}"`,
+      negated_message: `expected no error with message "${self.expected_message}"`,
+      details: outcome_text(actual)
+    }
+  }
+}
+
+struct FailAsMatcher E {}
+
+## A `!T` that is an error of type `E`, whatever its message:
+## `expect(stock.take("bolt", 9)).to(fail_with<OutOfStock>())`.
+fn fail_with<E>() -> FailAsMatcher E where E: Error { FailAsMatcher E {} }
+
+impl<T, E> Matcher (!T) for FailAsMatcher E where E: Error {
+  fn matches(self: Self, actual: !T) -> MatcherResult {
+    MatcherResult {
+      passed: actual match { case _: E => true, case _ => false },
+      message: "expected an error of the given type",
+      negated_message: "expected no error of the given type",
+      details: outcome_text(actual)
+    }
+  }
+}
+
+private fn outcome_text<T>(outcome: !T) -> String {
+  outcome match {
+    case error: Error => `error message was "${error.message()}"`,
+    case _ => "the call succeeded"
+  }
+}
+
+struct RaiseErrorMatcher { expected_message: ?String }
+
+## A block that raises: `expect({ => items[9]!! }).to(raise_error())`.
+fn raise_error() -> RaiseErrorMatcher { RaiseErrorMatcher { expected_message: nil } }
+
+## A block that raises an error with exactly this message.
+fn raise_error_with_message(message: String) -> RaiseErrorMatcher { RaiseErrorMatcher { expected_message: message } }
+
+## The block may return anything; only whether it raises matters.
+impl<R> Matcher (() -> R) for RaiseErrorMatcher {
+  fn matches(self: Self, block: () -> R) -> MatcherResult {
+    raised: ?Error := do { block(); nil } rescue { case error: Error => error }
+    raised match {
+      case nil => found(false, "block", "to raise an error") { => "block executed without raising an error" },
+      case error: Error => self.expected_message match {
+        case nil => found(true, "block", "to raise an error") { => "" },
+        case expected: String => MatcherResult {
+          passed: error.message() == expected,
+          message: `expected error message ${expected}, got ${error.message()}`,
+          negated_message: `expected block not to raise an error with message ${expected}`,
+          details: nil
+        }
       }
     }
   }

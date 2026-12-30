@@ -22,6 +22,6 @@ An example's block may use `!`: an error that leaves it fails the example.
 |---|---|
 | returns a value | `expect(value).to(eq(other))`; both sides have the same type |
 | returns `!T` and succeeds | `expect(call()!).to(eq(other))` |
-| returns `!T` and fails | `expect(call()).to(fail_with("message"))` |
+| returns `!T` and fails | `expect(call()).to(fail_with("message"))`, or `fail_with<OutOfStock>()` for any error of that type |
 | returns `?T`, absent | `expect(call()).to(be_nil())` |
 | raises | `expect({ => call() }).to(raise_error())`, or `raise_error_with_message("...")` |

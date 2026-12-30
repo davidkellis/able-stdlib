@@ -4,54 +4,8 @@ import able.core.interfaces.{Error}
 import able.text.string.{String}
 import able.random.{Random}
 import able.spec.filters.{matches_request}
-import able.spec.assertions.{
-  AssertionError,
-  BeFalseMatcher,
-  BeNilMatcher,
-  BeTruthyMatcher,
-  BeEmptyArrayMatcher,
-  BeWithinMatcher,
-  ContainMatcher,
-  ContainAllMatcher,
-  BeGreaterThanMatcher,
-  BeLessThanMatcher,
-  BeBetweenMatcher,
-  StartsWithMatcher,
-  EndsWithMatcher,
-  IncludeSubstringMatcher,
-  MatchRegexMatcher,
-  CustomMatcher,
-  EqMatcher,
-  Expectation,
-  FailWithMatcher,
-  RaiseErrorMatcher,
-  StringEqMatcher,
-  be_false::assertions_be_false,
-  be_nil::assertions_be_nil,
-  be_truthy::assertions_be_truthy,
-  be_empty_array::assertions_be_empty_array,
-  be_within::assertions_be_within,
-  contain::assertions_contain,
-  contain_all::assertions_contain_all,
-  be_greater_than::assertions_be_greater_than,
-  be_less_than::assertions_be_less_than,
-  be_between::assertions_be_between,
-  start_with::assertions_start_with,
-  end_with::assertions_end_with,
-  include_substring::assertions_include_substring,
-  match_regex::assertions_match_regex,
-  matcher::assertions_matcher,
-  matcher_with_details::assertions_matcher_with_details,
-  eq::assertions_eq,
-  eq_string::assertions_eq_string,
-  expect::assertions_expect,
-  to::assertions_to,
-  not_to::assertions_not_to,
-  fail_with::assertions_fail_with,
-  failure_from_assertion,
-  raise_error::assertions_raise_error,
-  raise_error_with_message::assertions_raise_error_with_message
-}
+import able.spec.assertions.{AssertionError}
+export * from able.spec.assertions
 import able.test.protocol.{
   DiscoveryRequest,
   Failure,
@@ -70,8 +24,6 @@ import able.test.protocol.{
 }
 import able.test.registry.{current_test_file, register_framework}
 FRAMEWORK_ID := "able.spec"
-to := assertions_to
-not_to := assertions_not_to
 struct SpecFramework {}
 struct SuiteConfig {
   allow_parallel: bool
@@ -147,83 +99,10 @@ methods ExampleOptions {
     self
   }
 }
-fn expect<T>(value: T) -> Expectation T {
-  assertions_expect(value)
+private fn failure_from_assertion(error: AssertionError) -> Failure {
+  Failure { message: error.message, details: error.details, location: error.location }
 }
-fn eq<T>(expected: T) -> EqMatcher T where T: PartialEq T {
-  assertions_eq(expected)
-}
-fn eq_string(expected: String) -> StringEqMatcher {
-  assertions_eq_string(expected)
-}
-fn be_nil() -> BeNilMatcher {
-  assertions_be_nil()
-}
-fn be_truthy() -> BeTruthyMatcher {
-  assertions_be_truthy()
-}
-fn be_false() -> BeFalseMatcher {
-  assertions_be_false()
-}
-fn be_empty_array<T>() -> BeEmptyArrayMatcher T {
-  assertions_be_empty_array()
-}
-fn contain<T>(value: T) -> ContainMatcher T {
-  assertions_contain(value)
-}
-fn be_within(delta: f64, target: f64) -> BeWithinMatcher {
-  assertions_be_within(delta, target)
-}
-fn contain_all<T>(values: Array T) -> ContainAllMatcher T {
-  assertions_contain_all(values)
-}
-fn be_greater_than(value: i64) -> BeGreaterThanMatcher i64 {
-  assertions_be_greater_than(value)
-}
-fn be_less_than(value: i64) -> BeLessThanMatcher i64 {
-  assertions_be_less_than(value)
-}
-fn match_regex(pattern: String) -> MatchRegexMatcher {
-  assertions_match_regex(pattern)
-}
-fn be_between(lower: i64, upper: i64) -> BeBetweenMatcher i64 {
-  assertions_be_between(lower, upper)
-}
-fn start_with(prefix: String) -> StartsWithMatcher {
-  assertions_start_with(prefix)
-}
-fn end_with(suffix: String) -> EndsWithMatcher {
-  assertions_end_with(suffix)
-}
-fn include_substring(substring: String) -> IncludeSubstringMatcher {
-  assertions_include_substring(substring)
-}
-fn matcher<T>(
-  message: String,
-  negated_message: String,
-  predicate: T -> bool
-) -> CustomMatcher T {
-  assertions_matcher(message, negated_message, predicate)
-}
-fn matcher_with_details<T>(
-  message: String,
-  negated_message: String,
-  predicate: T -> bool,
-  detail: T -> ?String
-) -> CustomMatcher T {
-  assertions_matcher_with_details(message, negated_message, predicate, detail)
-}
-## Accepts a `!T` that is an error with exactly this message:
-## `expect(i64.parse("")).to(fail_with("..."))`.
-fn fail_with(message: String) -> FailWithMatcher {
-  assertions_fail_with(message)
-}
-fn raise_error() -> RaiseErrorMatcher {
-  assertions_raise_error()
-}
-fn raise_error_with_message(message: String) -> RaiseErrorMatcher {
-  assertions_raise_error_with_message(message)
-}
+
 fn describe(name: String, body: SuiteBuilder -> void) -> void {
   builder := push_suite(name)
   body(builder)
