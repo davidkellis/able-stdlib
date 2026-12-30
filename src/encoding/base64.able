@@ -1,89 +1,22 @@
 package base64
 
-import able.kernel.{Array, __able_String_from_builtin}
+## Base64 (RFC 4648), in the standard and the URL-safe alphabet. Every
+## function is O(n). The encoders are the host's, which has machine
+## instructions for them.
+
 import able.core.interfaces.{Error}
+import able.kernel.{Array, __able_String_from_builtin}
+import able.text.string.{String}
 
 prelude go {
-import (
-  "encoding/base64"
-  "unicode/utf8"
-)
+import "encoding/base64"
 }
 
 prelude typescript {
 import { Buffer } from "node:buffer";
-import { TextDecoder } from "node:util";
 }
 
-prelude java {
-final class AbleBase64 {
-  // Go's StdEncoding decoder (encoding/base64 decodeQuantum), so offsets and
-  // padding rules match the Go runtimes: padding is required, CR and LF are
-  // skipped, and data after the padding is an error.
-  static byte[] decode(byte[] src) {
-    byte[] out = new byte[src.length / 4 * 3 + 3];
-    int n = 0;
-    int si = 0;
-    while (true) {
-      int[] dbuf = new int[4];
-      int dlen = 4;
-      boolean end = false;
-      for (int j = 0; j < 4; j++) {
-        if (si == src.length) {
-          if (j == 0) return java.util.Arrays.copyOf(out, n);
-          throw corrupt(si - j);
-        }
-        int in = src[si] & 0xff;
-        si++;
-        int value = sextet(in);
-        if (value >= 0) { dbuf[j] = value; continue; }
-        if (in == '\n' || in == '\r') { j--; continue; }
-        if (in != '=') throw corrupt(si - 1);
-        if (j < 2) throw corrupt(si - 1);
-        if (j == 2) {
-          while (si < src.length && (src[si] == '\n' || src[si] == '\r')) si++;
-          if (si == src.length) throw corrupt(src.length);
-          if (src[si] != '=') throw corrupt(si - 1);
-          si++;
-        }
-        while (si < src.length && (src[si] == '\n' || src[si] == '\r')) si++;
-        if (si < src.length) throw corrupt(si);
-        dlen = j;
-        end = true;
-        break;
-      }
-      int val = dbuf[0] << 18 | dbuf[1] << 12 | dbuf[2] << 6 | dbuf[3];
-      if (dlen == 4) out[n + 2] = (byte) val;
-      if (dlen >= 3) out[n + 1] = (byte) (val >> 8);
-      out[n] = (byte) (val >> 16);
-      n += dlen - 1;
-      if (end) return java.util.Arrays.copyOf(out, n);
-    }
-  }
-
-  static int sextet(int c) {
-    if (c >= 'A' && c <= 'Z') return c - 'A';
-    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-    if (c >= '0' && c <= '9') return c - '0' + 52;
-    if (c == '+') return 62;
-    if (c == '/') return 63;
-    return -1;
-  }
-
-  static IllegalArgumentException corrupt(int offset) {
-    return new IllegalArgumentException("illegal base64 data at input byte " + offset);
-  }
-
-  static String utf8(byte[] decoded) {
-    try {
-      return java.nio.charset.StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(decoded)).toString();
-    } catch (java.nio.charset.CharacterCodingException error) {
-      throw new IllegalArgumentException("decoded bytes are not valid UTF-8");
-    }
-  }
-}
-}
-
+## Returned by the decoders of `able.encoding.base64`, `hex` and `url`.
 struct DecodeError {
   message: String
 }
@@ -93,6 +26,21 @@ impl Error for DecodeError {
   fn cause(self: Self) -> ?Error { nil }
 }
 
+private BASE64_PAD := 61_u8
+## For each byte its six bits in the alphabet, or -1. The argument is the
+## last two characters, in which the alphabets differ.
+private BASE64_VALUES: Array i32 := alphabet_values("+/")
+private BASE64_URL_VALUES: Array i32 := alphabet_values("-_")
+
+private fn alphabet_values(last: String) -> Array i32 {
+  alphabet := __able_String_from_builtin(`ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789${last}`)
+  values: Array i32 := Array.with_capacity(256)
+  for _ in 0...256 { values.push(-1) }
+  for index in 0...64 { values.write_slot(alphabet.read_slot(index) as i64, index as i32) }
+  values
+}
+
+## `bytes` as base64 with `=` padding (RFC 4648 §4).
 extern typescript fn encode(bytes: Array u8) -> String {
   return Buffer.from(bytes ?? []).toString("base64");
 }
@@ -106,6 +54,7 @@ extern java fn encode(bytes: Array u8) -> String {
   return java.util.Base64.getEncoder().encodeToString(bytes);
 }
 
+## `encode`, as the ASCII bytes of the text.
 extern typescript fn encode_bytes(bytes: Array u8) -> Array u8 {
   const text = Buffer.from(bytes ?? []).toString("base64");
   return Array.from(text, (char) => char.charCodeAt(0));
@@ -122,122 +71,11 @@ extern java fn encode_bytes(bytes: Array u8) -> Array u8 {
   return java.util.Base64.getEncoder().encode(bytes);
 }
 
-extern typescript fn encode_string(value: String) -> String {
-  return Buffer.from(value ?? "", "utf8").toString("base64");
-}
-
-extern go fn encode_string(value: String) -> String {
-  return base64.StdEncoding.EncodeToString([]byte(value))
-}
-
-extern java fn encode_string(value: String) -> String {
-  return java.util.Base64.getEncoder().encodeToString(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-}
-
-extern typescript fn host_decode(value: String) -> DecodeError | Array u8 {
-  try {
-    return Array.from(Buffer.from(value ?? "", "base64"));
-  } catch (err) {
-    return { message: err && err.message ? String(err.message) : String(err) };
-  }
-}
-
-extern go fn host_decode(value: String) -> DecodeError | Array u8 {
-  decoded, err := base64.StdEncoding.DecodeString(value)
-  if err != nil {
-    return map[string]any{"message": err.Error()}
-  }
-  return decoded
-}
-
-extern typescript fn host_decode_bytes(value: Array u8) -> DecodeError | Array u8 {
-  try {
-    const encoded = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(value ?? []));
-    return Array.from(Buffer.from(encoded, "base64"));
-  } catch (err) {
-    return { message: err && err.message ? String(err.message) : String(err) };
-  }
-}
-
-extern go fn host_decode_bytes(value: Array u8) -> DecodeError | Array u8 {
-  value = able_borrowed_bytes(value)
-  decoded := make([]byte, base64.StdEncoding.DecodedLen(len(value)))
-  n, err := base64.StdEncoding.Decode(decoded, value)
-  if err != nil {
-    return map[string]any{"message": err.Error()}
-  }
-  return decoded[:n]
-}
-
-extern typescript fn host_decode_string(value: String) -> DecodeError | String {
-  try {
-    const buffer = Buffer.from(value ?? "", "base64");
-    return new TextDecoder("utf-8", { fatal: true }).decode(buffer);
-  } catch (err) {
-    return { message: err && err.message ? String(err.message) : String(err) };
-  }
-}
-
-extern go fn host_decode_string(value: String) -> DecodeError | String {
-  decoded, err := base64.StdEncoding.DecodeString(value)
-  if err != nil {
-    return map[string]any{"message": err.Error()}
-  }
-  if !utf8.Valid(decoded) {
-    return map[string]any{"message": "decoded bytes are not valid UTF-8"}
-  }
-  return string(decoded)
-}
-
-## JVM: Java throws and Able maps the failure to DecodeError. (A Go `!T`
-## extern raises its error instead of returning it, so Go returns the
-## DecodeError shape directly.)
-extern java fn java_decode(value: String) -> !Array u8 {
-  return AbleBase64.decode(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-}
-
-extern java fn java_decode_bytes(value: Array u8) -> !Array u8 {
-  return AbleBase64.decode(value);
-}
-
-extern java fn java_decode_string(value: String) -> !String {
-  return AbleBase64.utf8(AbleBase64.decode(value.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
-}
-
-private fn host_decode(value: String) -> DecodeError | Array u8 {
-  java_decode(value) match {
-    case error: Error => DecodeError { message: error.message() },
-    case bytes: Array u8 => bytes
-  }
-}
-
-private fn host_decode_bytes(value: Array u8) -> DecodeError | Array u8 {
-  java_decode_bytes(value) match {
-    case error: Error => DecodeError { message: error.message() },
-    case bytes: Array u8 => bytes
-  }
-}
-
-private fn host_decode_string(value: String) -> DecodeError | String {
-  java_decode_string(value) match {
-    case error: Error => DecodeError { message: error.message() },
-    case text: String => text
-  }
-}
-
-## The bytes that padded standard base64 (RFC 4648 §4) encodes. Returns
-## `DecodeError` for malformed text. O(n).
-fn decode(value: String) -> !Array u8 { host_decode(value) }
-
-## As `decode`, from the ASCII bytes of the base64 text. O(n).
-fn decode_bytes(value: Array u8) -> !Array u8 { host_decode_bytes(value) }
-
-## As `decode`, with the decoded bytes read as UTF-8 text; bytes that are
-## not UTF-8 are a `DecodeError` too. O(n).
-fn decode_string(value: String) -> !String { host_decode_string(value) }
+## The UTF-8 bytes of `value` as base64.
+fn encode_string(value: String) -> String { encode(__able_String_from_builtin(value)) }
 
 ## `bytes` in the URL-safe base64 alphabet (RFC 4648 §5: `-` and `_` in
-## place of `+` and `/`), with `=` padding. O(n).
+## place of `+` and `/`), with `=` padding.
 extern go fn encode_url(bytes: Array u8) -> String {
   bytes = able_borrowed_bytes(bytes)
   return base64.URLEncoding.EncodeToString(bytes)
@@ -248,7 +86,7 @@ extern java fn encode_url(bytes: Array u8) -> String {
 }
 
 ## `bytes` in the URL-safe base64 alphabet without `=` padding, as in JSON
-## Web Tokens. O(n).
+## Web Tokens.
 extern go fn encode_url_unpadded(bytes: Array u8) -> String {
   bytes = able_borrowed_bytes(bytes)
   return base64.RawURLEncoding.EncodeToString(bytes)
@@ -258,26 +96,99 @@ extern java fn encode_url_unpadded(bytes: Array u8) -> String {
   return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
 }
 
+## The bytes that padded standard base64 encodes. Line ends are skipped.
+## Returns `DecodeError` for malformed text, with the offset of the problem
+## in bytes.
+fn decode(value: String) -> !Array u8 { decode_with(__able_String_from_builtin(value), BASE64_VALUES, true) }
+
+## As `decode`, from the ASCII bytes of the base64 text.
+fn decode_bytes(value: Array u8) -> !Array u8 { decode_with(value, BASE64_VALUES, true) }
+
+## As `decode`, with the decoded bytes read as UTF-8 text; bytes that are
+## not UTF-8 are a `DecodeError` too.
+fn decode_string(value: String) -> !String {
+  String.from_bytes(decode(value)!) match {
+    case text: String => text,
+    case _: Error => DecodeError { message: "decoded bytes are not valid UTF-8" }
+  }
+}
+
 ## Decodes URL-safe base64, with or without `=` padding. Returns
 ## `DecodeError` for characters outside the alphabet (including `+` and `/`)
-## or a bad length, with the offset of the problem. O(n).
-fn decode_url(value: String) -> !Array u8 {
-  bytes := __able_String_from_builtin(value)
-  count := bytes.len()
-  standard: Array u8 := Array.with_capacity(count + 3)
-  padded := false
-  index := 0
-  while index < count {
-    byte := bytes.read_slot(index)
-    if byte == 43 || byte == 47 {
-      return DecodeError { message: `illegal base64 data at input byte ${index}` }
+## or a bad length, with the offset of the problem.
+fn decode_url(value: String) -> !Array u8 { decode_with(__able_String_from_builtin(value), BASE64_URL_VALUES, false) }
+
+private fn decode_with(text: Array u8, values: Array i32, needs_padding: bool) -> !Array u8 {
+  count := text.len()
+  out: Array u8 := Array.with_capacity(count // 4 * 3 + 3)
+  at := 0_i64
+  loop {
+    ## Whole groups of four, then one group with whatever interrupts them.
+    while at + 3 < count {
+      group := (values.read_slot(text.read_slot(at) as i64) .<< 18) .|
+        (values.read_slot(text.read_slot(at + 1) as i64) .<< 12) .|
+        (values.read_slot(text.read_slot(at + 2) as i64) .<< 6) .|
+        values.read_slot(text.read_slot(at + 3) as i64)
+      if group < 0 { break }
+      out.push((group .>> 16) as u8)
+      out.push(((group .>> 8) .& 255) as u8)
+      out.push((group .& 255) as u8)
+      at = at + 4
     }
-    if byte == 61 { padded = true }
-    standard.push(if byte == 45 { 43_u8 } elsif byte == 95 { 47_u8 } else { byte })
-    index = index + 1
+    group := 0
+    digits := 0
+    while digits < 4 {
+      at = skip_line_ends(text, at)
+      if at == count {
+        if digits == 0 { return out }
+        if needs_padding { return corrupt(at - (digits as i64)) }
+        if digits == 1 { return corrupt(at) }
+        break
+      }
+      byte := text.read_slot(at)
+      bits := values.read_slot(byte as i64)
+      if bits < 0 {
+        if byte != BASE64_PAD || digits < 2 { return corrupt(at) }
+        break
+      }
+      group = (group .<< 6) .| bits
+      digits = digits + 1
+      at = at + 1
+    }
+    if digits == 4 {
+      out.push((group .>> 16) as u8)
+      out.push(((group .>> 8) .& 255) as u8)
+      out.push((group .& 255) as u8)
+      continue
+    }
+    end := padding_end(text, at, digits)!
+    if end < count { return corrupt(end) }
+    if digits == 2 {
+      out.push((group .>> 4) as u8)
+    } else {
+      out.push((group .>> 10) as u8)
+      out.push(((group .>> 2) .& 255) as u8)
+    }
+    return out
   }
-  if !padded {
-    while standard.len() % 4 != 0 { standard.push(61_u8) }
-  }
-  decode_bytes(standard)
 }
+
+## Where the text goes on after the padding at `at` of a last group with
+## `digits` digits.
+private fn padding_end(text: Array u8, at: i64, digits: i32) -> !i64 {
+  if at == text.len() { return at }
+  next := skip_line_ends(text, at + 1)
+  if digits == 2 {
+    if next == text.len() { return corrupt(next) }
+    if text.read_slot(next) != BASE64_PAD { return corrupt(next - 1) }
+    next = skip_line_ends(text, next + 1)
+  }
+  next
+}
+
+private fn skip_line_ends(text: Array u8, at: i64) -> i64 {
+  while at < text.len() && (text.read_slot(at) == 10_u8 || text.read_slot(at) == 13_u8) { at = at + 1 }
+  at
+}
+
+private fn corrupt(at: i64) -> DecodeError { DecodeError { message: `illegal base64 data at input byte ${at}` } }

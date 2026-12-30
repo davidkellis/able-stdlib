@@ -3,6 +3,7 @@ package uuid
 ## Universally unique identifiers (RFC 9562).
 
 import able.collections.array
+import able.concurrency.{Mutex, with_lock}
 import able.core.errors.{RangeError}
 import able.core.interfaces.{Error}
 import able.crypto.random
@@ -31,37 +32,49 @@ impl Error for UuidError {
   fn cause(self: Self) -> ?Error { nil }
 }
 
-prelude java {
-// The previous version 7 value of this process, so that the next is larger.
-final class AbleUuid {
-  private static final java.security.SecureRandom SOURCE = new java.security.SecureRandom();
-  private static final long LOW_MASK = (1L << 62) - 1;
-  private static long millis = -1;
-  private static long high; // 12 bits
-  private static long low; // 62 bits
+## The previous version 7 value of this process: 48 bits of time, then 12
+## and 62 random bits. `spare` has 32 random bits not used yet, or is nil.
+private struct UuidClock { millis: i64, high: u64, low: u64, spare: ?u64 }
 
-  static synchronized long[] next(long now) {
-    if (now > millis) {
-      millis = now;
-      high = SOURCE.nextInt(1 << 12);
-      low = SOURCE.nextLong() & LOW_MASK;
-    } else {
-      // Same millisecond, or the clock went back: add a random step.
-      low += 1 + (SOURCE.nextInt() & 0xffffffffL);
-      if (low > LOW_MASK) {
-        low &= LOW_MASK;
-        if (++high == 1 << 12) {
-          high = 0;
-          millis++;
-        }
+private UUID_LOCK := Mutex.new()
+private UUID_CLOCK := UuidClock { millis: -1_i64, high: 0_u64, low: 0_u64, spare: nil }
+private UUID_LOW_MASK := 0x3FFFFFFFFFFFFFFF_u64
+
+methods UuidClock {
+  ## 32 random bits: one draw from the generator serves two calls.
+  private fn random_step(self: Self) -> u64 {
+    self.spare match {
+      case bits: u64 => {
+        self.spare = nil
+        bits
+      },
+      case nil => {
+        bits := random.next_u64()
+        self.spare = bits .>> 32
+        bits .& 0xFFFFFFFF_u64
       }
     }
-    return new long[] { millis << 16 | 0x7000 | high, 1L << 63 | low };
+  }
+
+  ## Moves to a larger value: a random one when the millisecond is new,
+  ## otherwise (also when the clock went back) a random step further.
+  private fn advance(self: Self, now: i64) -> void {
+    if now > self.millis {
+      self.millis = now
+      self.high = random.next_u64() .& 0xFFF_u64
+      self.low = random.next_u64() .& UUID_LOW_MASK
+      return
+    }
+    self.low = self.low + 1_u64 + self.random_step()
+    if self.low <= UUID_LOW_MASK { return }
+    self.low = self.low .& UUID_LOW_MASK
+    self.high = self.high + 1_u64
+    if self.high > 0xFFF_u64 {
+      self.high = 0_u64
+      self.millis = self.millis + 1
+    }
   }
 }
-}
-
-extern java fn next_v7(now: i64) -> Array i64 { return AbleUuid.next(now); }
 
 methods Uuid {
   ## The all-zero UUID.
@@ -80,8 +93,14 @@ methods Uuid {
   ## it, also from several tasks, which suits database keys. It reveals when
   ## it was made. O(1).
   fn v7() -> Uuid {
-    parts := next_v7(SystemTime.now().unix_millis())
-    Uuid { high: parts.read_slot(0) as u64, low: parts.read_slot(1) as u64 }
+    with_lock(UUID_LOCK) { =>
+      clock := UUID_CLOCK
+      clock.advance(SystemTime.now().unix_millis())
+      Uuid {
+        high: ((clock.millis as u64) .<< 16) .| 0x7000_u64 .| clock.high,
+        low: 0x8000000000000000_u64 .| clock.low
+      }
+    }
   }
 
   ## The UUID in `text`: 32 hexadecimal digits of either case, grouped
