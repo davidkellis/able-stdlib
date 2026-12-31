@@ -53,50 +53,6 @@ private fn collect(handle: ProcHandle, input: Array u8, owns_stdin: bool) -> !Ou
   Output { status, stdout: streams.read_slot(0), stderr: streams.read_slot(1) }
 }
 
-extern go fn process_collect(handle: ProcHandle, input: Array u8, owns_stdin: bool) -> IOError | Array (Array u8) {
-  proc, ok := handle.(*processHandle)
-  if !ok || proc == nil {
-    return processErrorFrom(errors.New("invalid ProcHandle"), nil)
-  }
-  var group sync.WaitGroup
-  var stderrData []byte
-  var stderrErr error
-  group.Add(1)
-  go func() {
-    defer group.Done()
-    stderrData, stderrErr = io.ReadAll(proc.stderr)
-  }()
-  if owns_stdin {
-    data := append([]byte(nil), input...)
-    group.Add(1)
-    go func() {
-      defer group.Done()
-      // A child that exits without reading its input is not an error.
-      if len(data) > 0 {
-        _, _ = proc.stdin.Write(data)
-      }
-      _ = proc.stdin.Close()
-    }()
-  }
-  stdoutData, stdoutErr := io.ReadAll(proc.stdout)
-  group.Wait()
-  _ = proc.stdout.Close()
-  _ = proc.stderr.Close()
-  if stdoutErr != nil {
-    return processErrorFrom(stdoutErr, nil)
-  }
-  if stderrErr != nil {
-    return processErrorFrom(stderrErr, nil)
-  }
-  if stdoutData == nil {
-    stdoutData = []byte{}
-  }
-  if stderrData == nil {
-    stderrData = []byte{}
-  }
-  return [][]byte{stdoutData, stderrData}
-}
-
 extern java fn process_java_collect(handle: ProcHandle, input: Array u8, owns_stdin: bool) -> !Array (Array u8) {
   try {
     NativeProcess process = NativeProcess.handle(handle);

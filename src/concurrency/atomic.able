@@ -17,10 +17,6 @@
 
 import able.kernel.{Mutex::KernelMutex}
 
-prelude go {
-import "sync/atomic"
-}
-
 prelude java {
 // The cell's value sits alone on its cache lines: without the padding, the
 // Able struct and handle that lead to the cell are allocated next to it, so
@@ -46,52 +42,29 @@ final class AbleAtomicLong extends AbleAtomicCellValue {
 }
 }
 
-extern go fn atomic_i64_new(value: i64) -> IoHandle {
-  cell := &atomic.Int64{}
-  cell.Store(value)
-  return cell
-}
 extern java fn atomic_i64_new(value: i64) -> IoHandle { return new AbleAtomicLong(value); }
 
-extern go fn atomic_i64_load(cell: IoHandle) -> i64 { return cell.(*atomic.Int64).Load() }
 extern java fn atomic_i64_load(cell: IoHandle) -> i64 { return ((AbleAtomicLong) cell).get(); }
 
-extern go fn atomic_i64_store(cell: IoHandle, value: i64) -> void { cell.(*atomic.Int64).Store(value) }
 extern java fn atomic_i64_store(cell: IoHandle, value: i64) -> void { ((AbleAtomicLong) cell).set(value); }
 
-extern go fn atomic_i64_swap(cell: IoHandle, value: i64) -> i64 { return cell.(*atomic.Int64).Swap(value) }
 extern java fn atomic_i64_swap(cell: IoHandle, value: i64) -> i64 { return ((AbleAtomicLong) cell).getAndSet(value); }
 
-extern go fn atomic_i64_cas(cell: IoHandle, expected: i64, replacement: i64) -> bool {
-  return cell.(*atomic.Int64).CompareAndSwap(expected, replacement)
-}
 extern java fn atomic_i64_cas(cell: IoHandle, expected: i64, replacement: i64) -> bool {
   return ((AbleAtomicLong) cell).compareAndSet(expected, replacement);
 }
 
 ## Go's Add returns the new value; report the previous one like Java's getAndAdd.
-extern go fn atomic_i64_fetch_add(cell: IoHandle, delta: i64) -> i64 { return cell.(*atomic.Int64).Add(delta) - delta }
 extern java fn atomic_i64_fetch_add(cell: IoHandle, delta: i64) -> i64 { return ((AbleAtomicLong) cell).getAndAdd(delta); }
 
-extern go fn atomic_bool_new(value: bool) -> IoHandle {
-  cell := &atomic.Bool{}
-  cell.Store(value)
-  return cell
-}
 extern java fn atomic_bool_new(value: bool) -> IoHandle { return new java.util.concurrent.atomic.AtomicBoolean(value); }
 
-extern go fn atomic_bool_load(cell: IoHandle) -> bool { return cell.(*atomic.Bool).Load() }
 extern java fn atomic_bool_load(cell: IoHandle) -> bool { return ((java.util.concurrent.atomic.AtomicBoolean) cell).get(); }
 
-extern go fn atomic_bool_store(cell: IoHandle, value: bool) -> void { cell.(*atomic.Bool).Store(value) }
 extern java fn atomic_bool_store(cell: IoHandle, value: bool) -> void { ((java.util.concurrent.atomic.AtomicBoolean) cell).set(value); }
 
-extern go fn atomic_bool_swap(cell: IoHandle, value: bool) -> bool { return cell.(*atomic.Bool).Swap(value) }
 extern java fn atomic_bool_swap(cell: IoHandle, value: bool) -> bool { return ((java.util.concurrent.atomic.AtomicBoolean) cell).getAndSet(value); }
 
-extern go fn atomic_bool_cas(cell: IoHandle, expected: bool, replacement: bool) -> bool {
-  return cell.(*atomic.Bool).CompareAndSwap(expected, replacement)
-}
 extern java fn atomic_bool_cas(cell: IoHandle, expected: bool, replacement: bool) -> bool {
   return ((java.util.concurrent.atomic.AtomicBoolean) cell).compareAndSet(expected, replacement);
 }

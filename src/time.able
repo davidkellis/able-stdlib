@@ -19,12 +19,6 @@ package time
 import able.core.errors.{OverflowError}
 import able.core.interfaces.{Error}
 
-prelude go {
-import gotime "time"
-
-var ableTimeOrigin = gotime.Now()
-}
-
 prelude java {
 final class AbleTime {
   private AbleTime() {}
@@ -47,17 +41,10 @@ final class AbleTime {
 }
 }
 
-extern go fn host_monotonic_nanos() -> i64 { return int64(gotime.Since(ableTimeOrigin)) }
 extern java fn host_monotonic_nanos() -> i64 { return System.nanoTime(); }
 
-extern go fn host_wall_nanos() -> i64 { return gotime.Now().UnixNano() }
 extern java fn host_wall_nanos() -> i64 { return AbleTime.wallNanos(); }
 
-extern go fn host_sleep_nanos(nanos: i64) -> void {
-  if nanos > 0 {
-    gotime.Sleep(gotime.Duration(nanos))
-  }
-}
 extern java fn host_sleep_nanos(nanos: i64) -> void { AbleTime.sleep(nanos); }
 
 ## Nanoseconds in a microsecond, millisecond, second, minute and hour.
@@ -164,9 +151,7 @@ methods Duration {
   }
 }
 
-## The Duration for `nanos`, or nil outside the i64 range. (The i64
-## intrinsics checked_add/checked_sub would resolve to the Duration methods
-## of the same name here on the Go runtimes.)
+## The Duration for `nanos`, or nil outside the i64 range.
 fn fit_nanos(nanos: i128) -> ?Duration {
   if nanos < (((-9223372036854775807_i64) - 1) as i128) || nanos > (9223372036854775807_i64 as i128) {
     return nil
@@ -361,8 +346,5 @@ impl Sub SystemTime Duration for SystemTime {
 
 ## Blocks the calling task for at least `duration`; returns at once for zero
 ## or negative durations. On the JVM only the calling task waits (tasks are
-## virtual threads), and cancelling the task ends the sleep early. On the Go
-## runtimes only the calling task waits under `ABLE_EXECUTOR=goroutine`;
-## the default serial executor does not yet move blocking host calls off
-## its one worker (§12.2.4), so there every task waits for the sleep.
+## virtual threads), and cancelling the task ends the sleep early.
 fn sleep(duration: Duration) -> void { host_sleep_nanos(duration.nanos) }

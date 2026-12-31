@@ -8,14 +8,6 @@ import able.core.interfaces.{Error}
 import able.kernel.{Array, __able_String_from_builtin}
 import able.text.string.{String}
 
-prelude go {
-import "encoding/base64"
-}
-
-prelude typescript {
-import { Buffer } from "node:buffer";
-}
-
 ## Returned by the decoders of `able.encoding.base64`, `hex` and `url`.
 struct DecodeError {
   message: String
@@ -41,31 +33,12 @@ private fn alphabet_values(last: String) -> Array i32 {
 }
 
 ## `bytes` as base64 with `=` padding (RFC 4648 §4).
-extern typescript fn encode(bytes: Array u8) -> String {
-  return Buffer.from(bytes ?? []).toString("base64");
-}
-
-extern go fn encode(bytes: Array u8) -> String {
-  bytes = able_borrowed_bytes(bytes)
-  return base64.StdEncoding.EncodeToString(bytes)
-}
 
 extern java fn encode(bytes: Array u8) -> String {
   return java.util.Base64.getEncoder().encodeToString(bytes);
 }
 
 ## `encode`, as the ASCII bytes of the text.
-extern typescript fn encode_bytes(bytes: Array u8) -> Array u8 {
-  const text = Buffer.from(bytes ?? []).toString("base64");
-  return Array.from(text, (char) => char.charCodeAt(0));
-}
-
-extern go fn encode_bytes(bytes: Array u8) -> Array u8 {
-  bytes = able_borrowed_bytes(bytes)
-  encoded := make([]byte, base64.StdEncoding.EncodedLen(len(bytes)))
-  base64.StdEncoding.Encode(encoded, bytes)
-  return encoded
-}
 
 extern java fn encode_bytes(bytes: Array u8) -> Array u8 {
   return java.util.Base64.getEncoder().encode(bytes);
@@ -76,10 +49,6 @@ fn encode_string(value: String) -> String { encode(__able_String_from_builtin(va
 
 ## `bytes` in the URL-safe base64 alphabet (RFC 4648 §5: `-` and `_` in
 ## place of `+` and `/`), with `=` padding.
-extern go fn encode_url(bytes: Array u8) -> String {
-  bytes = able_borrowed_bytes(bytes)
-  return base64.URLEncoding.EncodeToString(bytes)
-}
 
 extern java fn encode_url(bytes: Array u8) -> String {
   return java.util.Base64.getUrlEncoder().encodeToString(bytes);
@@ -87,10 +56,6 @@ extern java fn encode_url(bytes: Array u8) -> String {
 
 ## `bytes` in the URL-safe base64 alphabet without `=` padding, as in JSON
 ## Web Tokens.
-extern go fn encode_url_unpadded(bytes: Array u8) -> String {
-  bytes = able_borrowed_bytes(bytes)
-  return base64.RawURLEncoding.EncodeToString(bytes)
-}
 
 extern java fn encode_url_unpadded(bytes: Array u8) -> String {
   return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);

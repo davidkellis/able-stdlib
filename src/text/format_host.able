@@ -1,12 +1,7 @@
 package format
 
-## Host digit generation for finite, non-negative floats. Both hosts round
-## the exact binary value half-to-even, so their output is identical:
-## Go's strconv.FormatFloat and Java's BigDecimal with HALF_EVEN.
-
-prelude go {
-import "strconv"
-}
+## Host digit generation for finite, non-negative floats: the
+## exact binary value rounded half to even, with Java's BigDecimal.
 
 prelude java {
 final class AbleFloatFormat {
@@ -38,18 +33,12 @@ final class AbleFloatFormat {
 }
 
 ## Fixed notation with exactly `digits` fractional digits.
-extern go fn float_fixed_digits(value: f64, digits: i32) -> String {
-  return strconv.FormatFloat(value, 'f', int(digits), 64)
-}
 
 extern java fn float_fixed_digits(value: f64, digits: i32) -> String {
   return new java.math.BigDecimal(value).setScale(digits, java.math.RoundingMode.HALF_EVEN).toPlainString();
 }
 
 ## "d.ddde+XX" with `digits` fractional mantissa digits.
-extern go fn float_exponent_digits(value: f64, digits: i32) -> String {
-  return strconv.FormatFloat(value, 'e', int(digits), 64)
-}
 
 extern java fn float_exponent_digits(value: f64, digits: i32) -> String {
   return AbleFloatFormat.exponent(value, digits);

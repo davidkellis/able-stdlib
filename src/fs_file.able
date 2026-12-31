@@ -18,8 +18,7 @@ struct SeekEnd {}
 union SeekFrom = SeekStart | SeekCurrent | SeekEnd
 
 ## An open file: a Reader and Writer with a position. Unbuffered: each
-## `read`, `write` and `seek` is one host call (a system call on the Go
-## runtimes), so wrap it in `io.BufferedReader.wrap` or
+## `read`, `write` and `seek` is one host call, so wrap it in `io.BufferedReader.wrap` or
 ## `io.BufferedWriter.wrap` for many small operations. Close it when done;
 ## closing twice returns a Closed error. Not safe to use from several tasks
 ## at once.

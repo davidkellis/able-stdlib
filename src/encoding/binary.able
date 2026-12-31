@@ -16,10 +16,6 @@ import able.core.errors.{RangeError}
 import able.io.{EOF, IOError, Reader, Writer}
 import able.kernel.{Array}
 
-prelude go {
-import "math"
-}
-
 ## The most significant byte first, as in network protocols, PNG and Java.
 struct BigEndian;
 ## The least significant byte first, as in the memory of most computers, and
@@ -89,13 +85,9 @@ impl FixedWidth for f64 {
   fn from_bits(bits: u64) -> f64 { f64_of_bits(bits as i64) }
 }
 
-extern go fn f64_bits(value: f64) -> i64 { return int64(math.Float64bits(value)) }
 extern java fn f64_bits(value: f64) -> i64 { return Double.doubleToRawLongBits(value); }
-extern go fn f64_of_bits(bits: i64) -> f64 { return math.Float64frombits(uint64(bits)) }
 extern java fn f64_of_bits(bits: i64) -> f64 { return Double.longBitsToDouble(bits); }
-extern go fn f32_bits(value: f32) -> i32 { return int32(math.Float32bits(value)) }
 extern java fn f32_bits(value: f32) -> i32 { return Float.floatToRawIntBits(value); }
-extern go fn f32_of_bits(bits: i32) -> f32 { return math.Float32frombits(uint32(bits)) }
 extern java fn f32_of_bits(bits: i32) -> f32 { return Float.intBitsToFloat(bits); }
 
 ## The number whose bytes begin at `offset`: `read_at<u16>(bytes, 4, BigEndian)!`.

@@ -138,10 +138,7 @@ gives every attempt its own time, the other way round limits all together.
 
 Atomics never block. The other primitives keep their state behind an atomic
 or a short internal `Mutex` and park a waiting task on a private channel, so
-a parked task suspends only itself on every runtime (JVM virtual threads,
-the Go serial and goroutine executors). On the Go interpreters `main` is not
-a task and cannot block on a channel, so parking from `main` goes through a
-helper task (one task spawn per blocking wait; the JVM parks in place).
+a parked task suspends only itself (tasks are JVM virtual threads).
 
 A task cancelled while parked unwinds (spec §12.5). Anything already handed
 to it (a semaphore permit, a write lock) is passed on by a cleanup task.
