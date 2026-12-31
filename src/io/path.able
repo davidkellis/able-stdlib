@@ -112,8 +112,6 @@ impl Div String Path for Path {
 
 ## Name by name, so a directory comes just before what is in it.
 impl Ord for Path {
-  fn partial_cmp(self: Self, other: Self) -> Ordering { self.cmp(other) }
-
   fn cmp(self: Self, other: Self) -> Ordering {
     if self.prefix != other.prefix { return self.prefix.cmp(other.prefix) }
     for pair in self.parts.lazy().zip(other.parts) {

@@ -67,7 +67,7 @@ Bo
 
 NaN is the same key as NaN, and -0.0 the same as 0.0. Between two floats `<`
 and `==` are those of IEEE 754, false with NaN; `a.cmp(b)` is the order used
-for sorting.
+for sorting. `a.partial_cmp(b)` is nil when one of them is NaN.
 
 ## Decimal numbers (`able.numbers.decimal`)
 

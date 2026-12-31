@@ -82,7 +82,6 @@ impl Eq for FloatKey {
 
 impl Ord for FloatKey {
   fn cmp(self: Self, other: FloatKey) -> Ordering { self.value.cmp(other.value) }
-  fn partial_cmp(self: Self, other: FloatKey) -> Ordering { self.cmp(other) }
 }
 
 impl Hash for FloatKey {

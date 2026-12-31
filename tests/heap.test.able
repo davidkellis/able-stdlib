@@ -5,7 +5,6 @@ import able.collections.heap.{Heap}
 
 LargestFirst = impl Ord for i32 {
   fn cmp(self: Self, other: Self) -> Ordering { other.cmp(self) }
-  fn partial_cmp(self: Self, other: Self) -> Ordering { other.cmp(self) }
 }
 
 describe("Heap") { suite =>
