@@ -192,7 +192,6 @@ fn parse_u128_radix(text: String, radix: u32) -> !u128 {
 
 ## Fast path: the value of well-formed text within [min, max], or nil for
 ## anything else (including every error), which the Able parser then reports.
-## Only the JVM supplies a body; elsewhere the Able parser always runs.
 private fn host_parse_integer(text: String, radix: i32, min: i64, max: i64) -> ?i64 { nil }
 
 extern java fn host_parse_integer(text: String, radix: i32, min: i64, max: i64) -> ?i64 {

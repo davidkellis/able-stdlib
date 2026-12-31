@@ -8,10 +8,8 @@ package net
 ##
 ## Fallible operations return `!T` with a `NetError`; use `!` to propagate, `!!`
 ## to raise, or `or { err => ... }` to handle it. Blocking calls
-## (connect, accept, read, recv_from, DNS) suspend only the calling task:
-## tasks are virtual threads on the JVM, goroutines under
-## `ABLE_EXECUTOR=goroutine`, and the serial Go executor parks the task while
-## the host call runs.
+## (connect, accept, read, recv_from, DNS) suspend only the calling task, which
+## is a virtual thread.
 
 import able.kernel.{Array, __able_String_from_builtin}
 import able.collections.array

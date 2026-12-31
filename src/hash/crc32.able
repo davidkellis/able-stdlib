@@ -20,7 +20,6 @@ private fn crc_table() -> Array u32 {
 }
 
 ## The CRC-32 of `bytes` (`checksum` of "123456789" is 0xcbf43926).
-
 extern java fn checksum(bytes: Array u8) -> u32 {
   java.util.zip.CRC32 crc = new java.util.zip.CRC32();
   crc.update(bytes);

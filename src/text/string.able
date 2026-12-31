@@ -97,7 +97,7 @@ methods String {
     }
   }
 
-  ## True when the string has no bytes. O(1) on the JVM, O(n) on Go runtimes.
+  ## True when the string has no bytes. O(1).
   fn is_empty(self: Self) -> bool { self.len_bytes() == 0 }
 
   fn to_builtin(self: Self) -> Result String {
@@ -420,7 +420,6 @@ impl SizedIterator u8 for StringBytesIter {
   fn close(self: Self) -> void { self.offset = self.len_bytes }
 }
 
-
 impl Iterable char for String {
   fn iterator(self: Self) -> (Iterator char) { self.chars() }
 }
@@ -477,7 +476,6 @@ impl SizedIterator char for StringCharsIter {
   fn close(self: Self) -> void { self.offset = self.len_bytes }
 }
 
-
 impl Iterable Grapheme for String {
   fn iterator(self: Self) -> (Iterator Grapheme) { self.graphemes() }
 }
@@ -519,7 +517,6 @@ impl SizedIterator Grapheme for StringGraphemesIter {
   fn size(self: Self) -> i64 { remaining_graphemes(self.bytes, self.offset, self.len_bytes) }
   fn close(self: Self) -> void { self.offset = self.len_bytes }
 }
-
 
 impl Iterable Grapheme for StringGraphemesIter {
   fn iterator(self: Self) -> (Iterator Grapheme) { self }

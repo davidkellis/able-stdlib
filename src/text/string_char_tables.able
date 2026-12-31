@@ -4,7 +4,7 @@ package string
 ##
 ## Each table is decoded once, on first use, into a flat `Array i32` and then
 ## searched by binary search: O(log r) per lookup for a table of r runs (at
-## most 740). ASCII never reaches these tables. On the JVM the public char
+## most 740). ASCII never reaches these tables. The public char
 ## methods use java.lang.Character instead (same Unicode 16 data).
 
 import able.kernel.{Array, __able_String_from_builtin}

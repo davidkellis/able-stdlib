@@ -22,26 +22,22 @@ final class AbleSha512 {
 }
 
 ## The 64-byte SHA-512 digest of `bytes`.
-
 extern java fn digest(bytes: Array u8) -> Array u8 {
   return AbleSha512.digest(bytes);
 }
 
 ## The SHA-512 digest of the UTF-8 bytes of `value`.
-
 extern java fn digest_string(value: String) -> Array u8 {
   return AbleSha512.digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
 }
 
 ## The SHA-512 digest of `bytes` as lowercase hex.
-
 extern java fn hex(bytes: Array u8) -> String {
   return java.util.HexFormat.of().formatHex(AbleSha512.digest(bytes));
 }
 
 ## The SHA-512 digest of the UTF-8 bytes of `value` as lowercase hex
 ## (`hex_string("hello")` is "9b71d224bd62f378...").
-
 extern java fn hex_string(value: String) -> String {
   return java.util.HexFormat.of().formatHex(AbleSha512.digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
 }

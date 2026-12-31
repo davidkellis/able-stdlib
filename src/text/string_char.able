@@ -3,8 +3,8 @@ package string
 ## Character classification and simple case mapping for `char`.
 ##
 ## Classification follows Unicode 16 properties; every method is O(1) for
-## ASCII and O(log r) otherwise (a binary search over a small run table, or
-## java.lang.Character on the JVM). Case mapping is the one-to-one *simple*
+## ASCII and O(log r) otherwise (java.lang.Character, or a binary search over a
+## small run table). Case mapping is the one-to-one *simple*
 ## mapping from UnicodeData.txt, so it never changes the number of chars:
 ## 'ß'.to_upper() is 'ß', not "SS".
 

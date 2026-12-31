@@ -39,25 +39,21 @@ final class AbleHmac {
 }
 
 ## HMAC-SHA-256 of `message` under `key` (32 bytes).
-
 extern java fn sha256(key: Array u8, message: Array u8) -> Array u8 {
   return AbleHmac.mac("SHA-256", 64, key, message);
 }
 
 ## HMAC-SHA-256 of `message` under `key` as lowercase hex.
-
 extern java fn sha256_hex(key: Array u8, message: Array u8) -> String {
   return java.util.HexFormat.of().formatHex(AbleHmac.mac("SHA-256", 64, key, message));
 }
 
 ## HMAC-SHA-1 of `message` under `key` (20 bytes).
-
 extern java fn sha1(key: Array u8, message: Array u8) -> Array u8 {
   return AbleHmac.mac("SHA-1", 64, key, message);
 }
 
 ## HMAC-SHA-512 of `message` under `key` (64 bytes).
-
 extern java fn sha512(key: Array u8, message: Array u8) -> Array u8 {
   return AbleHmac.mac("SHA-512", 128, key, message);
 }

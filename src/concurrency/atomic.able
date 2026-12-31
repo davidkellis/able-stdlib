@@ -1,19 +1,17 @@
 ## Atomic cells shared between tasks.
 ##
 ## `AtomicI64` and `AtomicBool` wrap the host's lock-free atomics (a
-## cache-line-padded `VarHandle` cell and `java.util.concurrent.atomic` on the
-## JVM, Go's `sync/atomic` on the Go runtimes). Every operation is sequentially consistent: a store or a
-## successful `compare_and_swap` happens-before every later load that observes
+## cache-line-padded `VarHandle` cell and `java.util.concurrent.atomic`). Every
+## operation is sequentially consistent: a store or a successful `compare_and_swap` happens-before every later load that observes
 ## its value (§12.1.1), so an atomic flag may publish ordinary writes made
 ## before it was set.
 ##
-## `AtomicRef T` holds any Able value. It is lock-based on every backend
+## `AtomicRef T` holds any Able value. It is lock-based
 ## (Able values cannot cross the host boundary), so each operation costs one
 ## uncontended `Mutex` lock and unlock; it never blocks for long because no
 ## user code runs while the lock is held.
 ##
 ## Atomics are reference cells: copying the struct value shares the cell.
-
 
 import able.kernel.{Mutex::KernelMutex}
 
@@ -54,7 +52,7 @@ extern java fn atomic_i64_cas(cell: IoHandle, expected: i64, replacement: i64) -
   return ((AbleAtomicLong) cell).compareAndSet(expected, replacement);
 }
 
-## Go's Add returns the new value; report the previous one like Java's getAndAdd.
+## Returns the previous value.
 extern java fn atomic_i64_fetch_add(cell: IoHandle, delta: i64) -> i64 { return ((AbleAtomicLong) cell).getAndAdd(delta); }
 
 extern java fn atomic_bool_new(value: bool) -> IoHandle { return new java.util.concurrent.atomic.AtomicBoolean(value); }

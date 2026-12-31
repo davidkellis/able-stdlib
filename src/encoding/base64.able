@@ -33,13 +33,11 @@ private fn alphabet_values(last: String) -> Array i32 {
 }
 
 ## `bytes` as base64 with `=` padding (RFC 4648 §4).
-
 extern java fn encode(bytes: Array u8) -> String {
   return java.util.Base64.getEncoder().encodeToString(bytes);
 }
 
 ## `encode`, as the ASCII bytes of the text.
-
 extern java fn encode_bytes(bytes: Array u8) -> Array u8 {
   return java.util.Base64.getEncoder().encode(bytes);
 }
@@ -49,14 +47,12 @@ fn encode_string(value: String) -> String { encode(__able_String_from_builtin(va
 
 ## `bytes` in the URL-safe base64 alphabet (RFC 4648 §5: `-` and `_` in
 ## place of `+` and `/`), with `=` padding.
-
 extern java fn encode_url(bytes: Array u8) -> String {
   return java.util.Base64.getUrlEncoder().encodeToString(bytes);
 }
 
 ## `bytes` in the URL-safe base64 alphabet without `=` padding, as in JSON
 ## Web Tokens.
-
 extern java fn encode_url_unpadded(bytes: Array u8) -> String {
   return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
 }

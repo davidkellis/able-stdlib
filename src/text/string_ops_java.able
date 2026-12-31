@@ -2,7 +2,7 @@ package string
 
 ## JVM bodies for the String helpers in string_ops.able and string_split.able.
 ## They work on java.lang.String (UTF-16) directly and report char indices
-## as code point counts, so results match the byte-based Go bodies.
+## as code point counts.
 
 import able.kernel.{Array}
 

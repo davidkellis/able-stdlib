@@ -1,6 +1,6 @@
 package string
 
-## JVM bodies for the char property lookups. java.lang.Character (JDK 25)
+## Bodies for the char property lookups. java.lang.Character (JDK 25)
 ## implements the same Unicode 16 data as the generated tables: Alphabetic,
 ## Uppercase and Lowercase properties, category Nd and the simple case maps.
 

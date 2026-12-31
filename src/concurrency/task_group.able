@@ -200,7 +200,7 @@ fn despite_cancellation(wait: () -> void) -> void {
 }
 
 ## Whether waiting in this task ends with a cancellation error; from
-## here on it does not. On the Go host a cancelled task can still wait.
+## here on it does not.
 extern java fn take_cancellation() -> bool { return Thread.interrupted(); }
 
 extern java fn restore_cancellation() -> void { Thread.currentThread().interrupt(); }

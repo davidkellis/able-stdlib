@@ -1,8 +1,7 @@
 package http
 
 ## HTTP/1.1: messages (`Request`, `Response`, `Headers`), a client backed
-## by the host (`Client`; JVM java.net.http.HttpClient, Go net/http, so
-## HTTPS works) and a small server written in Able over `able.net`
+## by the host (`Client`; java.net.http.HttpClient, so HTTPS works) and a small server written in Able over `able.net`
 ## (`Server`, `Router`; see http_server.able for its limits).
 ##
 ## This file has the messages. http_values.able reads typed parameters,

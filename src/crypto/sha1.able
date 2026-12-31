@@ -22,26 +22,22 @@ final class AbleSha1 {
 }
 
 ## The 20-byte SHA-1 digest of `bytes`.
-
 extern java fn digest(bytes: Array u8) -> Array u8 {
   return AbleSha1.digest(bytes);
 }
 
 ## The SHA-1 digest of the UTF-8 bytes of `value`.
-
 extern java fn digest_string(value: String) -> Array u8 {
   return AbleSha1.digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
 }
 
 ## The SHA-1 digest of `bytes` as lowercase hex.
-
 extern java fn hex(bytes: Array u8) -> String {
   return java.util.HexFormat.of().formatHex(AbleSha1.digest(bytes));
 }
 
 ## The SHA-1 digest of the UTF-8 bytes of `value` as lowercase hex
 ## (`hex_string("hello")` is "aaf4c61ddcc5e8a2...").
-
 extern java fn hex_string(value: String) -> String {
   return java.util.HexFormat.of().formatHex(AbleSha1.digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
 }

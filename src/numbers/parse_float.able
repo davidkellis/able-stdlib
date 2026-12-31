@@ -89,14 +89,13 @@ private fn is_ascii_letter(byte: u8) -> bool {
 
 ## Nearest f64 (or f32 when `single`) to validated decimal text; ±inf when
 ## the value overflows.
-
 extern java fn host_parse_float(text: String, single: bool) -> f64 {
   return single ? (double) Float.parseFloat(text) : Double.parseDouble(text);
 }
 
 ## Fast path: the finite value of plain decimal text, or nil for anything
 ## else (inf/nan words, malformed text, overflow), which the Able code then
-## handles. Only the JVM supplies a body.
+## handles.
 private fn host_parse_float_fast(text: String, single: bool) -> ?f64 { nil }
 
 extern java fn host_parse_float_fast(text: String, single: bool) -> ?f64 {

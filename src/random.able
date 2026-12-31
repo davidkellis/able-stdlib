@@ -31,7 +31,6 @@ struct Random {
 
 ## 64 bits from the operating system's secure random source
 ## (Java's SecureRandom), mixed with or falling back to the clock.
-
 extern java fn random_entropy_seed() -> i64 {
   return AbleRandomEntropy.seed();
 }

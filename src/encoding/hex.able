@@ -8,16 +8,12 @@ import able.encoding.base64.{DecodeError}
 import able.kernel.{Array, __able_String_from_builtin}
 import able.text.string.{String}
 
-## The encoders are the host's: it writes many digits at a time.
-
 ## `bytes` as lowercase hex ("00ff10").
-
 extern java fn encode(bytes: Array u8) -> String {
   return java.util.HexFormat.of().formatHex(bytes);
 }
 
 ## `bytes` as uppercase hex ("00FF10").
-
 extern java fn encode_upper(bytes: Array u8) -> String {
   return java.util.HexFormat.of().withUpperCase().formatHex(bytes);
 }

@@ -6,16 +6,15 @@ package string
 ## counts Unicode scalar values (Able `char`) and `_graphemes` counts extended
 ## grapheme clusters. For a receiver of n bytes and a needle of m bytes:
 ## - searching is O(n * m) worst case and O(n) for typical text, in every unit;
-## - a `_bytes` position needs no conversion on byte-backed hosts; the JVM keeps
-##   text as UTF-16 and counts the UTF-8 widths of the prefix (O(position));
-## - a `_chars` position scans the prefix (O(position), with an ASCII fast
-##   path; the JVM counts a Latin-1 string's chars in O(1));
+## - text is kept as UTF-16, so a `_bytes` position adds up the UTF-8 widths of
+##   the prefix (O(position));
+## - a `_chars` position scans the prefix (O(position); O(1) for a Latin-1
+##   string);
 ## - a `_graphemes` position runs grapheme segmentation over the prefix;
 ## - a substring of k bytes costs O(k) plus its two positions.
-## Go runtimes currently copy the receiver's bytes once per call (O(n)).
 ##
-## The private `string_*` helpers below are the Go-runtime bodies; the JVM
-## replaces the byte and char ones in string_positions_java.able.
+## The byte and char ones of the private `string_*` helpers below are replaced by
+## those in string_positions_java.able.
 
 import able.kernel.{Array, __able_String_from_builtin}
 import able.collections.array
@@ -65,8 +64,7 @@ methods String {
 
   ## The `length` bytes (default: the rest) starting at byte `start`.
   ## RangeError when the range is out of bounds or either end splits a code
-  ## point. O(k) for a result of k bytes on byte-backed hosts; the JVM also
-  ## scans the prefix (O(start)).
+  ## point. O(start + k) for a result of k bytes.
   fn substring_bytes(self: Self, start: i64, length: ?i64) -> !String {
     if negative_range(start, length) { return substring_error(self, start, length, "bytes") }
     string_slice_bytes(self, start, length or { -1 }) match {

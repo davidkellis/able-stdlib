@@ -33,13 +33,11 @@ final class AbleFloatFormat {
 }
 
 ## Fixed notation with exactly `digits` fractional digits.
-
 extern java fn float_fixed_digits(value: f64, digits: i32) -> String {
   return new java.math.BigDecimal(value).setScale(digits, java.math.RoundingMode.HALF_EVEN).toPlainString();
 }
 
 ## "d.ddde+XX" with `digits` fractional mantissa digits.
-
 extern java fn float_exponent_digits(value: f64, digits: i32) -> String {
   return AbleFloatFormat.exponent(value, digits);
 }

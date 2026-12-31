@@ -77,7 +77,7 @@ fn with_timeout<T>(timeout: Duration, work: () -> !T) -> !T {
 ## `nil` once the channel is closed and drained, or `ChannelTimeout`. Must
 ## run inside a spawned task (an `await` context).
 fn receive_timeout<T>(channel: KernelChannel T, timeout: Duration) -> ?T | ChannelTimeout {
-  ## The arms return bool rather than `?T | ChannelTimeout`: the Go
+  ## The arms return bool rather than `?T | ChannelTimeout`: the
   ## typechecker drops `T` from a lambda annotated with a union holding a
   ## type parameter when one program is checked twice.
   received: ?T := nil

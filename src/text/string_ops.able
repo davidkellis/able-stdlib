@@ -8,8 +8,8 @@ package string
 ## are new strings, except that an operation that changes nothing may return
 ## the receiver itself. Whitespace means Unicode White_Space (`char.is_whitespace`).
 ##
-## The private `string_*` helpers below are the Go-runtime bodies; the JVM
-## replaces them with java.lang.String code in string_ops_java.able.
+## The private `string_*` helpers below are replaced by the java.lang.String code
+## in string_ops_java.able.
 
 import able.kernel.{Array, __able_String_from_builtin, __able_String_to_builtin, __able_char_to_codepoint}
 import able.collections.array
