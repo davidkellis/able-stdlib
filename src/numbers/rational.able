@@ -83,6 +83,7 @@ struct Rational {
   num: i64,
   den: i64
 }
+derive Clone for Rational
 
 methods Rational {
   fn new(numerator: i64, denominator: i64) -> Rational {

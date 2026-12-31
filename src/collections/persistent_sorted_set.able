@@ -1,6 +1,7 @@
 package persistent_sorted_set
 
 import able.kernel.{Array, Eq, Hash, Hasher}
+import able.kernel.{__able_clone_is_same}
 import able.collections.array
 import able.collections.map.{MapEntry}
 import able.collections.persistent_sorted_map.{PersistentSortedMap}
@@ -163,9 +164,10 @@ impl Extend T for PersistentSortedSet T where T: Ord {
   fn extend(self: Self, value: T) -> Self { self.add(value) }
 }
 
-## The set itself: it never changes. O(1).
-impl Clone for PersistentSortedSet T where T: Ord {
-  fn clone(self: Self) -> PersistentSortedSet T { self }
+## An independent copy, values included: O(n), or O(1) when they can never
+## change.
+impl Clone for PersistentSortedSet T where T: Ord + Clone {
+  fn clone(self: Self) -> PersistentSortedSet T { if __able_clone_is_same<T>() { self } else { PersistentSortedSet { map: self.map.clone() } } }
 }
 
 impl Iterable T for PersistentSortedSet T where T: Ord {

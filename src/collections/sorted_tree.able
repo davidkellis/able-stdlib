@@ -254,6 +254,18 @@ fn sorted_copy<K, V>(node: SortedNode K V) -> SortedNode K V {
   }
 }
 
+## A copy of the tree with its keys and values, each in its place. O(n).
+fn sorted_clone<K, V>(node: SortedNode K V) -> SortedNode K V where K: Clone, V: Clone {
+  node match {
+    case leaf: SortedLeaf K V => SortedLeaf { keys: leaf.keys.clone(), values: leaf.values.clone() },
+    case branch: SortedBranch K V => {
+      children: Array (SortedNode K V) := Array.with_capacity(branch.children.len())
+      for child in branch.children { children.push(sorted_clone(child)) }
+      SortedBranch { keys: branch.keys.clone(), children: children }
+    }
+  }
+}
+
 ## A position in a tree, moving in ascending key order. Holds the branches
 ## on the path to its leaf, so each step is O(1) amortized and starting is
 ## O(log n). Changing a mutable tree while a cursor walks it leaves the

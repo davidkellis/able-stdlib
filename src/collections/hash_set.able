@@ -52,10 +52,13 @@ methods HashSet T where T: Hash + Eq {
   ## O(1).
   fn is_empty(self: Self) -> bool { self.entries.len() == 0 }
 
+  ## A new set with the same values; `clone` copies those too. O(n).
+  fn clone_shallow(self: Self) -> HashSet T { HashSet { entries: self.entries.clone_shallow() } }
+
   ## Values in either set, as a new set that keeps this set's `Eq` and
   ## `Hash` choice. O(n + m) expected: copies this set and adds `other`.
   fn union(self: Self, other: HashSet T) -> HashSet T {
-    result := self.clone()
+    result := self.clone_shallow()
     visit_keys(other.entries, fn(value: T) -> void { result.add(value) })
     result
   }
@@ -152,7 +155,8 @@ impl Extend T for HashSet T where T: Hash + Eq {
   }
 }
 
-impl Clone for HashSet T where T: Hash + Eq {
+## An independent copy, values included. O(n).
+impl Clone for HashSet T where T: Hash + Eq + Clone {
   fn clone(self: Self) -> HashSet T { HashSet { entries: self.entries.clone() } }
 }
 

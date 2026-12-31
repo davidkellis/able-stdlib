@@ -1,5 +1,6 @@
 package vector
 import able.kernel.{Array}
+import able.kernel.{__able_clone_is_same}
 import able.collections.array
 import able.core.interfaces.{Default, Extend, Clone, Display, Index}
 import able.core.errors.{IndexError}
@@ -104,6 +105,13 @@ fn vector_copy<T>(items: Array T, extra: i64) -> Array T {
 fn vector_editable<T>(node: VectorNode T, edit: VectorEdit) -> VectorNode T {
   if edit.live && same(node.owner, edit) { return node }
   VectorNode { nodes: vector_copy(node.nodes, 1), leaves: vector_copy(node.leaves, 1), owner: edit }
+}
+
+## A copy of the node with all that is under it, elements included.
+fn vector_clone_node<T>(node: VectorNode T) -> VectorNode T where T: Clone {
+  nodes: Array (VectorNode T) := Array.with_capacity(node.nodes.len())
+  for child in node.nodes { nodes.push(vector_clone_node(child)) }
+  VectorNode { nodes: nodes, leaves: node.leaves.clone(), owner: VECTOR_FROZEN }
 }
 
 ## A path of new nodes from `level` down to `leaf`.
@@ -471,9 +479,13 @@ impl Extend T for Vector T {
   fn extend(self: Self, value: T) -> Self { self.push(value) }
 }
 
-## The vector itself: it never changes. O(1).
-impl Clone for Vector T {
-  fn clone(self: Self) -> Vector T { self }
+## An independent copy, elements included: O(n). The vector itself, O(1),
+## when they can never change, such as numbers and Strings.
+impl Clone for Vector T where T: Clone {
+  fn clone(self: Self) -> Vector T {
+    if __able_clone_is_same<T>() { return self }
+    Vector { count: self.count, shift: self.shift, root: vector_clone_node(self.root), tail: self.tail.clone() }
+  }
 }
 
 ## `xs[i]`: the element, or IndexError when out of range. O(log32 n).

@@ -208,7 +208,7 @@ private fn sink_for(options: LogOptions) -> LogSink {
 }
 
 private fn with_fields(bound: JsonObject, add: LogFields -> void) -> JsonObject {
-  fields := LogFields { object: JsonObject { entries: bound.entries.clone() } }
+  fields := LogFields { object: JsonObject { entries: bound.entries.clone_shallow() } }
   add(fields)
   fields.object
 }

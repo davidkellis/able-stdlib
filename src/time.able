@@ -92,7 +92,7 @@ struct Duration {
   nanos: i64
 }
 
-derive Eq, Ord, Hash for Duration
+derive Eq, Ord, Hash, Clone for Duration
 
 methods Duration {
   ## The empty duration.
@@ -277,7 +277,7 @@ struct Instant {
   nanos: i64
 }
 
-derive Eq, Ord, Hash for Instant
+derive Eq, Ord, Hash, Clone for Instant
 
 methods Instant {
   ## The current monotonic time. O(1); a host clock read.
@@ -312,7 +312,7 @@ struct SystemTime {
   nanos: i64
 }
 
-derive Eq, Ord, Hash for SystemTime
+derive Eq, Ord, Hash, Clone for SystemTime
 
 methods SystemTime {
   ## The current wall-clock time. O(1); a host clock read.

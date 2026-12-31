@@ -1,5 +1,6 @@
 package list
 import able.kernel.{Array}
+import able.kernel.{__able_clone_is_same}
 import able.collections.array
 import able.core.interfaces.{Default, Extend, Clone, Display}
 import able.kernel.{PartialEq, Eq, Hash, Hasher}
@@ -164,9 +165,15 @@ impl Extend T for List T {
   }
 }
 
-## The list itself: it never changes. O(1).
-impl Clone for List T {
-  fn clone(self: Self) -> List T { self }
+## An independent copy, elements included: O(n). The list itself, O(1), when
+## they can never change, such as numbers and Strings.
+impl Clone for List T where T: Clone {
+  fn clone(self: Self) -> List T {
+    if __able_clone_is_same<T>() { return self }
+    reversed: List T := List.new()
+    self.each { value => reversed = reversed.prepend(value.clone()) }
+    reversed.reverse()
+  }
 }
 
 ## `[a, b, ...]`, head first. O(n).

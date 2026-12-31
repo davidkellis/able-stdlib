@@ -73,6 +73,7 @@ struct Header {
   name: String,
   value: String
 }
+derive Clone for Header
 
 ## The header fields of a message, in order. Mutable. Names compare
 ## case-insensitively; a name may repeat (`add`). Lookups are O(n) in the
@@ -81,6 +82,7 @@ struct Headers {
   entries: Array Header,
   keys: Array String
 }
+derive Clone for Headers
 
 methods Headers {
   ## No fields. O(1).

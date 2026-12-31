@@ -115,7 +115,7 @@ describe("Array sorting") { suite =>
         by_key.push(Rec { key: (i * 7919 + 13) % 11, id: i })
         i = i + 1
       }
-      with_cmp := by_key.clone()
+      with_cmp := by_key.clone_shallow()
       by_key.sort_by { r => r.key }
       with_cmp.sort_with { x, y => x.key.cmp(y.key) }
       ok := true

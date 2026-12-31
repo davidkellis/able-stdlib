@@ -85,6 +85,7 @@ private fn sql_error(kind: SqlErrorKind, message: String) -> SqlError { SqlError
 
 ## SQL's NULL.
 struct SqlNull;
+derive Clone for SqlNull
 
 impl Display for SqlNull { fn to_string(self: Self) -> String { "null" } }
 

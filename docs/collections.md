@@ -120,6 +120,37 @@ PersistentSet, PersistentMap and PersistentQueue O(log32 n); `List` **O(n)**, be
 appends to a singly linked list, so eager transforms on a List are O(n^2)
 (build with `List.from(xs.lazy()...)` instead, which is O(n)).
 
+## Copies
+
+`xs.clone()` gives you your own copy, of the collection and of all that is in
+it: whatever you change in one, the other stays the same. The items need `Clone`.
+`xs.clone_shallow()` gives a new collection with the same items; it asks nothing
+of them. Every mutable collection has both.
+
+```able
+import able.std.*
+
+fn main() {
+  rows := [[1, 2], [3]]
+  own := rows.clone()
+  own[0]!!.push(9)
+  print(rows)
+  shallow := rows.clone_shallow()
+  shallow[0]!!.push(9)
+  print(rows)
+}
+```
+
+```
+[[1, 2], [3]]
+[[1, 2, 9], [3]]
+```
+
+A clone of a map clones the keys too, and keeps the order, the limit (LruCache)
+and the comparison (Heap) of the original. Iterators and `LazySeq` have no
+`clone`: they hold a running iteration. A persistent collection never needs
+`clone_shallow`: hand out the collection itself.
+
 ## Sequences
 
 | Operation | Array | Vector (persistent) | List (persistent) | Deque | LinkedList |
@@ -154,7 +185,7 @@ start from a vector) changes nodes it owns in place: `push` is O(1)
 amortized and `set` O(log32 n), and `finish()` returns the vector in O(1)
 (plus a copy of the tail); the builder may continue afterwards without
 changing the vectors it returned. Vector also implements `Index`
-(`v[i]` returns `!T`), `Clone` (itself, O(1)) and `Display` (`[a, b]`).
+(`v[i]` returns `!T`), `Clone` (O(n), or itself in O(1) for items that never change) and `Display` (`[a, b]`).
 
 Array also has, all in place unless noted:
 
@@ -170,7 +201,8 @@ Array also has, all in place unless noted:
 | `truncate(len)` | O(removed) |
 | `slice(start, end)`, `split_at(i)` | O(copied); new arrays |
 | `push_all(items)` | O(m) amortized |
-| `clone()` | O(n) |
+| `clone()` (`T: Clone`) | O(n), items cloned too; one copy of the memory for numbers, strings and the like |
+| `clone_shallow()` | O(n), the same items; one copy of the memory |
 
 Out-of-range indexes give `IndexError` (`set`, `insert`, `remove_at`,
 `swap`, `slice`, `split_at`) or `nil` (`get`).
@@ -283,7 +315,8 @@ one path copy per entry; `finish()` returns the map in O(1). `from`,
 `merge` and PersistentSet's `from` use it. Conversions: `HashMap.from(m)`
 and `PersistentMap.from(hash_map)` (both take any iterable of entries);
 `m.to_array()` and the other terminal operations come from `Iterable`.
-PersistentMap also implements `Clone` (itself, O(1)), `Default`, `Extend`
+PersistentMap also implements `Clone` (O(n), or itself in O(1) when keys and
+values never change), `Default`, `Extend`
 (an entry), `PartialEq`/`Eq`, `Hash` and `Display` (`{k: v, ...}`).
 
 ### OrderedMap, LruCache and Counter
@@ -475,7 +508,8 @@ with the older version, which stays valid and unchanged.
 | `range(start, end)` (inclusive, to `Array`) | - | - | - | O(log n + k) |
 | `keys`, `values`, `iterator`, `each` | O(n), O(1) per step | O(n) | O(n), O(1) per step | O(n) |
 | `clear` | O(1) | O(1) | - | - |
-| `clone` | O(n) copies the nodes | O(n) | O(1) (itself) | O(1) (itself) |
+| `clone` | O(n), nothing is compared | O(n) | O(n); O(1) (itself) for items that never change | the same |
+| `clone_shallow` | O(n) copies the nodes | O(n) | - | - |
 | `==`, `hash` | O(n) | O(n) | O(n) | O(n) |
 | `to_string` (`Display`) | O(n), `{k: v, ...}` | O(n), `{v, ...}` | O(n) | O(n) |
 | `union` | - | O(m log(n + m)) | - | O(m log(n + m)) |

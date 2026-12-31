@@ -1,0 +1,265 @@
+package clone_specs
+
+import able.spec.*
+import able.std.*
+import able.collections.bit_set.{BitSet}
+import able.collections.counter.{Counter}
+import able.collections.deque.{Deque}
+import able.collections.hash_set.{HashSet}
+import able.collections.heap.{Heap}
+import able.collections.linked_list.{LinkedList}
+import able.collections.list.{List}
+import able.collections.lru_cache.{LruCache}
+import able.collections.ordered_map.{OrderedMap}
+import able.collections.persistent_map.{PersistentMap, PersistentSet}
+import able.collections.persistent_queue.{PersistentQueue}
+import able.collections.persistent_sorted_map.{PersistentSortedMap}
+import able.collections.persistent_sorted_set.{PersistentSortedSet}
+import able.collections.queue.{Queue}
+import able.collections.tree_map.{TreeMap}
+import able.collections.tree_set.{TreeSet}
+import able.collections.union_find.{UnionFind}
+import able.collections.vector.{Vector}
+import able.json
+import able.json.{JsonArray, JsonObject, JsonValue}
+
+## An item that can change, inside and outside. Its id alone decides equality,
+## order and hash, so it can change while it is a key.
+struct Note { id: i64, title: String, tags: Array String }
+derive Clone for Note
+
+impl Eq for Note { fn eq(self: Self, other: Note) -> bool { self.id == other.id } }
+impl Hash for Note { fn hash(self: Self, hasher: Hasher) -> void { self.id.hash(hasher) } }
+impl Ord for Note {
+  fn partial_cmp(self: Self, other: Note) -> Ordering { self.cmp(other) }
+  fn cmp(self: Self, other: Note) -> Ordering { self.id.cmp(other.id) }
+}
+
+fn note(id: i64) -> Note { Note { id: id, title: "old", tags: ["old"] } }
+fn notes() -> Array Note { [note(1), note(2), note(3)] }
+fn texts(notes: Array Note) -> Array String { notes.map { item => `${item.id} ${item.title} ${item.tags}` } }
+fn change(notes: Array Note, word: String) {
+  for item in notes {
+    item.title = word
+    item.tags.push(word)
+  }
+}
+
+## `clone` keeps the content and shares nothing with `original`: neither the
+## items, what the items hold, nor the collection (`grow` adds to it).
+fn expect_own_copy<C>(original: C, items: C -> Array Note, grow: C -> void) where C: Clone {
+  before := texts(items(original))
+  copy := original.clone()
+  expect(texts(items(copy))).to(eq(before))
+  change(items(copy), "copy")
+  grow(copy)
+  expect(texts(items(original))).to(eq(before))
+  second := original.clone()
+  change(items(original), "original")
+  grow(original)
+  expect(texts(items(second))).to(eq(before))
+}
+
+## `clone_shallow` makes a collection of its own that holds the same items.
+fn expect_same_items<C>(original: C, copy: C, items: C -> Array Note, grow: C -> void) {
+  count := items(original).len()
+  change(items(copy), "both")
+  expect(texts(items(original))).to(eq(texts(items(copy))))
+  grow(copy)
+  expect(items(original).len()).to(eq(count))
+  expect(items(copy).len()).to(eq(count + 1))
+}
+
+describe("clone") { suite =>
+  suite.it("copies an Array") { _ctx =>
+    expect_own_copy(notes(), { c => c }, { c => c.push(note(9)) })
+    original := notes()
+    expect_same_items(original, original.clone_shallow(), { c => c }, { c => c.push(note(9)) })
+    grid := [[1, 2], [3]]
+    copy := grid.clone()
+    copy[0]!.push(7)
+    grid[1]!.push(8)
+    expect(grid).to(eq([[1, 2], [3, 8]]))
+    expect(copy).to(eq([[1, 2, 7], [3]]))
+  }
+
+  suite.it("copies a HashMap and its keys") { _ctx =>
+    make := fn() -> HashMap Note Note { HashMap.from(notes().map { item => MapEntry { key: note(item.id), value: item } }) }
+    keys := fn(c: HashMap Note Note) -> Array Note { c.keys().to_array().sorted() }
+    values := fn(c: HashMap Note Note) -> Array Note { c.values().to_array().sorted() }
+    grow := fn(c: HashMap Note Note) -> void { c.set(note(9), note(9)) }
+    expect_own_copy(make(), keys, grow)
+    expect_own_copy(make(), values, grow)
+    original := make()
+    expect_same_items(original, original.clone_shallow(), keys, grow)
+    copy := make().clone()
+    expect(copy.contains(note(2))).to(be_truthy())
+    copy.remove(note(2))
+    expect(copy.contains(note(2))).to(be_false())
+  }
+
+  suite.it("copies the hash collections") { _ctx =>
+    set := { => HashSet.from(notes()) }
+    items := fn(c: HashSet Note) -> Array Note { c.to_array().sorted() }
+    grow := fn(c: HashSet Note) -> void { c.add(note(9)) }
+    expect_own_copy(set(), items, grow)
+    original := set()
+    expect_same_items(original, original.clone_shallow(), items, grow)
+    counter: Counter Note := Counter.new()
+    for item in notes() { counter.add(item) }
+    counted := fn(c: Counter Note) -> Array Note { c.most_common().map { entry => entry.key }.sorted() }
+    expect_own_copy(counter, counted, { c => c.add(note(9)) })
+    shallow: Counter Note := Counter.new()
+    for item in notes() { shallow.add(item) }
+    expect_same_items(shallow, shallow.clone_shallow(), counted, { c => c.add(note(9)) })
+  }
+
+  suite.it("copies an OrderedMap and an LruCache in order") { _ctx =>
+    make := fn() -> OrderedMap Note Note {
+      map: OrderedMap Note Note := OrderedMap.new()
+      for id in [3, 1, 2] { map.set(note(id), note(id)) }
+      map
+    }
+    keys := fn(c: OrderedMap Note Note) -> Array Note { c.keys().to_array() }
+    values := fn(c: OrderedMap Note Note) -> Array Note { c.values().to_array() }
+    grow := fn(c: OrderedMap Note Note) -> void { c.set(note(9), note(9)) }
+    expect_own_copy(make(), keys, grow)
+    expect_own_copy(make(), values, grow)
+    original := make()
+    expect_same_items(original, original.clone_shallow(), keys, grow)
+    cache: LruCache i64 Note := LruCache.new(3)
+    for id in [1, 2, 3] { cache.set(id, note(id)) }
+    cache.get(1)
+    copy := cache.clone()
+    copy.set(4, note(4))
+    expect(copy.contains(2)).to(be_false())
+    expect(copy.contains(1)).to(be_truthy())
+    expect(cache.contains(2)).to(be_truthy())
+    copy.get(3) match { case item: Note => change([item], "copy"), case nil => fail("3 is missing") }
+    cache.get(3) match { case item: Note => expect(texts([item])).to(eq(["3 old [old]"])), case nil => fail("3 is missing") }
+  }
+
+  suite.it("copies the sequences") { _ctx =>
+    expect_own_copy(List.from(notes()), { c => c.to_array() }, { _c => void })
+    expect_own_copy(Vector.from(notes()), { c => c.to_array() }, { _c => void })
+    expect_own_copy(PersistentQueue.from(notes()), { c => c.to_array() }, { _c => void })
+    linked := LinkedList.from(notes())
+    expect_own_copy(linked, { c => c.to_array() }, { c => c.push_back(note(9)) })
+    again := LinkedList.from(notes())
+    expect_same_items(again, again.clone_shallow(), { c => c.to_array() }, { c => c.push_back(note(9)) })
+    deque := { => Deque.from(notes()) }
+    expect_own_copy(deque(), { c => c.to_array() }, { c => c.push_front(note(9)) })
+    ends := deque()
+    expect_same_items(ends, ends.clone_shallow(), { c => c.to_array() }, { c => c.push_front(note(9)) })
+    queue := { => Queue.from(notes()) }
+    expect_own_copy(queue(), { c => c.to_array() }, { c => c.enqueue(note(9)) })
+    line := queue()
+    expect_same_items(line, line.clone_shallow(), { c => c.to_array() }, { c => c.enqueue(note(9)) })
+  }
+
+  suite.it("copies the sorted collections and keeps their order") { _ctx =>
+    tree := fn() -> TreeMap Note Note {
+      map: TreeMap Note Note := TreeMap.new()
+      for item in notes() { map.set(note(item.id), item) }
+      map
+    }
+    keys := fn(c: TreeMap Note Note) -> Array Note { c.keys().to_array() }
+    values := fn(c: TreeMap Note Note) -> Array Note { c.values().to_array() }
+    grow := fn(c: TreeMap Note Note) -> void { c.set(note(9), note(9)) }
+    expect_own_copy(tree(), keys, grow)
+    expect_own_copy(tree(), values, grow)
+    original := tree()
+    expect_same_items(original, original.clone_shallow(), keys, grow)
+    copy := tree().clone()
+    copy.set(note(5), note(5))
+    expect(keys(copy).map { item => item.id }).to(eq([1, 2, 3, 5]))
+    set := { => TreeSet.from(notes()) }
+    expect_own_copy(set(), { c => c.to_array() }, { c => c.add(note(9)) })
+    same_notes := set()
+    expect_same_items(same_notes, same_notes.clone_shallow(), { c => c.to_array() }, { c => c.add(note(9)) })
+    heap := { => Heap.from(notes()) }
+    drained := fn(c: Heap Note) -> Array Note { 
+      rest := c.clone_shallow()
+      sorted: Array Note := []
+      while !rest.is_empty() { rest.pop() match { case item: Note => sorted.push(item), case nil => void } }
+      sorted
+    }
+    expect_own_copy(heap(), drained, { c => c.push(note(9)) })
+    pile := heap()
+    expect_same_items(pile, pile.clone_shallow(), drained, { c => c.push(note(9)) })
+    largest: Heap i64 := Heap.new_with { a: i64, b: i64 => b.cmp(a) }
+    for n in [4_i64, 8_i64, 6_i64] { largest.push(n) }
+    twin := largest.clone()
+    twin.push(7_i64)
+    expect([twin.pop(), twin.pop(), twin.pop()]).to(eq([8_i64, 7_i64, 6_i64]))
+    expect(largest.len()).to(eq(3_i64))
+  }
+
+  suite.it("copies the persistent maps and sets") { _ctx =>
+    hashed: PersistentMap Note Note := PersistentMap.new()
+    sorted: PersistentSortedMap Note Note := PersistentSortedMap.new()
+    for item in notes() {
+      hashed = hashed.set(note(item.id), item)
+      sorted = sorted.set(note(item.id), note(item.id))
+    }
+    expect_own_copy(hashed, fn(c: PersistentMap Note Note) -> Array Note { c.keys().to_array().sorted() }, { _c => void })
+    expect_own_copy(hashed, fn(c: PersistentMap Note Note) -> Array Note { c.values().to_array().sorted() }, { _c => void })
+    expect(hashed.clone().contains(note(2))).to(be_truthy())
+    expect_own_copy(sorted, { c => c.keys().to_array() }, { _c => void })
+    expect_own_copy(sorted, { c => c.values().to_array() }, { _c => void })
+    expect_own_copy(PersistentSet.from(notes()), { c => c.to_array().sorted() }, { _c => void })
+    expect_own_copy(PersistentSortedSet.from(notes()), { c => c.to_array() }, { _c => void })
+  }
+
+  suite.it("copies more than one node of a tree") { _ctx =>
+    many := (1_i64..3000_i64).lazy().map { id => note(id) }.to_array()
+    expect_own_copy(Vector.from(many), { c => c.to_array() }, { _c => void })
+    expect_own_copy(TreeSet.from(many), { c => c.to_array() }, { c => c.add(note(9000)) })
+    expect_own_copy(PersistentSet.from(many), { c => c.to_array().sorted() }, { _c => void })
+  }
+
+  suite.it("gives an unchanging persistent collection itself") { _ctx =>
+    numbers := Vector.from([1, 2, 3])
+    expect(same(numbers.clone(), numbers)).to(be_truthy())
+    names := PersistentSet.from(["a", "b"])
+    expect(same(names.clone(), names)).to(be_truthy())
+    lists := Vector.from([[1], [2]])
+    expect(same(lists.clone(), lists)).to(be_false())
+  }
+
+  suite.it("copies a BitSet and a UnionFind") { _ctx =>
+    bits := BitSet.from([1_i64, 70_i64])
+    copy := bits.clone()
+    copy.add(5_i64)
+    bits.remove(70_i64)
+    expect(bits.to_array()).to(eq([1_i64]))
+    expect(copy.to_array()).to(eq([1_i64, 5_i64, 70_i64]))
+    groups: UnionFind String := UnionFind.from(["a", "b", "c"])
+    joined := groups.clone()
+    joined.union("a", "b")
+    expect(groups.connected("a", "b")).to(be_false())
+    expect(joined.connected("a", "b")).to(be_truthy())
+  }
+
+  suite.it("copies optional items, pairs and JSON") { _ctx =>
+    maybe: Array (?(Array i64)) := [[1_i64], nil]
+    copy := maybe.clone()
+    copy[0] match { case found: Array i64 => found.push(2_i64), case _ => fail("no array") }
+    expect(maybe).to(eq([[1_i64], nil]))
+    expect(copy).to(eq([[1_i64, 2_i64], nil]))
+    pair := Pair { first: [1], second: "x" }
+    twin := pair.clone()
+    twin.first.push(2)
+    expect(pair.first).to(eq([1]))
+    value := json.parse("{\"list\": [1]}")!
+    other := value.clone()
+    other match {
+      case object: JsonObject => object.entries.get("list") match {
+        case list: JsonArray => list.items.push(2_i64),
+        case _ => fail("no list")
+      },
+      case _ => fail("no object")
+    }
+    expect(`${value} ${other}`).to(eq("{\"list\":[1]} {\"list\":[1,2]}"))
+  }
+}

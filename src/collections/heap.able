@@ -1,7 +1,7 @@
 package heap
 
 import able.collections.array
-import able.core.interfaces.{Default, Display, Extend, Less, Ord, Ordering}
+import able.core.interfaces.{Clone, Default, Display, Extend, Less, Ord, Ordering}
 import able.kernel.{Array}
 
 ## A mutable binary heap on an Array: `pop` and `peek` give the smallest
@@ -37,6 +37,10 @@ methods Heap T {
     }
     heap
   }
+
+  ## A new heap with the same values and order; `clone` copies the values too.
+  ## O(n).
+  fn clone_shallow(self: Self) -> Heap T { Heap T { data: self.data.clone_shallow(), before: self.before } }
 
   ## O(1).
   fn len(self: Self) -> i64 { self.data.len() }
@@ -103,6 +107,12 @@ impl Iterable T for Heap T {
 
 impl Default for Heap T where T: Ord {
   fn default() -> Heap T { Heap.new() }
+}
+
+## An independent copy, values included, that keeps the order given to
+## `new_with`. O(n).
+impl Clone for Heap T where T: Clone {
+  fn clone(self: Self) -> Heap T { Heap T { data: self.data.clone(), before: self.before } }
 }
 
 impl Extend T for Heap T where T: Ord {

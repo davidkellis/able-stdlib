@@ -22,6 +22,7 @@ struct BigInt {
   sign: i32,
   digits: Array i64
 }
+derive Clone for BigInt
 
 fn bigint_trim(digits: Array i64) -> void {
   loop {

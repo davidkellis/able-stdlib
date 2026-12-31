@@ -65,6 +65,9 @@ methods Counter T where T: Hash + Eq {
   ## The first `limit` of them.
   fn most_common(self: Self, limit: i64) -> Array (MapEntry T i64) { self.most_common().lazy().take(limit).to_array() }
 
+  ## A new counter of the same items; `clone` copies those too. O(n).
+  fn clone_shallow(self: Self) -> Counter T { Counter { counts: self.counts.clone_shallow() } }
+
   ## O(capacity).
   fn clear(self: Self) -> void { self.counts.clear() }
 }
@@ -76,7 +79,7 @@ impl Iterable (MapEntry T i64) for Counter T where T: Hash + Eq {
 ## The counts of both together, as a new counter. O(n + m) expected.
 impl Add (Counter T) (Counter T) for Counter T where T: Hash + Eq {
   fn add(self: Self, other: Counter T) -> Counter T {
-    sum := self.clone()
+    sum := self.clone_shallow()
     sum.merge(other)
     sum
   }
@@ -85,7 +88,7 @@ impl Add (Counter T) (Counter T) for Counter T where T: Hash + Eq {
 ## What is left when the counts of `other` are taken away. O(n + m) expected.
 impl Sub (Counter T) (Counter T) for Counter T where T: Hash + Eq {
   fn sub(self: Self, other: Counter T) -> Counter T {
-    rest := self.clone()
+    rest := self.clone_shallow()
     for { key, value } in other { rest.add(key, -value) }
     rest
   }
@@ -98,7 +101,8 @@ impl Extend T for Counter T where T: Hash + Eq {
     self
   }
 }
-impl Clone for Counter T where T: Hash + Eq { fn clone(self: Self) -> Counter T { Counter { counts: self.counts.clone() } } }
+## An independent copy, items included. O(n).
+impl Clone for Counter T where T: Hash + Eq + Clone { fn clone(self: Self) -> Counter T { Counter { counts: self.counts.clone() } } }
 
 ## `{a: 3, b: 1}`, the commonest first. O(n log n).
 impl Display for Counter T where T: Hash + Eq {

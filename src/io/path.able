@@ -21,7 +21,7 @@ struct Path {
   parts: Array String
 }
 
-derive Eq, Hash for Path
+derive Eq, Hash, Clone for Path
 
 methods Path {
   ## The path that `text` spells. `\` separates names as `/` does; "" is the

@@ -72,6 +72,7 @@ impl Float for f32 {
 ## 0.0, as in the order that `cmp` gives floats. `-key` sorts from large to
 ## small, with NaN at the end as well.
 struct FloatKey { value: f64 }
+derive Clone for FloatKey
 
 impl Eq for FloatKey {
   fn eq(self: Self, other: FloatKey) -> bool {

@@ -4,7 +4,7 @@ import able.kernel.{Array, KernelHasher}
 import able.collections.array
 import able.collections.map.{MapEntry}
 import able.core.iteration.{Iterator, IteratorEnd}
-import able.core.interfaces.{Hash, Eq, PartialEq}
+import able.core.interfaces.{Clone, Hash, Eq, PartialEq}
 
 ## The hash array mapped trie behind PersistentMap and PersistentSet, in the
 ## CHAMP layout (Steindorfer and Vinju): each node holds its own entries and
@@ -97,6 +97,18 @@ fn hamt_editable<K, V>(node: HamtNode K V, edit: HamtEdit) -> HamtNode K V {
     datamap: node.datamap, nodemap: node.nodemap,
     keys: node.keys.clone_shallow(), values: node.values.clone_shallow(), nodes: node.nodes.clone_shallow(),
     size: node.size, owner: edit
+  }
+}
+
+## A copy of the trie with its keys and values, each in its place. A clone
+## equals its original (spec 14.1.7), so no key is hashed again. O(n).
+fn hamt_clone<K, V>(node: HamtNode K V) -> HamtNode K V where K: Clone, V: Clone {
+  nodes: Array (HamtNode K V) := Array.with_capacity(node.nodes.len())
+  for child in node.nodes { nodes.push(hamt_clone(child)) }
+  HamtNode {
+    datamap: node.datamap, nodemap: node.nodemap,
+    keys: node.keys.clone(), values: node.values.clone(), nodes: nodes,
+    size: node.size, owner: HAMT_FROZEN
   }
 }
 
