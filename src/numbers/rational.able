@@ -1,7 +1,7 @@
 package rational
 
 import able.core.errors.{DivisionByZeroError, OverflowError}
-import able.core.interfaces.{PartialEq, Eq, Ord, Less, Greater, Equal, Display, Ordering, Add, Sub, Mul}
+import able.core.interfaces.{PartialEq, Eq, Ord, Less, Greater, Equal, Display, Hash, Ordering, Add, Div, Mul, Neg, Sub}
 import able.core.numeric.{
   Numeric,
   Number,
@@ -83,7 +83,7 @@ struct Rational {
   num: i64,
   den: i64
 }
-derive Clone for Rational
+derive Clone, Hash for Rational
 
 methods Rational {
   fn new(numerator: i64, denominator: i64) -> Rational {
@@ -234,6 +234,15 @@ impl Sub Rational Rational for Rational {
 
 impl Mul Rational Rational for Rational {
   fn mul(self: Self, rhs: Rational) -> Rational { self.mul(rhs) }
+}
+
+## Dividing by zero raises a `DivisionByZeroError`.
+impl Div Rational Rational for Rational {
+  fn div(self: Self, rhs: Rational) -> Rational { self.div(rhs) }
+}
+
+impl Neg Rational for Rational {
+  fn neg(self: Self) -> Rational { self.negate() }
 }
 
 impl Numeric for Rational {

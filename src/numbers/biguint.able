@@ -2,7 +2,7 @@ package biguint
 
 import able.collections.array.{Array}
 import able.core.errors.{OverflowError}
-import able.core.interfaces.{PartialEq, Eq, Ord, Less, Greater, Equal, Display, Ordering, Error, Add, Sub, Mul}
+import able.core.interfaces.{PartialEq, Eq, Ord, Less, Greater, Equal, Display, Hash, Ordering, Error, Add, Sub, Mul}
 import able.core.numeric.{Numeric, Number, NumericConversions, NumericConversionError}
 import able.numbers.bigint.{BigInt}
 import able.numbers.parse.{NumberParseError, parse_f64}
@@ -22,7 +22,7 @@ fn biguint_conversion_error(message: String) -> NumericConversionError {
 struct BigUint {
   digits: Array i64
 }
-derive Clone for BigUint
+derive Clone, Hash for BigUint
 
 fn biguint_trim(digits: Array i64) -> void {
   loop {

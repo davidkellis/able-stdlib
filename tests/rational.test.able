@@ -2,6 +2,7 @@ package rational_specs
 
 import able.numbers.rational.{Rational}
 import able.core.interfaces.{Less, Greater}
+import able.collections.hash_set.{HashSet}
 import able.spec.*
 
 describe("Rational") { suite =>
@@ -36,6 +37,15 @@ describe("Rational") { suite =>
     expect(quotient.to_string()).to(eq("3/2"))
 
     expect(fn() { half.div(Rational.new(0, 1)) }).to(raise_error())
+  }
+
+  suite.it("works with operators, and as a key") { _ =>
+    half := Rational.new(1, 2)
+    third := Rational.new(1, 3)
+    expect(half / third).to(eq(Rational.new(3, 2)))
+    expect(-half + third).to(eq(Rational.new(-1, 6)))
+    expect({ => half / Rational.new(0, 1) }).to(raise_error())
+    expect(HashSet.from([half, third, Rational.new(2, 4)]).len()).to(eq(2_i64))
   }
 
   suite.it("supports reciprocity, abs, and comparisons") { _ctx =>

@@ -143,6 +143,33 @@ invalid Decimal literal: "1,50"
 
 `BigInt` has `div_mod` for the quotient and remainder of its division.
 
+## Fractions (`able.numbers.rational`)
+
+```able
+import able.collections.array
+import able.numbers.rational.{Rational}
+
+fn main() -> void {
+  third := Rational.new(2, 6)
+  print(third)
+  print(third + third + third == Rational.from_i64(1))
+  print(-third / Rational.new(1, 2))
+  print([Rational.new(1, 2), third].sorted())
+  print(third.to_f64())
+}
+```
+
+```
+1/3
+true
+-2/3
+[1/3, 1/2]
+0.3333333333333333
+```
+
+Numerator and denominator are `i64`; a result that needs more raises an
+`OverflowError`, and dividing by zero a `DivisionByZeroError`.
+
 ## Statistics (`able.math.stats`)
 
 ```able
