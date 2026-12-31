@@ -54,8 +54,10 @@ methods Command {
     self.timeout match {
       case nil => collect(handle, input, true),
       case limit: Duration => with_timeout(limit) { => collect(handle, input, true) } or { error =>
-        process_kill(handle, sig_kill())
-        process_wait(handle)
+        ## The timeout is the error to give, also when the program has ended by
+        ## itself in the meantime and cannot be killed.
+        process_kill(handle, sig_kill()) or {}
+        process_wait(handle) or {}
         error
       }
     }

@@ -28,7 +28,7 @@ methods Scope {
     }
   }
 
-  fn #define(name: String, value: Value) { #names[name] = value }
+  fn #define(name: String, value: Value) -> void { #names[name] = value }
 }
 
 fn tokenize(source: String) {
