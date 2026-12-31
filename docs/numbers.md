@@ -33,6 +33,23 @@ fn main() -> void {
 `min_value()` is the other end. Generic code asks for `T: Bounded`. For a float
 these are the largest finite values; `f64.infinity()` is in `able.numbers.float`.
 
+## Bits
+
+Every integer type counts its bits, and unsigned ones the zeros at either end:
+
+```able
+import able.std
+
+fn main() -> void {
+  flags := 0b1011_0000_u8
+  print(`${flags.bit_count()} of ${flags.bit_length()} bits, ${flags.trailing_zeros()} zeros at the end, ${flags.leading_zeros()} in front`)
+}
+```
+
+```
+3 of 8 bits, 4 zeros at the end, 0 in front
+```
+
 ## Sorting and looking up floats (`able.numbers.float`)
 
 Floats sort like other numbers, with NaN after everything. NaN is not equal

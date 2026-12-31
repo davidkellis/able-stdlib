@@ -18,6 +18,9 @@ impl Error for MutexPoisoned {
   fn cause(self: Self) -> ?Error { nil }
 }
 
+## Runs `f` while `m` is locked and gives its result. The lock is released
+## however `f` ends. `import able.concurrency.{with_lock}` also permits
+## `m.with_lock { => ... }`.
 fn with_lock<T>(m: Mutex, f: fn() -> T) -> T {
   m.lock();
   do { f() } ensure { m.unlock() }

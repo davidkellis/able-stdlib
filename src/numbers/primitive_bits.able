@@ -1,0 +1,123 @@
+package primitives
+
+## Division with remainder and bit counts of the widths that primitives.able
+## does not cover, through the next wider or narrower one that it does.
+
+import able.core.errors.{DivisionByZeroError}
+import able.core.numeric.{DivModResult, Integral, Unsigned}
+
+impl Integral for i8 {
+  fn div_mod(self: Self, other: Self) -> DivModResult i8 {
+    if other == 0 { raise DivisionByZeroError {} }
+    DivModResult i8 { quotient: self // other, remainder: self % other }
+  }
+
+  fn bit_length(self: Self) -> i32 { (self as i32).bit_length() }
+  fn bit_count(self: Self) -> i32 { (self as u8).bit_count() }
+  fn is_even(self: Self) -> bool { self % 2 == 0 }
+  fn is_odd(self: Self) -> bool { self % 2 != 0 }
+}
+
+impl Integral for i16 {
+  fn div_mod(self: Self, other: Self) -> DivModResult i16 {
+    if other == 0 { raise DivisionByZeroError {} }
+    DivModResult i16 { quotient: self // other, remainder: self % other }
+  }
+
+  fn bit_length(self: Self) -> i32 { (self as i32).bit_length() }
+  fn bit_count(self: Self) -> i32 { (self as u16).bit_count() }
+  fn is_even(self: Self) -> bool { self % 2 == 0 }
+  fn is_odd(self: Self) -> bool { self % 2 != 0 }
+}
+
+impl Integral for i128 {
+  fn div_mod(self: Self, other: Self) -> DivModResult i128 {
+    if other == 0 { raise DivisionByZeroError {} }
+    DivModResult i128 { quotient: self // other, remainder: self % other }
+  }
+
+  fn bit_length(self: Self) -> i32 { (if self < 0 { (.~self as u128) + 1 } else { self as u128 }).bit_length() }
+  fn bit_count(self: Self) -> i32 { (self as u128).bit_count() }
+  fn is_even(self: Self) -> bool { self % 2 == 0 }
+  fn is_odd(self: Self) -> bool { self % 2 != 0 }
+}
+
+impl Integral for u8 {
+  fn div_mod(self: Self, other: Self) -> DivModResult u8 {
+    if other == 0 { raise DivisionByZeroError {} }
+    DivModResult u8 { quotient: self // other, remainder: self % other }
+  }
+
+  fn bit_length(self: Self) -> i32 { (self as u32).bit_length() }
+  fn bit_count(self: Self) -> i32 { (self as u32).bit_count() }
+  fn is_even(self: Self) -> bool { self % 2 == 0 }
+  fn is_odd(self: Self) -> bool { self % 2 != 0 }
+}
+
+impl Unsigned for u8 {
+  fn leading_zeros(self: Self) -> i32 { (self as u32).leading_zeros() - 24 }
+  fn trailing_zeros(self: Self) -> i32 { (self as u32).trailing_zeros().min(8) }
+}
+
+impl Integral for u16 {
+  fn div_mod(self: Self, other: Self) -> DivModResult u16 {
+    if other == 0 { raise DivisionByZeroError {} }
+    DivModResult u16 { quotient: self // other, remainder: self % other }
+  }
+
+  fn bit_length(self: Self) -> i32 { (self as u32).bit_length() }
+  fn bit_count(self: Self) -> i32 { (self as u32).bit_count() }
+  fn is_even(self: Self) -> bool { self % 2 == 0 }
+  fn is_odd(self: Self) -> bool { self % 2 != 0 }
+}
+
+impl Unsigned for u16 {
+  fn leading_zeros(self: Self) -> i32 { (self as u32).leading_zeros() - 16 }
+  fn trailing_zeros(self: Self) -> i32 { (self as u32).trailing_zeros().min(16) }
+}
+
+impl Integral for u64 {
+  fn div_mod(self: Self, other: Self) -> DivModResult u64 {
+    if other == 0 { raise DivisionByZeroError {} }
+    DivModResult u64 { quotient: self // other, remainder: self % other }
+  }
+
+  fn bit_length(self: Self) -> i32 { 64 - self.leading_zeros() }
+  fn bit_count(self: Self) -> i32 { ((self .>> 32) as u32).bit_count() + (self as u32).bit_count() }
+  fn is_even(self: Self) -> bool { self % 2 == 0 }
+  fn is_odd(self: Self) -> bool { self % 2 != 0 }
+}
+
+impl Unsigned for u64 {
+  fn leading_zeros(self: Self) -> i32 {
+    high := (self .>> 32) as u32
+    if high == 0 { 32 + (self as u32).leading_zeros() } else { high.leading_zeros() }
+  }
+  fn trailing_zeros(self: Self) -> i32 {
+    low := self as u32
+    if low == 0 { 32 + ((self .>> 32) as u32).trailing_zeros() } else { low.trailing_zeros() }
+  }
+}
+
+impl Integral for u128 {
+  fn div_mod(self: Self, other: Self) -> DivModResult u128 {
+    if other == 0 { raise DivisionByZeroError {} }
+    DivModResult u128 { quotient: self // other, remainder: self % other }
+  }
+
+  fn bit_length(self: Self) -> i32 { 128 - self.leading_zeros() }
+  fn bit_count(self: Self) -> i32 { ((self .>> 64) as u64).bit_count() + (self as u64).bit_count() }
+  fn is_even(self: Self) -> bool { self % 2 == 0 }
+  fn is_odd(self: Self) -> bool { self % 2 != 0 }
+}
+
+impl Unsigned for u128 {
+  fn leading_zeros(self: Self) -> i32 {
+    high := (self .>> 64) as u64
+    if high == 0 { 64 + (self as u64).leading_zeros() } else { high.leading_zeros() }
+  }
+  fn trailing_zeros(self: Self) -> i32 {
+    low := self as u64
+    if low == 0 { 64 + ((self .>> 64) as u64).trailing_zeros() } else { low.trailing_zeros() }
+  }
+}

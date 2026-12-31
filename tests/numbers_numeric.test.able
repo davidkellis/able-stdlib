@@ -58,6 +58,21 @@ describe("Numeric primitives") { suite =>
     expect(value.leading_zeros()).to(eq(28))
   }
 
+  suite.it("counts bits in every width") { _ctx =>
+    expect([(-1_i8).bit_count(), (-1_i16).bit_count(), (-1_i128).bit_count()]).to(eq([8, 16, 128]))
+    expect([(-128_i8).bit_length(), 300_i16.bit_length(), (-8_i128).bit_length()]).to(eq([8, 9, 4]))
+    expect([0_u8.leading_zeros(), 0_u16.trailing_zeros(), 0_u64.trailing_zeros(), 0_u128.leading_zeros()]).to(eq([8, 16, 64, 128]))
+    byte := 0b0011_0000_u8
+    expect([byte.leading_zeros(), byte.trailing_zeros(), byte.bit_length(), byte.bit_count()]).to(eq([2, 4, 6, 2]))
+    wide := 1_u64 .<< 40
+    expect([wide.leading_zeros(), wide.trailing_zeros(), wide.bit_length(), wide.bit_count()]).to(eq([23, 40, 41, 1]))
+    wider := 1_u128 .<< 100
+    expect([wider.leading_zeros(), wider.trailing_zeros(), wider.bit_length(), wider.bit_count()]).to(eq([27, 100, 101, 1]))
+    expect(18446744073709551615_u64.bit_count()).to(eq(64))
+    expect((-3_i8).is_odd() && 6_u64.is_even()).to(be_truthy())
+    expect(7_u8.div_mod(2).quotient).to(eq(3_u8))
+  }
+
   suite.it("exposes f64 helpers and conversions") { _ctx =>
     expect((-5.25).abs()).to(eq(5.25))
     expect(5.5.clamp(0.0, 5.0)).to(eq(5.0))

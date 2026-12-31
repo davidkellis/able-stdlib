@@ -1,6 +1,7 @@
 # Concurrency utilities (`able.concurrency`)
 
 `spawn`, `Future`, `Channel`, `Mutex` and `await` are described in spec §12.
+`with_lock(mutex) { => ... }` of `able.concurrency` runs a block under a lock.
 This page covers the utilities built on them. Everything is imported from
 `able.concurrency`; `Duration` and `Instant` come from `able.time`.
 

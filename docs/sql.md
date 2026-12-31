@@ -81,6 +81,7 @@ fn main() -> !void {
 
   row := db.query_one("select * from users where name = ?", ["Bob"])!
   print(row)
+  print(User.from_row(row)!.name)
   print(row.read<String>("email") match { case error: Error => error.message(), case text: String => text })
   print(row.read<i64>("name") match { case error: Error => error.message(), case _ => "" })
 }
@@ -90,6 +91,7 @@ fn main() -> !void {
 Ada: ada@example.com
 Bob: no address
 id=2 name=Bob email=null
+Bob
 column "email": expected a text, got NULL
 column "name": expected an integer, got a text
 ```
