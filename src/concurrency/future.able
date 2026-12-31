@@ -15,7 +15,7 @@ impl Error for FutureError {
   fn cause(self: Self) -> ?Error { nil }
 }
 
-interface Future T for Handle {
+interface Future T for F {
   fn status(self: Self) -> FutureStatus;
   fn value(self: Self) -> !T;
   fn cancel(self: Self) -> void;
