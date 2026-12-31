@@ -195,11 +195,10 @@ impl PartialEq i32 for Decimal { fn eq(self: Self, other: i32) -> bool { self ==
 impl PartialEq i64 for Decimal { fn eq(self: Self, other: i64) -> bool { self == Decimal.from_i64(other) } }
 
 impl Ord for Decimal {
-  fn partial_cmp(self: Self, other: Decimal) -> Ordering { compare(self, other) }
   fn cmp(self: Self, other: Decimal) -> Ordering { compare(self, other) }
 }
-impl PartialOrd i32 for Decimal { fn partial_cmp(self: Self, other: i32) -> Ordering { compare(self, Decimal.from_i64(other)) } }
-impl PartialOrd i64 for Decimal { fn partial_cmp(self: Self, other: i64) -> Ordering { compare(self, Decimal.from_i64(other)) } }
+impl PartialOrd i32 for Decimal { fn partial_cmp(self: Self, other: i32) -> ?Ordering { compare(self, Decimal.from_i64(other)) } }
+impl PartialOrd i64 for Decimal { fn partial_cmp(self: Self, other: i64) -> ?Ordering { compare(self, Decimal.from_i64(other)) } }
 
 impl Hash for Decimal {
   fn hash(self: Self, hasher: Hasher) -> void {

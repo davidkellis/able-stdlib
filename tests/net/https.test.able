@@ -7,7 +7,7 @@ import able.core.interfaces.{Error}
 import able.fs
 import able.kernel.{Array}
 import able.net.{SocketAddr, TcpStream}
-import able.net.http.{Client, ClientOptions, ConnectionFailed, HttpError, Request, Response, Router, Server, ServerOptions}
+import able.net.http.{AnySite, Client, ClientOptions, ConnectionFailed, Cookie, HttpError, Request, Response, Router, Server, ServerOptions}
 import able.net.tls.{Certificate, DangerouslyIgnoreHostName, DangerouslyTrustAnyone, Identity, TlsListener, TlsListenerOptions, TlsOptions}
 import able.net.websocket.{WebSocket, WebSocketOptions}
 import able.spec.*
@@ -45,6 +45,29 @@ fn status(outcome: !Response) -> String {
 }
 
 describe("able.net.http over TLS") { suite =>
+  suite.it("makes cookies secure unless they say otherwise") { _ =>
+    ## One response for all requests: sending it must not change it.
+    shared := Response.new(200)
+      .set_cookie(Cookie.new("open", "1"))
+      .set_cookie(Cookie { ...Cookie.new("no", "1"), secure: false })
+      .set_cookie(Cookie { ...Cookie.new("yes", "1"), secure: true })
+      .set_cookie(Cookie { ...Cookie.new("any", "1"), same_site: AnySite })
+      .header("Set-Cookie", "raw=1")
+    with_server(Server.bind_tls(SocketAddr.localhost(0), identity("ec")!, { _ => shared })!) { place =>
+      client := Client.with_options(trusting()!)
+      for _ in 0...2 {
+        expect(client.get(`https://${place}/`)!.headers.get_all("Set-Cookie")).to(eq([
+          "open=1; Path=/; HttpOnly; SameSite=Lax; Secure",
+          "no=1; Path=/; HttpOnly; SameSite=Lax",
+          "yes=1; Path=/; Secure; HttpOnly; SameSite=Lax",
+          "any=1; Path=/; Secure; HttpOnly; SameSite=None",
+          "raw=1"
+        ]))
+      }
+      void
+    }
+  }
+
   suite.it("serves requests") { _ =>
     with_server(Server.bind_tls(SocketAddr.localhost(0), identity("ec")!, answer)!) { place =>
       client := Client.with_options(trusting()!)

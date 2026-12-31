@@ -12,7 +12,6 @@ struct Score { player: String, points: i64 }
 derive Eq for Score
 impl Ord for Score {
   fn cmp(self: Self, other: Self) -> Ordering { self.points.cmp(other.points).then(other.player.cmp(self.player)) }
-  fn partial_cmp(self: Self, other: Self) -> Ordering { self.cmp(other) }
 }
 
 fn best(scores: Iterable Score, count: i64) -> Array Score {

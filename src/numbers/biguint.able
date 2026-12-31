@@ -2,7 +2,7 @@ package biguint
 
 import able.collections.array.{Array}
 import able.core.errors.{OverflowError}
-import able.core.interfaces.{PartialEq, PartialOrd, Eq, Ord, Less, Greater, Equal, Display, Ordering, Error, Add, Sub, Mul}
+import able.core.interfaces.{PartialEq, Eq, Ord, Less, Greater, Equal, Display, Ordering, Error, Add, Sub, Mul}
 import able.core.numeric.{Numeric, Number, NumericConversions, NumericConversionError}
 import able.numbers.bigint.{BigInt}
 import able.numbers.parse.{NumberParseError, parse_f64}
@@ -363,12 +363,7 @@ impl Eq for BigUint {
   }
 }
 
-impl PartialOrd BigUint for BigUint {
-  fn partial_cmp(self: Self, other: BigUint) -> Ordering { self.compare(other) }
-}
-
 impl Ord for BigUint {
-  fn partial_cmp(self: Self, other: BigUint) -> Ordering { self.compare(other) }
   fn cmp(self: Self, other: BigUint) -> Ordering { self.compare(other) }
 }
 

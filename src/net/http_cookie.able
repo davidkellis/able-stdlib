@@ -20,7 +20,7 @@ struct AnySite {}
 union SameSite = Strict | Lax | AnySite
 
 ## A cookie to set. Change what `Cookie.new` gives:
-## `Cookie { ...Cookie.new("session", id), secure: true, max_age: Duration.from_days(30) }`.
+## `Cookie { ...Cookie.new("session", id), max_age: Duration.from_days(30) }`.
 struct Cookie {
   name: String,
   ## Any text. It is percent-encoded on the way, and `Request.cookie` decodes it.
@@ -31,8 +31,11 @@ struct Cookie {
   domain: ?String,
   ## How long the browser keeps it; nil means until it is closed.
   max_age: ?Duration,
-  ## Only over https. False by default; use true wherever the site has https.
-  secure: bool,
+  ## Whether the browser sends it only over https. Nil, the default, means that
+  ## when the request came over https; true and false decide it. Behind a proxy
+  ## that ends https the requests come over http: use true there. A cookie for
+  ## `AnySite` is always secure, as browsers demand.
+  secure: ?bool,
   ## Hidden from scripts in the page. True by default.
   http_only: bool,
   ## `Lax` by default.
@@ -41,15 +44,15 @@ struct Cookie {
 
 methods Cookie {
   fn new(name: String, value: String) -> Cookie {
-    Cookie { name, value, path: "/", domain: nil, max_age: nil, secure: false, http_only: true, same_site: Lax }
+    Cookie { name, value, path: "/", domain: nil, max_age: nil, secure: nil, http_only: true, same_site: Lax }
   }
 
-  ## The value of a Set-Cookie field.
+  ## The value of a Set-Cookie field; without `Secure` when that is still open.
   private fn to_field(self: Self) -> String {
     if !is_token(self.name) { raise RangeError { message: `"${self.name}" cannot be the name of a cookie` } }
     same_site := self.same_site match { case Strict => "Strict", case Lax => "Lax", case AnySite => "None" }
     ## Browsers refuse SameSite=None without Secure.
-    secure := self.secure || self.same_site == AnySite
+    secure := self.same_site == AnySite || (self.secure or { false })
     [
       `${self.name}=${url.encode(self.value)}`,
       `Path=${self.path}`,
@@ -76,8 +79,13 @@ methods Request {
 }
 
 methods Response {
-  ## Has the browser keep `cookie`, and returns this response.
-  fn set_cookie(self: Self, cookie: Cookie) -> Response { self.header("Set-Cookie", cookie.to_field()) }
+  ## Has the browser keep `cookie`, and returns this response. The server adds
+  ## `Secure` for a cookie that leaves it open when it answers over https.
+  fn set_cookie(self: Self, cookie: Cookie) -> Response {
+    field := cookie.to_field()
+    if cookie.secure == nil && cookie.same_site != AnySite { self.open_cookies.push(field) }
+    self.header("Set-Cookie", field)
+  }
 
   ## Has the browser forget the cookie `name`, and returns this response. One
   ## that was set with another path or domain is removed with

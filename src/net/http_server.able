@@ -326,6 +326,7 @@ methods Server {
 
   private fn answer_requests(self: Self, connection: Connection) -> void {
     { options } := self
+    is_https := self.listener match { case _: TlsListener => true, case _: TcpListener => false }
     stream := connection.stream
     stream.set_nodelay(true) or {}
     stream.set_read_timeout(options.idle_timeout) or {}
@@ -335,12 +336,12 @@ methods Server {
       read_request(reader, options) match {
         case _: ReadEnd => { return },
         case { status, message }: ReadReject => {
-          write_response(stream, Response.text(status, message), "GET", false, true, date) or { return }
+          write_plain(stream, status, message, "GET", false, true, date) or { return }
           linger(stream)
           return
         },
         case incoming: Incoming => {
-          keeps := do { self.respond(connection, reader, incoming, date) } ensure { incoming.request.discard_uploads() }
+          keeps := do { self.respond(connection, reader, incoming, is_https, date) } ensure { incoming.request.discard_uploads() }
           if !keeps { return }
         }
       }
@@ -348,15 +349,18 @@ methods Server {
   }
 
   ## Answers a request; false when the connection ends with it.
-  private fn respond(self: Self, connection: Connection, reader: ConnReader, incoming: Incoming, date: DateField) -> bool {
+  private fn respond(
+    self: Self, connection: Connection, reader: ConnReader, incoming: Incoming, is_https: bool, date: DateField
+  ) -> bool {
     { request, keep_alive, is_current, unread } := incoming
     { stream } := connection
     { on_error } := self.options
     request.remote_addr = stream.peer_addr()
     response := answer(self.handler, request) { error => on_error(request, error) }
+    fields := if is_https { secure_cookies(response) } else { response.headers }
     is_whole := unread match { case nil => true, case body: BodyReader => body.skip_rest() }
     keeps := keep_alive && is_whole && !self.connections.closing && (is_current || response.streamed == nil)
-    if error: Error = write_response(stream, response, request.method, keeps, is_current, date) {
+    if error: Error = write_response(stream, response, fields, request.method, keeps, is_current, date) {
       ## The client has left, or a streamed body failed.
       if response.streamed != nil && !(error match { case _: NetError => true, case _ => false }) { on_error(request, error) }
       return false
@@ -614,15 +618,35 @@ private fn parse_chunk_size(text: String) -> ?i64 {
   if digits == 0 { nil } else { value }
 }
 
-## Writes `response` for a request with `method`. A streamed body fails with the
+## The header fields of `response` over https: cookies that leave it open are
+## `Secure`. The response itself stays as it is; a handler may send it again.
+private fn secure_cookies(response: Response) -> Headers {
+  { headers, open_cookies } := response
+  if open_cookies.is_empty() { return headers }
+  fields := Headers.new()
+  for { name, value } in headers {
+    is_open := ascii_lowercase(name) == "set-cookie" && open_cookies.contains(value)
+    fields.add(name, if is_open { `${value}; Secure` } else { value })
+  }
+  fields
+}
+
+private fn write_plain(
+  stream: NetStream, status: i32, message: String, method: String, keep_alive: bool, has_chunks: bool, date: DateField
+) -> !void {
+  response := Response.text(status, message)
+  write_response(stream, response, response.headers, method, keep_alive, has_chunks, date)
+}
+
+## Writes `response` with `headers` for a request with `method`. A streamed body fails with the
 ## error of its function, and the connection must then close.
 private fn write_response(
-  stream: NetStream, response: Response, method: String, keep_alive: bool, has_chunks: bool, date: DateField
+  stream: NetStream, response: Response, headers: Headers, method: String, keep_alive: bool, has_chunks: bool, date: DateField
 ) -> !void {
-  { status, headers, streamed } := response
+  { status, streamed } := response
   if !headers.entries.all { field => is_token(field.name) && !has_line_end(field.value) } {
     ## Somebody would write headers, or another response, through a value.
-    return write_response(stream, Response.text(500, "internal server error"), method, keep_alive, has_chunks, date)
+    return write_plain(stream, 500, "internal server error", method, keep_alive, has_chunks, date)
   }
   bodiless := (status >= 100 && status < 200) || status == 204 || status == 304
   head := `HTTP/1.1 ${status} ${reason_phrase(status)}\r\n`

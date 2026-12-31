@@ -31,7 +31,6 @@ derive Clone for Note
 impl Eq for Note { fn eq(self: Self, other: Note) -> bool { self.id == other.id } }
 impl Hash for Note { fn hash(self: Self, hasher: Hasher) -> void { self.id.hash(hasher) } }
 impl Ord for Note {
-  fn partial_cmp(self: Self, other: Note) -> Ordering { self.cmp(other) }
   fn cmp(self: Self, other: Note) -> Ordering { self.id.cmp(other.id) }
 }
 

@@ -557,6 +557,5 @@ private fn ratio_compare(lhs: Ratio, rhs: Ratio) -> Ordering {
 }
 
 impl Ord for Ratio {
-  fn partial_cmp(self: Self, other: Self) -> Ordering { ratio_compare(self, other) }
   fn cmp(self: Self, other: Self) -> Ordering { ratio_compare(self, other) }
 }
