@@ -24,5 +24,6 @@ export * from able.collections.ranges
 export * from able.core.numeric
 export * from able.numbers.float
 export * from able.numbers.parse
+export * from able.numbers.primitives
 export * from able.text.format
 export * from able.text.string

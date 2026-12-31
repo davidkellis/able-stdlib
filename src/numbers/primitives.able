@@ -12,28 +12,28 @@ import able.core.numeric.{
   DivModResult
 }
 
-fn numeric_error(message: String) -> NumericConversionError {
+private fn numeric_error(message: String) -> NumericConversionError {
   NumericConversionError { message }
 }
 
-I32_MIN: i32 := (-2147483647_i32) - 1
-I64_MIN: i64 := (-9223372036854775807_i64) - 1
+private I32_MIN: i32 := (-2147483647_i32) - 1
+private I64_MIN: i64 := (-9223372036854775807_i64) - 1
 
-fn __f64_abs(value: f64) -> f64 {
+private fn __f64_abs(value: f64) -> f64 {
   if value < 0.0 { -value } else { value }
 }
 
-fn __f64_is_nan(value: f64) -> bool {
+private fn __f64_is_nan(value: f64) -> bool {
   value != value
 }
 
-fn __f64_is_truncatable(value: f64) -> bool {
+private fn __f64_is_truncatable(value: f64) -> bool {
   upper_limit := 9223372036854775808.0
   min := (I64_MIN as f64)
   value < upper_limit && value >= min
 }
 
-fn __f64_trunc(value: f64) -> f64 {
+private fn __f64_trunc(value: f64) -> f64 {
   if __f64_is_nan(value) || value == 0.0 || !__f64_is_truncatable(value) {
     return value
   }
@@ -41,7 +41,7 @@ fn __f64_trunc(value: f64) -> f64 {
   if value < 0.0 && truncated == 0.0 { -0.0 } else { truncated }
 }
 
-fn __f64_floor(value: f64) -> f64 {
+private fn __f64_floor(value: f64) -> f64 {
   if __f64_is_nan(value) { return value }
   truncated := __f64_trunc(value)
   if value >= 0.0 || truncated == value {
@@ -51,7 +51,7 @@ fn __f64_floor(value: f64) -> f64 {
   }
 }
 
-fn __f64_ceil(value: f64) -> f64 {
+private fn __f64_ceil(value: f64) -> f64 {
   if __f64_is_nan(value) { return value }
   truncated := __f64_trunc(value)
   if value <= 0.0 || truncated == value {
@@ -61,7 +61,7 @@ fn __f64_ceil(value: f64) -> f64 {
   }
 }
 
-fn __f64_round(value: f64) -> f64 {
+private fn __f64_round(value: f64) -> f64 {
   if __f64_is_nan(value) { return value }
   truncated := __f64_trunc(value)
   fraction := value - truncated
@@ -74,7 +74,7 @@ fn __f64_round(value: f64) -> f64 {
   }
 }
 
-fn __f64_fract(value: f64) -> f64 {
+private fn __f64_fract(value: f64) -> f64 {
   if __f64_is_nan(value) { return value }
   floor_value := __f64_floor(value)
   result := value - floor_value
