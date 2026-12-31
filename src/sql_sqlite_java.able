@@ -12,6 +12,44 @@ prelude java {
 final class AbleSqlite {
   private AbleSqlite() {}
 
+  // What Linker looks up, and the signatures of the calls: a native executable
+  // (`able build --native`) knows only what is listed. A call added to Native
+  // needs its signature here, unless another has the same one.
+  static final String NATIVE_IMAGE_METADATA = """
+    {"reflection": [
+      {"type": "able.prog.AbleSqlite$Native", "methods": [{"name": "stop", "parameterTypes": ["long"]}]},
+      {"type": "java.lang.foreign.Arena", "methods": [{"name": "global", "parameterTypes": []}]},
+      {"type": "java.lang.foreign.FunctionDescriptor", "methods": [{"name": "of", "parameterTypes": ["java.lang.foreign.MemoryLayout", "java.lang.foreign.MemoryLayout[]"]}, {"name": "ofVoid", "parameterTypes": ["java.lang.foreign.MemoryLayout[]"]}]},
+      {"type": "java.lang.foreign.Linker", "methods": [{"name": "defaultLookup", "parameterTypes": []}, {"name": "downcallHandle", "parameterTypes": ["java.lang.foreign.MemorySegment", "java.lang.foreign.FunctionDescriptor", "java.lang.foreign.Linker$Option[]"]}, {"name": "nativeLinker", "parameterTypes": []}, {"name": "upcallStub", "parameterTypes": ["java.lang.invoke.MethodHandle", "java.lang.foreign.FunctionDescriptor", "java.lang.foreign.Arena", "java.lang.foreign.Linker$Option[]"]}]},
+      {"type": "java.lang.foreign.Linker$Option", "methods": [{"name": "critical", "parameterTypes": ["boolean"]}]},
+      {"type": "java.lang.foreign.Linker$Option[]"},
+      {"type": "java.lang.foreign.MemoryLayout"},
+      {"type": "java.lang.foreign.MemoryLayout[]"},
+      {"type": "java.lang.foreign.MemorySegment", "methods": [{"name": "address", "parameterTypes": []}, {"name": "ofArray", "parameterTypes": ["byte[]"]}]},
+      {"type": "java.lang.foreign.SymbolLookup", "methods": [{"name": "find", "parameterTypes": ["java.lang.String"]}, {"name": "libraryLookup", "parameterTypes": ["java.lang.String", "java.lang.foreign.Arena"]}]},
+      {"type": "java.lang.foreign.ValueLayout", "fields": [{"name": "ADDRESS"}, {"name": "JAVA_DOUBLE"}, {"name": "JAVA_INT"}, {"name": "JAVA_LONG"}]}
+    ], "foreign": {"downcalls": [
+      {"returnType": "jint", "parameterTypes": ["jlong"]},
+      {"returnType": "jlong", "parameterTypes": ["jlong", "jint"]},
+      {"returnType": "void", "parameterTypes": ["jlong", "void*", "jlong"], "options": {"critical": {"allowHeapAccess": true}}},
+      {"returnType": "jint", "parameterTypes": ["jlong", "jlong", "jint", "jlong", "jlong"]},
+      {"returnType": "void", "parameterTypes": ["jlong"]},
+      {"returnType": "jlong", "parameterTypes": ["jlong"]},
+      {"returnType": "void", "parameterTypes": ["jlong", "jint", "jlong", "jlong"]},
+      {"returnType": "jint", "parameterTypes": ["jlong", "jint"]},
+      {"returnType": "jlong", "parameterTypes": ["jint"]},
+      {"returnType": "jint", "parameterTypes": ["jlong", "jint", "jlong"]},
+      {"returnType": "jint", "parameterTypes": ["jlong", "jint", "jint"]},
+      {"returnType": "void", "parameterTypes": ["void*", "jlong", "jlong"], "options": {"critical": {"allowHeapAccess": true}}},
+      {"returnType": "jdouble", "parameterTypes": ["jlong", "jint"]},
+      {"returnType": "jint", "parameterTypes": ["jlong", "jint", "jdouble"]},
+      {"returnType": "jint", "parameterTypes": ["jlong", "jint", "void*", "jint", "jlong"], "options": {"critical": {"allowHeapAccess": true}}},
+      {"returnType": "jint", "parameterTypes": ["jlong", "jlong", "jint", "jlong"]}
+    ], "directUpcalls": [
+      {"class": "able.prog.AbleSqlite$Native", "method": "stop", "returnType": "jint", "parameterTypes": ["jlong"]}
+    ]}}
+    """;
+
   // What the user asked for, set before Native is initialized.
   static volatile String wanted;
 
