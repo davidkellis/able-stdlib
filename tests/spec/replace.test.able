@@ -1,0 +1,57 @@
+package spec_replace_test
+
+## `replace` with functions and implementations of the library: what other
+## packages call while the block runs is the replacement.
+
+import able.collections.array
+import able.concurrency
+import able.os
+import able.spec.*
+import able.text.string
+import able.time.*
+import able.time.zone.{TimeZone}
+
+struct Receipt { cents: i64 }
+
+impl Display for Receipt {
+  fn to_string(self: Self) -> String { `${self.cents} cents` }
+}
+Euros = impl Display for Receipt {
+  fn to_string(self: Self) -> String { `EUR (${self})` }
+}
+
+fn user_name() -> String { os.env("REPLACE_TEST_USER") or { "nobody" } }
+fn noon() -> SystemTime { SystemTime.from_unix_secs(1700000000) }
+
+describe("replace") { suite =>
+  suite.it("stops the clock for the library's own calls") { _ =>
+    do {
+      replace SystemTime.now with noon
+      expect(TimeZone.utc().now().unix_secs()).to(eq(1700000000_i64))
+    }
+    expect(TimeZone.utc().now().unix_secs()).to(be_greater_than(1700000000_i64))
+  }
+
+  suite.it("supplies the environment") { _ =>
+    replace os.env with { name => if name == "REPLACE_TEST_USER" { "ada" } else { os.env(name) } }
+    expect(user_name()).to(eq("ada"))
+    expect(os.env("REPLACE_TEST_NOT_SET")).to(be_nil())
+  }
+
+  suite.it("records instead of sleeping, also in tasks") { _ =>
+    slept: Array Duration := []
+    replace sleep with { duration => slept.push(duration) }
+    task := spawn { sleep(Duration.from_secs(1)) }
+    task.value()!!
+    expect(slept).to(eq([Duration.from_secs(1)]))
+  }
+
+  suite.it("shows a value in another way inside the library") { _ =>
+    receipts := [Receipt { cents: 1 }, Receipt { cents: 2 }]
+    do {
+      replace impl Display for Receipt with Euros
+      expect(receipts.join(", ")).to(eq("EUR (1 cents), EUR (2 cents)"))
+    }
+    expect(receipts.join(", ")).to(eq("1 cents, 2 cents"))
+  }
+}
