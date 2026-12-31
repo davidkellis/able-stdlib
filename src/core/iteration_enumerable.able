@@ -147,7 +147,7 @@ interface Enumerable A for C _ : Iterable A {
 
   ## A new collection of the first element and every `step`-th one after
   ## it. Raises if `step` is not positive.
-  fn step_by(self: C A, step: i32) -> C A
+  fn step_by(self: C A, step: i64) -> C A
     where C A: Default + Extend A {
     if step <= 0 { raise RangeError { message: "step_by: step must be positive" } }
     acc: C A := C.default()

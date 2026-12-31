@@ -107,4 +107,14 @@ describe("BigInt") { suite =>
     expect(BigInt.parse("123456789012345678901234567890")!.to_f64()!).to(eq(1.2345678901234568e29))
     expect(BigInt.parse("-5")!.to_f64()!).to(eq(-5.0))
   }
+
+  suite.it("raises to a power, also modulo a number") { _ctx =>
+    expect(BigInt.from_i64(-7).pow(31)).to(eq(BigInt.parse("-157775382034845806615042743")!))
+    expect([BigInt.zero().pow(0), BigInt.from_i64(5).pow(1)]).to(eq([BigInt.one(), BigInt.from_i64(5)]))
+    expect({ => BigInt.one().pow(-1) }).to(raise_error())
+    expect(BigInt.from_i64(4).pow_mod(BigInt.from_i64(13), BigInt.from_i64(497))).to(eq(BigInt.from_i64(445)))
+    expect(BigInt.from_i64(-2).pow_mod(BigInt.from_i64(3), BigInt.from_i64(5))).to(eq(BigInt.from_i64(2)))
+    expect(BigInt.from_i64(9).pow_mod(BigInt.zero(), BigInt.one())).to(eq(BigInt.zero()))
+    expect(BigInt.from_i64(-7) % BigInt.from_i64(3)).to(eq(BigInt.from_i64(2)))
+  }
 }

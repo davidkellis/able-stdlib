@@ -141,7 +141,9 @@ invalid Decimal literal: "1,50"
   as strings. TOML writes a string and reads either.
 - Coefficients up to an `i64` are computed without a BigInt.
 
-`BigInt` has `div_mod` for the quotient and remainder of its division.
+`BigInt` and `BigUint` have `+`, `-`, `*` and `%`; `div_mod` gives the quotient
+and the remainder of a division, `pow(3)` a power, and `pow_mod` of a `BigInt`
+the remainder of a large power.
 
 ## Fractions (`able.numbers.rational`)
 

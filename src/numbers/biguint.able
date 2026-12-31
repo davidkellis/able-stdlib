@@ -2,8 +2,8 @@ package biguint
 
 import able.collections.array.{Array}
 import able.core.errors.{OverflowError}
-import able.core.interfaces.{PartialEq, Eq, Ord, Less, Greater, Equal, Display, Hash, Ordering, Error, Add, Sub, Mul}
-import able.core.numeric.{Numeric, Number, NumericConversions, NumericConversionError}
+import able.core.interfaces.{PartialEq, Eq, Ord, Less, Greater, Equal, Display, Hash, Ordering, Error, Add, Sub, Mul, Rem}
+import able.core.numeric.{DivModResult, Numeric, Number, NumericConversions, NumericConversionError}
 import able.numbers.bigint.{BigInt}
 import able.numbers.parse.{NumberParseError, parse_f64}
 import able.text.string.{String, StringBuilder}
@@ -291,6 +291,19 @@ methods BigUint {
     biguint_normalize(biguint_mul(self.digits, other.digits))
   }
 
+  ## The quotient and the remainder. Raises DivisionByZeroError for a zero
+  ## `other`. O(n * m) for a quotient of n and a divisor of m digits.
+  fn div_mod(self: Self, other: BigUint) -> DivModResult BigUint {
+    { quotient, remainder } := self.signed().div_mod(other.signed())
+    DivModResult { quotient: BigUint { digits: quotient.digits }, remainder: BigUint { digits: remainder.digits } }
+  }
+
+  ## `self` multiplied `exponent` times; `pow(0)` is 1. Raises RangeError for a
+  ## negative `exponent`.
+  fn pow(self: Self, exponent: i64) -> BigUint { BigUint { digits: self.signed().pow(exponent).digits } }
+
+  private fn signed(self: Self) -> BigInt { BigInt { sign: if self.is_zero() { 0 } else { 1 }, digits: self.digits } }
+
   fn min(self: Self, other: BigUint) -> BigUint {
     if self.compare(other) == Greater { other } else { self }
   }
@@ -400,4 +413,9 @@ impl Sub BigUint BigUint for BigUint {
 
 impl Mul BigUint BigUint for BigUint {
   fn mul(self: Self, rhs: BigUint) -> BigUint { self.mul(rhs) }
+}
+
+## `a % b`, the remainder of `div_mod`.
+impl Rem BigUint BigUint for BigUint {
+  fn rem(self: Self, rhs: BigUint) -> BigUint { self.div_mod(rhs).remainder }
 }

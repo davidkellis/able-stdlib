@@ -67,4 +67,13 @@ describe("BigUint") { suite =>
     expect(BigUint.parse("-1") match { case error: Error => error.message(), case _ => "" }).to(eq("value out of range for BigUint: \"-1\""))
     expect(BigUint.parse("x") match { case error: Error => error.message(), case _ => "" }).to(eq("invalid BigInt literal: \"x\""))
   }
+
+  suite.it("divides and raises to a power") { _ctx =>
+    large := BigUint.from_i64(10).pow(30)
+    { quotient, remainder } := large.div_mod(BigUint.from_i64(7))
+    expect(quotient * BigUint.from_i64(7) + remainder).to(eq(large))
+    expect(large % BigUint.from_i64(7)).to(eq(BigUint.one()))
+    expect(BigUint.zero().div_mod(large).quotient).to(eq(BigUint.zero()))
+    expect({ => large % BigUint.zero() }).to(raise_error_with_message("division by zero"))
+  }
 }

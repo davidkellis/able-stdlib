@@ -4,7 +4,8 @@ package bigint
 ## 4.3.1 algorithm D) on groups of nine digits.
 
 import able.collections.array
-import able.core.errors.{DivisionByZeroError}
+import able.core.errors.{DivisionByZeroError, RangeError}
+import able.core.interfaces.{Rem}
 import able.core.numeric.{DivModResult}
 import able.kernel.{Array, Hash, Hasher}
 
@@ -24,8 +25,46 @@ methods BigInt {
     DivModResult { quotient: if other.sign < 0 { further } else { further.negate() }, remainder: other.abs() - remainder }
   }
 
+  ## `self` multiplied `exponent` times, by repeated squaring; `pow(0)` is 1.
+  ## Raises RangeError for a negative `exponent`.
+  fn pow(self: Self, exponent: i64) -> BigInt {
+    if exponent < 0 { raise RangeError { message: "BigInt.pow requires an exponent of at least 0" } }
+    result := BigInt.one()
+    base := self
+    left := exponent
+    while left > 0 {
+      if left % 2 == 1 { result = result * base }
+      left = left // 2
+      if left > 0 { base = base * base }
+    }
+    result
+  }
+
+  ## `self.pow(exponent) % modulus`, without the large power between them: no
+  ## number grows past the square of `modulus`. Raises RangeError for a negative
+  ## `exponent`, DivisionByZeroError for a zero `modulus`.
+  fn pow_mod(self: Self, exponent: BigInt, modulus: BigInt) -> BigInt {
+    if exponent.is_negative() { raise RangeError { message: "BigInt.pow_mod requires an exponent of at least 0" } }
+    result := BigInt.one() % modulus
+    base := self % modulus
+    two := BigInt.from_i64(2)
+    left := exponent
+    while !left.is_zero() {
+      { quotient, remainder } := left.div_mod(two)
+      if !remainder.is_zero() { result = result * base % modulus }
+      left = quotient
+      if !left.is_zero() { base = base * base % modulus }
+    }
+    result
+  }
+
   ## O(1).
   fn is_even(self: Self) -> bool { self.sign == 0 || self.digits.read_slot(0) % 2 == 0 }
+}
+
+## `a % b`, the remainder of `div_mod`: never negative.
+impl Rem BigInt BigInt for BigInt {
+  fn rem(self: Self, rhs: BigInt) -> BigInt { self.div_mod(rhs).remainder }
 }
 
 impl Hash for BigInt {
