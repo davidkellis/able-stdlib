@@ -4,6 +4,7 @@ package top_scores
 
 import able.collections.array
 import able.collections.heap.{Heap}
+import able.collections.ranges
 import able.random.{Random}
 
 struct Score { player: String, points: i64 }
