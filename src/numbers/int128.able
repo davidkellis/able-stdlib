@@ -10,9 +10,9 @@ import able.core.numeric.{
   NumericConversionError
 }
 
-INT128_LOW_MASK: i128 := 18446744073709551615_i128 ## 2^64 - 1
-INT128_TWO_POW_64: i128 := 18446744073709551616_i128 ## 2^64
-INT128_SIGN_MASK: u64 := 0x8000000000000000_u64
+private INT128_LOW_MASK: i128 := 18446744073709551615_i128 ## 2^64 - 1
+private INT128_TWO_POW_64: i128 := 18446744073709551616_i128 ## 2^64
+private INT128_SIGN_MASK: u64 := 0x8000000000000000_u64
 
 fn int128_conversion_error(message: String) -> NumericConversionError {
   NumericConversionError { message }

@@ -13,8 +13,8 @@ import able.core.numeric.{
 
 ## Internal helpers ----------------------------------------------------------
 
-I64_MIN_I128: i128 := -9223372036854775808_i128
-I64_MAX_I128: i128 := 9223372036854775807_i128
+private I64_MIN_I128: i128 := -9223372036854775808_i128
+private I64_MAX_I128: i128 := 9223372036854775807_i128
 
 fn rational_conversion_error(message: String) -> NumericConversionError {
   NumericConversionError { message }

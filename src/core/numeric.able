@@ -96,8 +96,8 @@ interface NumericConversions for T {
 
 ## Ratio helpers -------------------------------------------------------------
 
-I64_MIN_I128 := -9223372036854775808_i128;
-I64_MAX_I128 := 9223372036854775807_i128;
+private I64_MIN_I128 := -9223372036854775808_i128;
+private I64_MAX_I128 := 9223372036854775807_i128;
 
 fn ratio_abs(value: i128) -> i128 {
   if value < 0_i128 { -value } else { value }
