@@ -86,8 +86,8 @@ struct BeNilMatcher {}
 
 fn be_nil() -> BeNilMatcher { BeNilMatcher }
 
-impl Matcher (?Value) for BeNilMatcher {
-  fn matches(self: Self, actual: ?Value) -> MatcherResult {
+impl Matcher (?T) for BeNilMatcher {
+  fn matches(self: Self, actual: ?T) -> MatcherResult {
     found(actual match { case nil => true, case _ => false }, "value", "to be nil") { => `actual value: ${actual}` }
   }
 }
@@ -260,8 +260,8 @@ struct BeEmptyArrayMatcher Item {}
 
 fn be_empty_array<Item>() -> BeEmptyArrayMatcher Item { BeEmptyArrayMatcher Item {} }
 
-impl Matcher (Array Item) for BeEmptyArrayMatcher Item {
-  fn matches(self: Self, actual: Array Item) -> MatcherResult {
+impl Matcher (Array T) for BeEmptyArrayMatcher T {
+  fn matches(self: Self, actual: Array T) -> MatcherResult {
     found(actual.is_empty(), "array", "to be empty") { => `length: ${actual.len()}` }
   }
 }
@@ -270,8 +270,8 @@ struct ContainMatcher Item { expected: Item }
 
 fn contain<Item>(value: Item) -> ContainMatcher Item where Item: PartialEq Item { ContainMatcher { expected: value } }
 
-impl Matcher (Array Item) for ContainMatcher Item where Item: PartialEq Item {
-  fn matches(self: Self, actual: Array Item) -> MatcherResult {
+impl Matcher (Array T) for ContainMatcher T where T: PartialEq T {
+  fn matches(self: Self, actual: Array T) -> MatcherResult {
     found(actual.any { item => item == self.expected }, "array", "to contain value") { => `${self.expected} in ${actual}` }
   }
 }
@@ -281,8 +281,8 @@ struct ContainAllMatcher Item { expected: Array Item }
 ## Each of these, in any order; the array may have others.
 fn contain_all<Item>(values: Array Item) -> ContainAllMatcher Item where Item: PartialEq Item { ContainAllMatcher { expected: values } }
 
-impl Matcher (Array Item) for ContainAllMatcher Item where Item: PartialEq Item {
-  fn matches(self: Self, actual: Array Item) -> MatcherResult {
+impl Matcher (Array T) for ContainAllMatcher T where T: PartialEq T {
+  fn matches(self: Self, actual: Array T) -> MatcherResult {
     missing := self.expected.filter { wanted => !actual.any { item => item == wanted } }
     found(missing.is_empty(), "array", "to contain all values") { => `missing ${missing} in ${actual}` }
   }
