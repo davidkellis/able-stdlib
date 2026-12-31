@@ -1,0 +1,137 @@
+package huffman
+
+## Huffman coding of bytes, with the code table in front.
+
+import able.collections.heap.{Heap}
+import able.std
+
+union Tree = Leaf | Fork
+struct Leaf { weight: i64, value: u8 }
+struct Fork { weight: i64, left: Tree, right: Tree }
+
+methods Tree {
+  fn #total() { self match { case Leaf { weight } => weight, case Fork { weight } => weight } }
+}
+
+struct Code { bits: u32, length: i32 }
+
+struct BitWriter { bytes: Array u8, pending: u32, count: i32 }
+methods BitWriter {
+  fn new() { BitWriter { bytes: [], pending: 0, count: 0 } }
+  fn #write(code: Code) {
+    for i in (code.length - 1).down_to(0) {
+      #pending = (#pending .<< 1) .| ((code.bits .>> i) .& 1)
+      #count += 1
+      if #count == 8 { #flush_byte() }
+    }
+  }
+  fn #flush_byte() {
+    #bytes.push(#pending as u8)
+    #pending = 0
+    #count = 0
+  }
+  fn #finish() {
+    while #count != 0 { #write(Code { bits: 0, length: 1 }) }
+    #bytes
+  }
+}
+
+fn bits(bytes: Array u8) -> Iterator bool {
+  Iterator bool { gen =>
+    for byte in bytes {
+      for i in 0..7 { gen.yield(((byte .>> (7 - i)) .& 1) == 1) }
+    }
+  }
+}
+
+fn build(data: Array u8) -> ?Tree {
+  counts := data.count_by { byte => byte }
+  heap: Heap Tree := Heap.new_with { a: Tree, b: Tree => a.total().cmp(b.total()) }
+  for { key::value, value::weight } in counts.sorted_by { entry => entry.key } { heap.push(Leaf { weight, value }) }
+  while heap.len() > 1 {
+    left := heap.pop()!!
+    right := heap.pop()!!
+    heap.push(Fork { weight: left.total() + right.total(), left, right })
+  }
+  heap.pop()
+}
+
+fn codes(tree: Tree) -> HashMap u8 Code {
+  table := #{}
+  fn walk(node: Tree, bits: u32, length: i32) -> void {
+    node match {
+      case Leaf { value } => table[value] = Code { bits, length: length.max(1) },
+      case Fork { left, right } => {
+        walk(left, bits .<< 1, length + 1)
+        walk(right, (bits .<< 1) .| 1, length + 1)
+      }
+    }
+  }
+  walk(tree, 0, 0)
+  table
+}
+
+struct Packed { tree: ?Tree, size: i64, bytes: Array u8 }
+
+fn pack(data: Array u8) -> Packed {
+  build(data) match {
+    case nil => Packed { tree: nil, size: 0, bytes: [] },
+    case tree => {
+      table := codes(tree)
+      writer := BitWriter.new()
+      for byte in data { writer.write(table[byte]!!) }
+      Packed { tree, size: data.len(), bytes: writer.finish() }
+    }
+  }
+}
+
+fn unpack(packed: Packed) -> Array u8 {
+  root := packed.tree or { return [] }
+  result := Array.with_capacity(packed.size)
+  node := root
+  for bit in bits(packed.bytes) {
+    if result.len() == packed.size { break }
+    node match {
+      case Fork { left, right } => { node = if bit { right } else { left } },
+      case _: Leaf => nil
+    }
+    node match {
+      case Leaf { value } => {
+        result.push(value)
+        node = root
+      },
+      case _ => nil
+    }
+  }
+  result
+}
+
+fn main() {
+  for text in ["abracadabra", "aaaa", "", "héllo wörld, héllo again and again and again"] {
+    data := text.bytes().to_array()
+    packed := pack(data)
+    back := String.from_bytes(unpack(packed)) or { "broken" }
+    print(`${data.len()} -> ${packed.bytes.len()} bytes: ${back == text}`)
+  }
+  table := codes(build("abracadabra".bytes().to_array())!!)
+  for { key, value } in table.sorted_by { entry => entry.value.length } {
+    digits := (value.length - 1).down_to(0).map { i => (value.bits .>> i) .& 1 }.join("")
+    print(`${char.from_code(key)!!}: ${digits}`)
+  }
+
+  big := (0_i64...100_000).map { n => ((n * n + n // 7) % 41 + 65) as u8 }
+  packed := pack(big)
+  print(`${big.len()} -> ${packed.bytes.len()}: ${unpack(packed) == big}`)
+}
+
+## Prints:
+##   11 -> 3 bytes: true
+##   4 -> 1 bytes: true
+##   0 -> 0 bytes: true
+##   47 -> 22 bytes: true
+##   a: 0
+##   b: 10
+##   r: 110
+##   c: 1110
+##   d: 1111
+##   100000 -> 66375: true

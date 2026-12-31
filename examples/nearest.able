@@ -1,0 +1,109 @@
+package nearest
+
+## A quad tree over any item with a position, with nearest neighbours and a picture.
+
+import able.collections.heap.{Heap}
+import able.math.{sqrt}
+import able.std
+
+struct At { x: f64, y: f64 }
+struct Box { left: f64, top: f64, size: f64 }
+
+interface Placed for Self { fn at(self: Self) -> At }
+
+impl Placed for At { fn at(self: Self) { self } }
+
+struct Leaf T { items: Array T }
+struct Split T { parts: Array (Quad T) }
+struct Quad T { box: Box, node: Leaf T | Split T }
+
+methods Box {
+  fn #quarter(index: i64) {
+    half := #size / 2.0
+    Box { left: #left + (if index % 2 == 1 { half } else { 0.0 }), top: #top + (if index >= 2 { half } else { 0.0 }), size: half }
+  }
+  fn #index_of(p: At) {
+    half := #size / 2.0
+    (if p.x >= #left + half { 1_i64 } else { 0 }) + (if p.y >= #top + half { 2 } else { 0 })
+  }
+  ## The distance of `p` to the box, 0 inside.
+  fn #distance(p: At) {
+    dx := [#left - p.x, 0.0, p.x - #left - #size].max()!!
+    dy := [#top - p.y, 0.0, p.y - #top - #size].max()!!
+    (dx * dx + dy * dy).sqrt()
+  }
+}
+
+fn distance(a: At, b: At) -> f64 { ((a.x - b.x) ^ 2.0 + (a.y - b.y) ^ 2.0).sqrt() }
+
+union Entry T = Quad T | Found T
+struct Found T { item: T }
+struct Queued T { distance: f64, entry: Entry T }
+
+methods Quad T where T: Placed {
+  fn empty(box: Box) -> Quad T { Quad { box, node: Leaf { items: [] } } }
+
+  fn #add(item: T) -> void {
+    #node match {
+      case Leaf { items } => {
+        items.push(item)
+        if items.len() > 4 {
+          parts: Array (Quad T) := (0_i64...4).map { i => Quad { box: self.box.quarter(i), node: Leaf { items: [] } } }
+          for moved in items { parts[#box.index_of(moved.at())]!!.add(moved) }
+          self.node = Split { parts }
+        }
+      },
+      case Split { parts } => parts[#box.index_of(item.at())]!!.add(item)
+    }
+  }
+
+  fn #depth() -> i64 {
+    #node match {
+      case Leaf {} => 1,
+      case Split { parts } => 1 + (parts.map { part => part.depth() }.max() or { 0 })
+    }
+  }
+
+  ## The items from the nearest to the farthest, found as they are asked for.
+  fn #nearest(p: At) -> Iterator T {
+    Iterator T { gen =>
+      queue: Heap (Queued T) := Heap.new_with { a, b => a.distance.cmp(b.distance) }
+      queue.push(Queued { distance: 0.0, entry: self })
+      while Queued { entry } := queue.pop() {
+        entry match {
+          case Found { item } => gen.yield(item),
+          case quad: Quad T => quad.node match {
+            case Leaf { items } => for item in items { queue.push(Queued { distance: distance(p, item.at()), entry: Found { item } }) },
+            case Split { parts } => for part in parts { queue.push(Queued { distance: part.box.distance(p), entry: part }) }
+          }
+        }
+      }
+    }
+  }
+}
+
+struct Tree { name: String, place: At }
+impl Placed for Tree { fn at(self: Self) { self.place } }
+
+fn main() {
+  forest: Quad Tree := Quad.empty(Box { left: 0.0, top: 0.0, size: 100.0 })
+  trees := (0_i64...500).map { i => Tree { name: `t${i}`, place: At { x: (i * 7919 % 1000) as f64 / 10.0, y: (i * 104729 % 997) as f64 / 10.0 } } }
+  trees.each { tree => forest.add(tree) }
+  here := At { x: 50.0, y: 50.0 }
+  found := forest.nearest(here).take(5).map { tree => tree.name }.to_array()
+  expected := trees.sorted_by { tree => distance(tree.place, here) }.take(5).map { tree => tree.name }
+  print(found)
+  print(found == expected)
+  print(forest.nearest(here).count { _ => true })
+  print(forest.depth())
+  points := Quad.empty<At>(Box { left: 0.0, top: 0.0, size: 1.0 })
+  points.add(At { x: 0.5, y: 0.25 })
+  print(points.nearest(At { x: 0.0, y: 0.0 }).next())
+}
+
+## Prints:
+##   [t216, t352, t80, t488, t56]
+##   true
+##   500
+##   5
+##   At { x: 0.5, y: 0.25 }

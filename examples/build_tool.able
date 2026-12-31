@@ -1,0 +1,124 @@
+package build_tool
+
+## A build tool in small: targets with dependencies run in parallel, cached by
+## content, stopped by the first failure.
+
+import able.crypto.sha256
+import able.fs
+import able.io.path.{Path}
+import able.io.temp
+import able.std
+
+struct Target { name: String, needs: Array String, inputs: Array String, run: Path -> !String }
+
+struct Cycle { path: Array String }
+impl Error for Cycle { fn #message() { `cycle: ${#path.join(" -> ")}` } }
+struct Unknown { name: String, by: String }
+impl Error for Unknown { fn #message() { `${#by} needs ${#name}, which nobody makes` } }
+struct Failed { name: String, why: Error }
+impl Error for Failed {
+  fn #message() { `${#name} failed` }
+  fn #cause() -> ?Error { #why }
+}
+
+struct Build { root: Path, targets: HashMap String Target, stamps: HashMap String String, ran: Array String }
+
+methods Build {
+  fn new(root: Path, targets: Array Target) {
+    Build { root, targets: HashMap.from(targets.map { t => MapEntry { key: t.name, value: t } }), stamps: #{}, ran: [] }
+  }
+
+  ## The targets in layers: each needs only targets of layers before its own.
+  fn #layers(goal: String) -> !(Array (Array Target)) {
+    level: HashMap String i64 := #{}
+    #level_of(goal, [], level)!
+    groups := level.keys().to_array().group_by { name => level[name]!! }
+    groups.keys().sorted().map { depth => groups[depth]!!.sorted().map { name => self.targets[name]!! } }.to_array()
+  }
+
+  fn #level_of(name: String, path: Array String, level: HashMap String i64) -> !i64 {
+    if known: i64 := level.get(name) { return known }
+    if path.contains(name) { return Cycle { path: path.concat([name]) } }
+    target := #targets.get(name) or { return Unknown { name, by: path.last() or { "you" } } }
+    deepest := -1_i64
+    for need in target.needs { deepest = deepest.max(#level_of(need, path.concat([name]), level)!) }
+    level[name] = deepest + 1
+    deepest + 1
+  }
+
+  fn #stamp(target: Target) -> !String {
+    parts := target.needs.map { need => self.stamps.get(need) or { "" } }
+    for input in target.inputs { parts.push(fs.read_text(#root / input)!) }
+    sha256.hex(parts.join("\u{0}").bytes().to_array())
+  }
+
+  fn #make(goal: String) -> !void {
+    for layer in #layers(goal)! {
+      due := []
+      for target in layer {
+        stamp := #stamp(target)!
+        if #stamps.get(target.name) != stamp { due.push(Pair { first: target, second: stamp }) }
+      }
+      tasks := due.map { pair => Pair { first: pair, second: spawn (pair.first.run)(self.root) } }
+      for { first { first::target, second::stamp }, second::task } in tasks {
+        task.value() match {
+          case error: Error => return Failed { name: target.name, why: error },
+          case output => {
+            #ran.push(output)
+            #stamps[target.name] = stamp
+          }
+        }
+      }
+    }
+  }
+}
+
+fn main() -> !void {
+  temp.with_dir { dir => session(dir) }
+}
+
+fn upper(from: String, to: String) -> Path -> !String {
+  { dir =>
+    fs.write_text(dir / to, fs.read_text(dir / from)!.to_upper())!
+    `upper ${from}`
+  }
+}
+
+fn session(dir: Path) -> !void {
+  fs.write_text(dir / "a.txt", "alpha")!
+  fs.write_text(dir / "b.txt", "beta")!
+  build := Build.new(dir, [
+    Target { name: "a", needs: [], inputs: ["a.txt"], run: upper("a.txt", "a.out") },
+    Target { name: "b", needs: [], inputs: ["b.txt"], run: upper("b.txt", "b.out") },
+    Target { name: "all", needs: ["a", "b"], inputs: [], run: { d =>
+      fs.write_text(d / "all.out", fs.read_text(d / "a.out")! + fs.read_text(d / "b.out")!)!
+      "join"
+    } },
+    Target { name: "loop", needs: ["knot"], inputs: [], run: { _ => "" } },
+    Target { name: "knot", needs: ["loop"], inputs: [], run: { _ => "" } },
+    Target { name: "bad", needs: ["a"], inputs: [], run: { d => fs.read_text(d / "nowhere") } },
+    Target { name: "lost", needs: ["ghost"], inputs: [], run: { _ => "" } }
+  ])
+  build.make("all")!
+  build.make("all")!
+  print(build.ran)
+  fs.write_text(dir / "b.txt", "bravo")!
+  build.make("all")!
+  print(build.ran.drop(3))
+  print(fs.read_text(dir / "all.out")!)
+  for goal in ["loop", "bad", "lost", "nothing"] {
+    build.make(goal) match {
+      case error: Error => print(`${error.message()}${if error.cause() == nil { "" } else { ", with a cause" }}`),
+      case _ => print("made")
+    }
+  }
+}
+
+## Prints:
+##   [upper a.txt, upper b.txt, join]
+##   [upper b.txt, join]
+##   ALPHABRAVO
+##   cycle: loop -> knot -> loop
+##   bad failed, with a cause
+##   lost needs ghost, which nobody makes
+##   you needs nothing, which nobody makes

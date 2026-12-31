@@ -1,0 +1,206 @@
+package lisp
+
+## A tiny Lisp: numbers, symbols, lists and closures, read and evaluated.
+
+import able.std
+
+struct Nil
+struct Symbol { name: String }
+struct Builtin { name: String, run: Array Value -> !Value }
+struct Closure { params: Array String, body: Value, scope: Scope }
+union Value = Nil | bool | f64 | String | Symbol | Array Value | Builtin | Closure
+
+struct Scope { names: HashMap String Value, outer: ?Scope }
+
+struct LispError { message: String }
+impl Error for LispError { fn message(self: Self) -> String { self.message } }
+
+fn fail(message: String) { LispError { message } }
+
+methods Scope {
+  fn child(outer: ?Scope) { Scope { names: HashMap.new(), outer } }
+
+  fn #find(name: String) -> !Value {
+    scope := self
+    loop {
+      if scope.names.contains(name) { return scope.names[name]! }
+      scope = scope.outer or { return fail(`undefined: ${name}`) }
+    }
+  }
+
+  fn #define(name: String, value: Value) { #names[name] = value }
+}
+
+fn tokenize(source: String) {
+  source.replace("(", " ( ").replace(")", " ) ").split_whitespace()
+}
+
+struct Reader { tokens: Array String, at: i64 }
+
+methods Reader {
+  fn #read() -> !Value {
+    token := #tokens.get(#at) or { return fail("unexpected end") }
+    #at += 1
+    token match {
+      case "(" => {
+        items: Array Value := []
+        while #tokens.get(#at) != ")" { items.push(self.read()!) }
+        #at += 1
+        items
+      },
+      case ")" => fail("unexpected )"),
+      case "#t" => true,
+      case "#f" => false,
+      case "nil" => Nil,
+      case text => f64.parse(text) or { Symbol { name: text } }
+    }
+  }
+}
+
+fn show(value: Value) -> String {
+  value match {
+    case Nil => "nil",
+    case true => "#t",
+    case false => "#f",
+    case n: f64 => if n == n.floor() { `${n as i64}` } else { `${n}` },
+    case s: String => s,
+    case Symbol { name } => name,
+    case items: Array Value => `(${items.map(show).join(" ")})`,
+    case Builtin { name } => `<${name}>`,
+    case _: Closure => "<lambda>"
+  }
+}
+
+fn truthy(value: Value) { value match { case Nil => false, case false => false, case _ => true } }
+
+fn eval(expr: Value, scope: Scope) -> !Value {
+  expr match {
+    case Symbol { name } => scope.find(name),
+    case [] => Nil,
+    case [Symbol { name: "quote" }, item] => item,
+    case [Symbol { name: "if" }, test, yes, no] =>
+      if truthy(eval(test, scope)!) { eval(yes, scope) } else { eval(no, scope) },
+    case [Symbol { name: "define" }, Symbol { name }, body] => {
+      value := eval(body, scope)!
+      scope.define(name, value)
+      value
+    },
+    case [Symbol { name: "lambda" }, params: Array Value, body] => {
+      names := params.try_map { param => param match {
+        case Symbol { name } => name,
+        case other => fail(`not a parameter: ${show(other)}`)
+      } }!
+      Closure { params: names, body, scope }
+    },
+    case [head, ...rest] => {
+      callee := eval(head, scope)!
+      args := rest.try_map { arg => eval(arg, scope) }!
+      apply(callee, args)
+    },
+    case other => other
+  }
+}
+
+fn apply(callee: Value, args: Array Value) -> !Value {
+  callee match {
+    case Builtin { run } => run(args),
+    case Closure { params, body, scope } => {
+      if params.len() != args.len() { return fail(`expected ${params.len()} arguments, got ${args.len()}`) }
+      local := Scope.child(scope)
+      for { first, second } in params.zip(args) { local.define(first, second) }
+      eval(body, local)
+    },
+    case other => fail(`not a function: ${show(other)}`)
+  }
+}
+
+fn number(value: Value) -> !f64 {
+  value match { case n: f64 => n, case other => fail(`not a number: ${show(other)}`) }
+}
+
+fn arithmetic(name: String, op: (f64, f64) -> f64) {
+  Builtin { name, run: { args =>
+    numbers := args.try_map(number)!
+    numbers.reduce(op) or { fail(`${name} needs arguments`) }
+  } }
+}
+
+fn compare(name: String, op: (f64, f64) -> bool) {
+  Builtin { name, run: { args =>
+    [a, b] := args else { return fail(`${name} takes two`) }
+    op(number(a)!, number(b)!)
+  } }
+}
+
+fn globals() {
+  scope := Scope.child(nil)
+  builtins := [
+    arithmetic("+") { a, b => a + b },
+    arithmetic("-") { a, b => a - b },
+    arithmetic("*", @1 * @2),
+    arithmetic("max") { a, b => if a > b { a } else { b } },
+    compare("<") { a, b => a < b },
+    compare("=") { a, b => a == b },
+    Builtin { name: "list", run: { args => args } },
+    Builtin { name: "car", run: { args => args match {
+      case [[first, ...]] => first,
+      case _ => fail("car needs a list with something in it")
+    } } },
+    Builtin { name: "cdr", run: { args => args match {
+      case [[_, ...rest]] => rest,
+      case _ => fail("cdr needs a list with something in it")
+    } } },
+    Builtin { name: "cons", run: { args => args match {
+      case [head, tail: Array Value] => [head].concat(tail),
+      case _ => fail("cons needs an item and a list")
+    } } },
+    Builtin { name: "null?", run: { args => args match {
+      case [[]] => true,
+      case _ => false
+    } } }
+  ]
+  for builtin in builtins { scope.define(builtin.name, builtin) }
+  scope
+}
+
+fn run(source: String, scope: Scope) -> !String {
+  reader := Reader { tokens: tokenize(source), at: 0 }
+  last: Value := Nil
+  while reader.at < reader.tokens.len() { last = eval(reader.read()!, scope)! }
+  show(last)
+}
+
+fn main() {
+  scope := globals()
+  programs := [
+    "(+ 1 2 3.5)",
+    "(define fact (lambda (n) (if (< n 2) 1 (* n (fact (- n 1)))))) (fact 10)",
+    "(define map (lambda (f xs) (if (null? xs) (quote ()) (cons (f (car xs)) (map f (cdr xs))))))",
+    "(map (lambda (x) (* x x)) (list 1 2 3 4))",
+    "(define adder (lambda (n) (lambda (m) (+ n m)))) ((adder 3) 4)",
+    "(quote (a (b c) #t nil))",
+    "(car (list))",
+    "(foo 1)",
+    "((lambda (x) x))",
+    "(+ 1 #t)",
+    "(1 2",
+    "+"
+  ]
+  for program in programs {
+    print(run(program, scope) or { e => `error: ${e.message()}` })
+  }
+}
+
+## Prints:
+##   6.5
+##   3628800
+##   <lambda>
+##   (1 4 9 16)
+##   7
+##   (a (b c) #t nil)
+##   error: car needs a list with something in it
+##   error: undefined: foo
+##   error: expected 1 arguments, got 0
+##   error: not a number: #t
+##   error: unexpected end
+##   <+>
