@@ -14,23 +14,22 @@ Methods without positions (`split`, `replace`, `contains`, `starts_with`,
 ## Costs
 
 n is the receiver's length in bytes, m the needle's, k the result's, p the
-position reached. Go runtimes currently copy the receiver's bytes once per call
-(O(n)); the JVM works on `java.lang.String` (UTF-16) directly.
+position reached. The methods work on `java.lang.String` directly.
 
-| Method | Result | Go runtimes | JVM |
-| --- | --- | --- | --- |
-| `len_bytes()` | `i64` | O(n) | O(n) |
-| `len_chars()` | `i64` | O(n) | O(n) |
-| `len_graphemes()` | `i64` | O(n) segmentation | O(n) segmentation |
-| `index_of_bytes(needle)` / `last_index_of_bytes` | `?i64` | O(n * m) worst, O(n) typical | search + O(p) to add up UTF-8 widths |
-| `index_of_chars(needle)` / `last_index_of_chars` | `?i64` | search + O(p) count | search + O(p) count (O(1) for Latin-1) |
-| `index_of_graphemes(needle)` | `?i64` | search + O(p) segmentation | same |
-| `last_index_of_graphemes(needle)` | `?i64` | search + O(n) segmentation, O(n) space | same |
-| `substring_bytes(start, length?)` | `!String` | O(k) | O(start + k) |
-| `substring_chars(start, length?)` | `!String` | O(start + k) | O(start + k), O(k) for Latin-1 |
-| `substring_graphemes(start, length?)` | `!String` | O(start + k) segmentation | same |
-| `pad_start_chars(width, fill?)` / `pad_end_chars` | `String` | O(n + width) | O(n + width) |
-| `StringBuilder.with_capacity_bytes(capacity)` | `StringBuilder` | O(capacity) | O(capacity) |
+| Method | Result | Cost |
+| --- | --- | --- |
+| `len_bytes()` | `i64` | O(n) |
+| `len_chars()` | `i64` | O(n) |
+| `len_graphemes()` | `i64` | O(n) segmentation |
+| `index_of_bytes(needle)` / `last_index_of_bytes` | `?i64` | search + O(p) to add up UTF-8 widths |
+| `index_of_chars(needle)` / `last_index_of_chars` | `?i64` | search + O(p) count (O(1) for Latin-1) |
+| `index_of_graphemes(needle)` | `?i64` | search + O(p) segmentation |
+| `last_index_of_graphemes(needle)` | `?i64` | search + O(n) segmentation, O(n) space |
+| `substring_bytes(start, length?)` | `!String` | O(start + k) |
+| `substring_chars(start, length?)` | `!String` | O(start + k), O(k) for Latin-1 |
+| `substring_graphemes(start, length?)` | `!String` | O(start + k) segmentation |
+| `pad_start_chars(width, fill?)` / `pad_end_chars` | `String` | O(n + width) |
+| `StringBuilder.with_capacity_bytes(capacity)` | `StringBuilder` | O(capacity) |
 
 Rules shared by every unit:
 
