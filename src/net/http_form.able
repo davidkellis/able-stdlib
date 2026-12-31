@@ -117,7 +117,7 @@ methods Request {
   ## answered. A body that is no form is an HttpError of kind BadRequest, and one
   ## over the limits of `ServerOptions` of kind TooLarge.
   fn form(self: Self) -> !Form {
-    if known: Form = self.form_state.form { return known }
+    if known := self.form_state.form { return known }
     form := if media_type(self) == "application/x-www-form-urlencoded" {
       fields := parse_query(self.body_text()!) or { error => return bad_request(error.message()) }
       Form { fields, uploads: [] }
@@ -152,7 +152,7 @@ methods Request {
 
   ## Removes the files of `form`. A Server does this once it has answered.
   fn discard_uploads(self: Self) -> void {
-    if dir: Path = self.form_state.uploads { fs.remove_all(dir) or {} }
+    if dir := self.form_state.uploads { fs.remove_all(dir) or {} }
     self.form_state.uploads = nil
   }
 
@@ -179,7 +179,7 @@ methods Request {
   }
 
   private fn uploads_dir(self: Self) -> !Path {
-    if known: Path = self.form_state.uploads { return known }
+    if known := self.form_state.uploads { return known }
     dir := temp.dir()!
     self.form_state.uploads = dir
     dir

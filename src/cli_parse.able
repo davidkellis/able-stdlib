@@ -198,7 +198,7 @@ private fn builtin_option(command: CliCommand, label: String, help: bool, versio
     owner: ?CliCommand := command
     while owner != nil {
       if candidate: CliCommand := owner {
-        if text: String := candidate.version_text {
+        if text := candidate.version_text {
           return command_error(command, VersionRequested {}, label, `${candidate.full_name()} ${text}`, nil)
         }
         owner = candidate.parent
@@ -209,7 +209,7 @@ private fn builtin_option(command: CliCommand, label: String, help: bool, versio
 }
 
 private fn take_value(command: CliCommand, spec: CliSpec, label: String, attached: ?String, args: Array String, next: i64, found: Array CliFound) -> !i64 {
-  if text: String := attached {
+  if text := attached {
     add_value(command, spec, label, text, found)!
     return next
   }
@@ -259,13 +259,13 @@ private fn assign_operands(command: CliCommand, operands: Array String, found: A
 ## Fills in values from the environment and the defaults for `owner` and the
 ## commands above it, and reports what is still missing.
 private fn complete(command: CliCommand, owner: CliCommand, found: Array CliFound) -> !void {
-  if parent: CliCommand := owner.parent { complete(command, parent, found)! }
+  if parent := owner.parent { complete(command, parent, found)! }
   for spec in owner.specs {
     if !spec.takes_value() || found.any { item => same(item.spec, spec) } { continue }
     from_env := env_text(spec)
-    if text: String := from_env {
+    if text := from_env {
       add_value(command, spec, `${spec.label()} (from ${spec.env_name or { "" }})`, text, found)!
-    } elsif text: String := spec.default_text {
+    } elsif text := spec.default_text {
       add_value(command, spec, spec.label(), text, found)!
     } elsif spec.required {
       what := if spec.positional { "argument" } else { "option" }

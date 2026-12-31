@@ -143,21 +143,21 @@ methods OrderedMap K V where K: Hash + Eq {
   private fn link_last(self: Self, node: OrderedNode K V) -> void {
     node.before = self.back
     node.after = nil
-    if tail: OrderedNode K V = self.back { tail.after = node } else { self.front = node }
+    if tail := self.back { tail.after = node } else { self.front = node }
     self.back = node
   }
 
   private fn link_first(self: Self, node: OrderedNode K V) -> void {
     node.before = nil
     node.after = self.front
-    if head: OrderedNode K V = self.front { head.before = node } else { self.back = node }
+    if head := self.front { head.before = node } else { self.back = node }
     self.front = node
   }
 
   ## The node keeps its own links, for an iterator that is on it.
   private fn unlink(self: Self, node: OrderedNode K V) -> void {
-    if before: OrderedNode K V = node.before { before.after = node.after } else { self.front = node.after }
-    if after: OrderedNode K V = node.after { after.before = node.before } else { self.back = node.before }
+    if before := node.before { before.after = node.after } else { self.front = node.after }
+    if after := node.after { after.before = node.before } else { self.back = node.before }
   }
 }
 

@@ -64,7 +64,7 @@ methods Repository {
   fn #log() -> Iterator !Commit {
     Iterator !Commit { gen =>
       at := self.head
-      while id: String := at {
+      while id := at {
         found := self.read(id)
         gen.yield(found)
         at = found match { case commit: Commit => commit.parent, case _ => nil }
@@ -78,8 +78,8 @@ methods Repository {
     paths := before.keys().chain(after.keys()).to_array().distinct().sorted()
     changes: Array Change := []
     for path in paths {
-      if old_id: String := before.get(path) {
-        if new_id: String := after.get(path) {
+      if old_id := before.get(path) {
+        if new_id := after.get(path) {
           if old_id != new_id { changes.push(Modified { path, before: #get(old_id)!, after: #get(new_id)! }) }
         } else { changes.push(Removed { path }) }
       } else { changes.push(Added { path }) }

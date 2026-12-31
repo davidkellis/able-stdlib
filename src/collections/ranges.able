@@ -41,7 +41,7 @@ private fn filter_numbers<T>(numbers: Iterable T, predicate: T -> bool) -> Array
 private fn filter_map_numbers<T, U>(numbers: Iterable T, f: T -> ?U) -> Array U {
   result: Array U := Array.new()
   for number in numbers {
-    if value: U := f(number) { result.push(value) }
+    if value := f(number) { result.push(value) }
   }
   result
 }

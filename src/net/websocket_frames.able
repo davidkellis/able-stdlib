@@ -179,7 +179,7 @@ methods Link {
   private fn content(self: Self, head: FrameHead, out: Array u8) -> !void {
     from := out.len()
     self.take(out, head.length)!
-    if key: Array u8 = head.mask { apply_mask(out, from, key) }
+    if key := head.mask { apply_mask(out, from, key) }
     void
   }
 

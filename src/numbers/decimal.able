@@ -162,7 +162,7 @@ methods Decimal {
   ## Rounds half to even; without a precision it shows the digits there are.
   ## able.text.format describes the flags.
   fn format(self: Self, spec: String) -> String {
-    format_number(spec) { precision => `${if digits: i32 = precision { self.round(digits) } else { self }}` }
+    format_number(spec) { precision => `${if digits := precision { self.round(digits) } else { self }}` }
   }
 
   private fn whole(self: Self) -> !(i64 | BigInt) {

@@ -194,12 +194,12 @@ methods WebSocket {
 
   ## As `accept`, with `options`.
   fn accept_with(request: Request, options: AcceptOptions, body: WebSocket -> !void) -> Response {
-    if refusal: Response = refused(request, options) { return refusal }
+    if refusal := refused(request, options) { return refusal }
     protocol := chosen_protocol(request, options.protocols)
     response := Response.new(101)
       .header("Upgrade", "websocket")
       .header("Sec-WebSocket-Accept", accept_key(request.headers.get("Sec-WebSocket-Key") or { "" }))
-    if name: String = protocol { response.header("Sec-WebSocket-Protocol", name) }
+    if name := protocol { response.header("Sec-WebSocket-Protocol", name) }
     response.on_upgrade = { connection: Upgraded =>
       stream := connection.stream
       stream.set_read_timeout(options.ping_after) or {}
@@ -334,7 +334,7 @@ private fn opening_request(target: Url, nonce: String, options: WebSocketOptions
     `Sec-WebSocket-Key: ${nonce}`, "Sec-WebSocket-Version: 13"
   ]
   if !options.protocols.is_empty() { lines.push(`Sec-WebSocket-Protocol: ${options.protocols.join(", ")}`) }
-  if user: String = target.username {
+  if user := target.username {
     if !options.headers.contains("Authorization") {
       lines.push(`Authorization: Basic ${base64.encode_string(`${user}:${target.password or { "" }}`)}`)
     }
@@ -370,7 +370,7 @@ private fn check_answer(link: Link, nonce: String, offered: Array String) -> !He
   }
   if headers.get("Sec-WebSocket-Accept") != accept_key(nonce) { return handshake_failed("the server answered another request", status) }
   if headers.contains("Sec-WebSocket-Extensions") { return handshake_failed("the server uses an extension that was not offered", status) }
-  if name: String = headers.get("Sec-WebSocket-Protocol") {
+  if name := headers.get("Sec-WebSocket-Protocol") {
     if !offered.contains(name) { return handshake_failed(`the server chose the subprotocol "${name}", which was not offered`, status) }
   }
   headers

@@ -170,7 +170,7 @@ methods Encoder {
 
     wanted := if name.namespace == "" { "" } else { name.prefix }
     if stands_for_it(wanted) { return wanted }
-    if known: NamespacePrefix := self.scope.lazy().find { declared => name.namespace != "" && stands_for_it(declared.prefix) } { return known.prefix }
+    if known := self.scope.lazy().find { declared => name.namespace != "" && stands_for_it(declared.prefix) } { return known.prefix }
     if wanted != "" && (!is_simple_name(wanted) || wanted.starts_with("xml")) { return cannot_write(`"${wanted}" cannot be a prefix`) }
     prefix := if fits(wanted) && !settled.contains(wanted) { wanted } else { self.unused_prefix() }
     self.scope.push(NamespacePrefix { prefix, uri: name.namespace })
@@ -192,7 +192,7 @@ private fn has_only_elements(element: Element) -> bool {
 }
 
 private fn escape_text(text: String) -> !String {
-  if c: char := text.chars().find { c => !is_xml_code(__able_char_to_codepoint(c)) } { return cannot_write(`the character number ${__able_char_to_codepoint(c)} cannot be written`) }
+  if c := text.chars().find { c => !is_xml_code(__able_char_to_codepoint(c)) } { return cannot_write(`the character number ${__able_char_to_codepoint(c)} cannot be written`) }
   text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\r", "&#13;")
 }
 

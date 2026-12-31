@@ -19,12 +19,12 @@ private fn widened(value: i64 | BigInt) -> BigInt {
 }
 
 private fn sum(a: i64 | BigInt, b: i64 | BigInt) -> i64 | BigInt {
-  if x: i64 = a { if y: i64 = b { if small: i64 = x.checked_add(y) { return small } } }
+  if x: i64 = a { if y: i64 = b { if small := x.checked_add(y) { return small } } }
   compact(widened(a) + widened(b))
 }
 
 private fn product(a: i64 | BigInt, b: i64 | BigInt) -> i64 | BigInt {
-  if x: i64 = a { if y: i64 = b { if small: i64 = x.checked_mul(y) { return small } } }
+  if x: i64 = a { if y: i64 = b { if small := x.checked_mul(y) { return small } } }
   compact(widened(a) * widened(b))
 }
 

@@ -55,7 +55,7 @@ private fn compress(response: Response) -> void {
   }
   response.header("Content-Encoding", "gzip")
   ## The compressed bytes are others than those that a strong tag stands for.
-  if tag: String = response.headers.get("ETag") {
+  if tag := response.headers.get("ETag") {
     if !tag.starts_with("W/") { response.headers.set("ETag", `W/${tag}`) }
   }
   response.headers.remove("Accept-Ranges")

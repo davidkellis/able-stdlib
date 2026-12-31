@@ -77,7 +77,7 @@ methods PgStream {
   ## Adds a message whose content `fill` writes. The first message of a
   ## connection has no kind.
   private fn put(self: Self, kind: ?String, fill: Array u8 -> void) -> void {
-    if letter: String = kind { self.out.push(pg_byte(letter)) }
+    if letter := kind { self.out.push(pg_byte(letter)) }
     start := self.out.len()
     append<i32>(self.out, 0, BigEndian)
     fill(self.out)

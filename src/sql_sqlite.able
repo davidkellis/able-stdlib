@@ -86,7 +86,7 @@ methods SqliteConnection {
 
   ## A statement ready to run, which is this caller's until `keep`.
   private fn statement(self: Self, sql: String) -> !IoHandle {
-    if known: IoHandle = self.statements.remove(sql) { return known }
+    if known := self.statements.remove(sql) { return known }
     bytes := __able_String_from_builtin(sql)
     made := self.prepare_part(bytes, 0)!
     if sqlite_is_empty(made) { return sql_error(InvalidSql, "there is no statement in the text") }
@@ -116,8 +116,8 @@ methods SqliteConnection {
     if self.statements.len() >= SQLITE_STATEMENTS {
       oldest: ?String := nil
       for { key } in self.statements { oldest = key; break }
-      if key: String = oldest {
-        if unused: IoHandle = self.statements.remove(key) { sqlite_finalize(unused) or { void } }
+      if key := oldest {
+        if unused := self.statements.remove(key) { sqlite_finalize(unused) or { void } }
       }
     }
     self.statements.set(sql, statement)
@@ -240,7 +240,7 @@ impl SqlConnection for SqliteConnection {
     if sqlite_state(self.handle, 3)! == 1 { sql_error(Other, "an earlier error has ended the transaction and undone its changes") } else { void }
   }
 
-  fn finish_cursors(self: Self) -> void { while cursor: SqliteCursor = self.cursors.last() { cursor.finish() } }
+  fn finish_cursors(self: Self) -> void { while cursor := self.cursors.last() { cursor.finish() } }
 
   fn is_alive(self: Self) -> bool { true }
 

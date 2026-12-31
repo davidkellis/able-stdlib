@@ -87,7 +87,7 @@ fn unicode_props_contains(ranges: Array i32, code: i32) -> bool {
 ## Unicode word characters: letters, marks, decimal digits (`Nd`) and
 ## connector punctuation (`Pc`). Shared; callers must not change it.
 fn unicode_word_ranges() -> Array i32 {
-  if table: Array i32 = WORD_RANGES { return table }
+  if table := WORD_RANGES { return table }
   table := required_props_table("Word")
   WORD_RANGES = table
   table
@@ -95,7 +95,7 @@ fn unicode_word_ranges() -> Array i32 {
 
 ## Unicode decimal digits (`Nd`). Shared; callers must not change it.
 fn unicode_digit_ranges() -> Array i32 {
-  if table: Array i32 = DIGIT_RANGES { return table }
+  if table := DIGIT_RANGES { return table }
   table := required_props_table("Nd")
   DIGIT_RANGES = table
   table
@@ -103,7 +103,7 @@ fn unicode_digit_ranges() -> Array i32 {
 
 ## Unicode White_Space. Shared; callers must not change it.
 fn unicode_space_ranges() -> Array i32 {
-  if table: Array i32 = SPACE_RANGES { return table }
+  if table := SPACE_RANGES { return table }
   table := required_props_table("White_Space")
   SPACE_RANGES = table
   table

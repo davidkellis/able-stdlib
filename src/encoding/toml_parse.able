@@ -127,7 +127,7 @@ methods TomlParser {
   private fn open_table(self: Self, parent: TomlScope, key: String, start: i64) -> !TomlScope {
     slot := parent.slots.get(key) or { return parent.add_scope(key, TOML_HEADER) }
     if slot.tables == nil {
-      if scope: TomlScope = slot.scope {
+      if scope := slot.scope {
         if scope.origin == TOML_IMPLICIT {
           scope.origin = TOML_HEADER
           return scope

@@ -91,7 +91,7 @@ methods Router {
     path := request.path()
     allowed: Array String := []
     for route in self.routes {
-      if params: HashMap String String = match_path(route.path, path) {
+      if params := match_path(route.path, path) {
         if route.method == "*" || route.method == request.method || (route.method == "GET" && request.method == "HEAD") {
           request.params = params
           return (route.handler)(request)

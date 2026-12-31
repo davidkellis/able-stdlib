@@ -36,7 +36,7 @@ impl TomlField for T where T: ToToml {
   fn set_in(self: Self, table: TomlTable, key: String) -> void { table.set(key, self) }
 }
 impl TomlField for ?T where T: ToToml {
-  fn set_in(self: Self, table: TomlTable, key: String) -> void { if held: T = self { table.set(key, held) } }
+  fn set_in(self: Self, table: TomlTable, key: String) -> void { if held := self { table.set(key, held) } }
 }
 
 ## A table of the fields under their names, in their order.

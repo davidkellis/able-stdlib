@@ -71,42 +71,42 @@ private fn char_map_table(table: Array i32, code: i32) -> i32 {
 }
 
 private fn alphabetic_runs() -> Array i32 {
-  if table: Array i32 = ALPHABETIC_RUNS { return table }
+  if table := ALPHABETIC_RUNS { return table }
   table := decode_char_table(alphabetic_table_text())
   ALPHABETIC_RUNS = table
   table
 }
 
 private fn uppercase_runs() -> Array i32 {
-  if table: Array i32 = UPPERCASE_RUNS { return table }
+  if table := UPPERCASE_RUNS { return table }
   table := decode_char_table(uppercase_table_text())
   UPPERCASE_RUNS = table
   table
 }
 
 private fn lowercase_runs() -> Array i32 {
-  if table: Array i32 = LOWERCASE_RUNS { return table }
+  if table := LOWERCASE_RUNS { return table }
   table := decode_char_table(lowercase_table_text())
   LOWERCASE_RUNS = table
   table
 }
 
 private fn decimal_digit_runs() -> Array i32 {
-  if table: Array i32 = DECIMAL_DIGIT_RUNS { return table }
+  if table := DECIMAL_DIGIT_RUNS { return table }
   table := decode_char_table(decimal_digit_table_text())
   DECIMAL_DIGIT_RUNS = table
   table
 }
 
 private fn to_upper_runs() -> Array i32 {
-  if table: Array i32 = TO_UPPER_RUNS { return table }
+  if table := TO_UPPER_RUNS { return table }
   table := decode_char_table(to_upper_table_text())
   TO_UPPER_RUNS = table
   table
 }
 
 private fn to_lower_runs() -> Array i32 {
-  if table: Array i32 = TO_LOWER_RUNS { return table }
+  if table := TO_LOWER_RUNS { return table }
   table := decode_char_table(to_lower_table_text())
   TO_LOWER_RUNS = table
   table

@@ -17,7 +17,7 @@ private fn format_record(format: LogFormat, time: ?SystemTime, level: LogLevel, 
 
 private fn text_record(time: ?SystemTime, level: LogLevel, message: String, fields: JsonObject) -> String {
   parts: Array String := Array.with_capacity(fields.len() + 3)
-  if moment: SystemTime := time { parts.push(timestamp(moment)) }
+  if time { parts.push(timestamp(time)) }
   parts.push(level.name().to_upper().pad_end_chars(5, ' '))
   parts.push(if message.chars().any { c => c.is_control() } { quoted(message) } else { message })
   for { key, value } in fields { parts.push(`${bare_or_quoted(key)}=${text_value(value)}`) }
@@ -26,7 +26,7 @@ private fn text_record(time: ?SystemTime, level: LogLevel, message: String, fiel
 
 private fn json_record(time: ?SystemTime, level: LogLevel, message: String, fields: JsonObject) -> String {
   record := JsonObject.new()
-  if moment: SystemTime := time { record.set("time", timestamp(moment)) }
+  if time { record.set("time", timestamp(time)) }
   record.set("level", level.name())
   record.set("message", message)
   for { key, value } in fields { record.set(key, value) }

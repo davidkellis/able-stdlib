@@ -37,7 +37,7 @@ methods Build {
   }
 
   fn #level_of(name: String, path: Array String, level: HashMap String i64) -> !i64 {
-    if known: i64 := level.get(name) { return known }
+    if known := level.get(name) { return known }
     if path.contains(name) { return Cycle { path: path.concat([name]) } }
     target := #targets.get(name) or { return Unknown { name, by: path.last() or { "you" } } }
     deepest := -1_i64

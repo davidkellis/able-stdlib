@@ -261,7 +261,7 @@ methods TimeZone {
       second := shown - span.offset
       if second >= span.start && second < span.end {
         time := ZonedDateTime { local, offset_secs: span.offset, zone: self }
-        if earlier: ZonedDateTime = found { return Twice { earlier, later: time } }
+        if earlier := found { return Twice { earlier, later: time } }
         found = time
       }
       if span.end > shown + SECS_PER_DAY { break }

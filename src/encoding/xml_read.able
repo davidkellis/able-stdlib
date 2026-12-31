@@ -103,7 +103,7 @@ methods XmlReader {
   ## now, up to its end tag, and returns the completed element.
   fn read_contents(self: Self, element: Element) -> !Element {
     parents := [element]
-    while parent: Element := parents.last() {
+    while parent := parents.last() {
       self.read() match {
         case child: Element => {
           parent.add(child)

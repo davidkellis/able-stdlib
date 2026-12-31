@@ -308,7 +308,7 @@ fn parse_regex_term(
             following_group = parsed.next_group
           }
         }
-      } elsif name_start: i64 = regex_group_name_start(chars, next + 1) {
+      } elsif name_start := regex_group_name_start(chars, next + 1) {
         parse_regex_named_capture(chars, name_start, source) match {
           case err: RegexInvalidPattern => { return err },
           case named: RegexNamedCaptureParse => {

@@ -53,8 +53,8 @@ methods EventSender {
       case text: String => Event { data: text, name: nil, id: nil },
       case event: Event => event
     }
-    if type_name: String = name { self.field("event", type_name)! }
-    if known_id: String = id { self.field("id", known_id)! }
+    if name { self.field("event", name)! }
+    if id { self.field("id", id)! }
     for line in data.lines() { self.out.write_string(`data: ${line}\n`)! }
     if data == "" { self.out.write_string("data:\n")! }
     self.out.write_string("\n")!

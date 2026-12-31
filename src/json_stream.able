@@ -105,7 +105,7 @@ methods JsonElements {
     parser := self.parser
     if is_first {
       parser.skip_byte_order_mark()
-      if path: DataPath = self.path { self.enter(path)! }
+      if path := self.path { self.enter(path)! }
       parser.skip_space()
       if !parser.take(JSON_OPEN) { return parser.unexpected("an array") }
       parser.skip_space()

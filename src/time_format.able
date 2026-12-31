@@ -419,7 +419,7 @@ fn parse_time(text: String, pattern: String) -> !ParsedTime {
     case error: Error => { return reader.fail(error.message()) },
     case value: DateTime => value
   }
-  if named: i64 = weekday {
+  if named := weekday {
     if named != local.weekday() as i64 {
       return reader.fail(`that day is a ${WEEKDAY_NAMES.read_slot(local.weekday() - 1)}`)
     }

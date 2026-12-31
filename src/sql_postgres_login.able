@@ -86,7 +86,7 @@ private fn pg_login(stream: PgStream, address: PgAddress, is_encrypted: bool, re
       case 'Z' => { return backend },
       case 'R' => message.number<i32>()! match {
         case 0 => {
-          if client: ScramClient = scram { if !client.server_proved { return pg_garbled("it did not prove to know the password") } }
+          if client := scram { if !client.server_proved { return pg_garbled("it did not prove to know the password") } }
         },
         case 3 => {
           if !(is_encrypted && address.tls.is_checked()) && !stream.network.peer_addr().ip.is_loopback() {
@@ -183,7 +183,7 @@ methods ScramClient {
 }
 
 private fn scram_field(message: String, name: String) -> !String {
-  for part in message.split(",") { if value: String = part.strip_prefix(name) { return value } }
+  for part in message.split(",") { if value := part.strip_prefix(name) { return value } }
   pg_garbled(`a SCRAM message without ${name}`)
 }
 

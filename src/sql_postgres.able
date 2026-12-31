@@ -96,7 +96,7 @@ private struct PgAnswer {
 methods PostgresConnection {
   ## The statement of `sql`, prepared, in one exchange when it is new.
   private fn statement(self: Self, sql: String) -> !PgStatement {
-    if known: PgStatement = self.statements.get(sql) { return known }
+    if known := self.statements.get(sql) { return known }
     self.named = self.named + 1
     name := `able_${self.named}`
     stream := self.stream
@@ -128,12 +128,12 @@ methods PostgresConnection {
   private fn forget_oldest(self: Self) -> void {
     oldest: ?String := nil
     for { key } in self.statements { oldest = key; break }
-    if key: String = oldest { self.forget(key) }
+    if key := oldest { self.forget(key) }
   }
 
   ## The server learns of it with the next messages.
   private fn forget(self: Self, sql: String) -> void {
-    if unused: PgStatement = self.statements.remove(sql) {
+    if unused := self.statements.remove(sql) {
       self.stream.put("C") { out =>
         out.push(pg_byte("S"))
         pg_put_text(out, unused.name)
@@ -182,7 +182,7 @@ methods PostgresConnection {
 
   ## Lets the cursor that is running keep its remaining rows in memory.
   private fn free(self: Self) -> !void {
-    if cursor: PgCursor = self.active { cursor.read_ahead()! }
+    if cursor := self.active { cursor.read_ahead()! }
     void
   }
 
@@ -293,7 +293,7 @@ impl SqlConnection for PostgresConnection {
     }
   }
 
-  fn finish_cursors(self: Self) -> void { if cursor: PgCursor = self.active { cursor.finish() } }
+  fn finish_cursors(self: Self) -> void { if cursor := self.active { cursor.finish() } }
 
   fn is_idle(self: Self) -> bool { !self.stream.broken && self.state == 'I' && self.active == nil }
 

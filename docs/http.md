@@ -102,7 +102,7 @@ fn main() -> !void {
       form := request.form()!
       name := form["name"]!
       grams := form.value_or("grams", 100_i64)!
-      if photo: Upload = form.upload("photo") { photo.save_as(photos / `${name}.jpg`)! }
+      if photo := form.upload("photo") { photo.save_as(photos / `${name}.jpg`)! }
       Response.redirect(`/teas/${name}`)
     }
 

@@ -140,22 +140,22 @@ fn parse_u64(text: String) -> !u64 { parse_u64_radix(text, 10_u32) }
 fn parse_u128(text: String) -> !u128 { parse_u128_radix(text, 10_u32) }
 
 fn parse_i8_radix(text: String, radix: u32) -> !i8 {
-  if value: i64 = host_parse_integer(text, radix as i32, -128_i64, 127_i64) { return value as i8 }
+  if value := host_parse_integer(text, radix as i32, -128_i64, 127_i64) { return value as i8 }
   signed_value(parse_magnitude_radix(text, "i8", radix, true, 127_u64, 128_u64)!) as i8
 }
 
 fn parse_i16_radix(text: String, radix: u32) -> !i16 {
-  if value: i64 = host_parse_integer(text, radix as i32, -32768_i64, 32767_i64) { return value as i16 }
+  if value := host_parse_integer(text, radix as i32, -32768_i64, 32767_i64) { return value as i16 }
   signed_value(parse_magnitude_radix(text, "i16", radix, true, 32767_u64, 32768_u64)!) as i16
 }
 
 fn parse_i32_radix(text: String, radix: u32) -> !i32 {
-  if value: i64 = host_parse_integer(text, radix as i32, -2147483648_i64, 2147483647_i64) { return value as i32 }
+  if value := host_parse_integer(text, radix as i32, -2147483648_i64, 2147483647_i64) { return value as i32 }
   signed_value(parse_magnitude_radix(text, "i32", radix, true, 2147483647_u64, 2147483648_u64)!) as i32
 }
 
 fn parse_i64_radix(text: String, radix: u32) -> !i64 {
-  if value: i64 = host_parse_integer(text, radix as i32, -9223372036854775807_i64 - 1_i64, 9223372036854775807_i64) { return value }
+  if value := host_parse_integer(text, radix as i32, -9223372036854775807_i64 - 1_i64, 9223372036854775807_i64) { return value }
   signed_value(parse_magnitude_radix(text, "i64", radix, true, 9223372036854775807_u64, 9223372036854775808_u64)!)
 }
 
@@ -168,17 +168,17 @@ fn parse_i128_radix(text: String, radix: u32) -> !i128 {
 }
 
 fn parse_u8_radix(text: String, radix: u32) -> !u8 {
-  if value: i64 = host_parse_integer(text, radix as i32, 0_i64, 255_i64) { return value as u8 }
+  if value := host_parse_integer(text, radix as i32, 0_i64, 255_i64) { return value as u8 }
   parse_magnitude_radix(text, "u8", radix, false, 255_u64, 0_u64)!.magnitude as u8
 }
 
 fn parse_u16_radix(text: String, radix: u32) -> !u16 {
-  if value: i64 = host_parse_integer(text, radix as i32, 0_i64, 65535_i64) { return value as u16 }
+  if value := host_parse_integer(text, radix as i32, 0_i64, 65535_i64) { return value as u16 }
   parse_magnitude_radix(text, "u16", radix, false, 65535_u64, 0_u64)!.magnitude as u16
 }
 
 fn parse_u32_radix(text: String, radix: u32) -> !u32 {
-  if value: i64 = host_parse_integer(text, radix as i32, 0_i64, 4294967295_i64) { return value as u32 }
+  if value := host_parse_integer(text, radix as i32, 0_i64, 4294967295_i64) { return value as u32 }
   parse_magnitude_radix(text, "u32", radix, false, 4294967295_u64, 0_u64)!.magnitude as u32
 }
 

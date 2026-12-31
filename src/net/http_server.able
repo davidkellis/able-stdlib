@@ -365,7 +365,7 @@ methods Server {
       if response.streamed != nil && !(error match { case _: NetError => true, case _ => false }) { on_error(request, error) }
       return false
     }
-    if take_over: (Upgraded -> void) = response.on_upgrade {
+    if take_over := response.on_upgrade {
       stream.set_read_timeout(nil) or {}
       early := reader.take(reader.available()) or { [] }
       take_over(Upgraded { stream, early }) rescue { case _ => {} }
@@ -663,7 +663,7 @@ private fn write_response(
   is_chunked := length == nil && has_chunks
   if status >= 200 && !headers.contains("Date") { head = `${head}Date: ${date.now()}\r\n` }
   if !bodiless {
-    if known: i64 = length { head = `${head}Content-Length: ${known}\r\n` }
+    if known := length { head = `${head}Content-Length: ${known}\r\n` }
     if is_chunked { head = `${head}Transfer-Encoding: chunked\r\n` }
   }
   if status == 101 {
@@ -702,7 +702,7 @@ private struct BodyWriter {
 
 impl Writer for BodyWriter {
   fn write(self: Self, bytes: Array u8) -> !void {
-    if left: i64 = self.left {
+    if left := self.left {
       if bytes.len() > left { return wrong_length() }
       self.left = left - bytes.len()
     }
@@ -728,7 +728,7 @@ impl Writer for BodyWriter {
 
 methods BodyWriter {
   private fn finish(self: Self) -> !void {
-    if left: i64 = self.left { if left > 0 { return wrong_length() } }
+    if left := self.left { if left > 0 { return wrong_length() } }
     self.flush()!
     if self.is_chunked { self.stream.write_string("0\r\n\r\n")! }
     void
