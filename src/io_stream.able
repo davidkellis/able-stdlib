@@ -13,8 +13,7 @@ interface Close for Self {
 }
 
 ## An unbuffered Reader and Writer over a host handle: a file, a pipe, or a
-## standard stream. Every `read` and `write` is a host call (a system call on
-## the Go runtimes); wrap it in BufferedReader or BufferedWriter for many
+## standard stream. Every `read` and `write` is a host call; wrap it in BufferedReader or BufferedWriter for many
 ## small operations. `flush` does nothing.
 struct Stream {
   handle: IoHandle

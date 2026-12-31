@@ -4,14 +4,6 @@ import able.collections.array.{Array}
 import able.core.interfaces.{Default}
 import able.core.errors.{RangeError}
 
-prelude go {
-import (
-  crand "crypto/rand"
-  "encoding/binary"
-  "time"
-)
-}
-
 prelude java {
 final class AbleRandomEntropy {
   private static final java.security.SecureRandom SOURCE = new java.security.SecureRandom();
@@ -37,15 +29,8 @@ struct Random {
   s3: u64
 }
 
-## 64 bits from the operating system's secure random source (Go
-## crypto/rand, Java SecureRandom), mixed with or falling back to the clock.
-extern go fn random_entropy_seed() -> i64 {
-  var buf [8]byte
-  if _, err := crand.Read(buf[:]); err == nil {
-    return int64(binary.LittleEndian.Uint64(buf[:])) ^ time.Now().UnixNano()
-  }
-  return time.Now().UnixNano()
-}
+## 64 bits from the operating system's secure random source
+## (Java's SecureRandom), mixed with or falling back to the clock.
 
 extern java fn random_entropy_seed() -> i64 {
   return AbleRandomEntropy.seed();

@@ -10,28 +10,13 @@ import able.text.string.{String}
 
 ## The encoders are the host's: it writes many digits at a time.
 
-prelude go {
-import (
-  gohex "encoding/hex"
-  "strings"
-)
-}
-
 ## `bytes` as lowercase hex ("00ff10").
-extern go fn encode(bytes: Array u8) -> String {
-  bytes = able_borrowed_bytes(bytes)
-  return gohex.EncodeToString(bytes)
-}
 
 extern java fn encode(bytes: Array u8) -> String {
   return java.util.HexFormat.of().formatHex(bytes);
 }
 
 ## `bytes` as uppercase hex ("00FF10").
-extern go fn encode_upper(bytes: Array u8) -> String {
-  bytes = able_borrowed_bytes(bytes)
-  return strings.ToUpper(gohex.EncodeToString(bytes))
-}
 
 extern java fn encode_upper(bytes: Array u8) -> String {
   return java.util.HexFormat.of().withUpperCase().formatHex(bytes);

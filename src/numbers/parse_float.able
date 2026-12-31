@@ -16,10 +16,6 @@ package parse
 
 import able.text.string
 
-prelude go {
-import "strconv"
-}
-
 ## Parses a decimal float into the nearest f64.
 fn parse_f64(text: String) -> !f64 {
   parse_float_text(text, "f64", false)
@@ -93,14 +89,6 @@ private fn is_ascii_letter(byte: u8) -> bool {
 
 ## Nearest f64 (or f32 when `single`) to validated decimal text; ±inf when
 ## the value overflows.
-extern go fn host_parse_float(text: String, single: bool) -> f64 {
-  size := 64
-  if single {
-    size = 32
-  }
-  value, _ := strconv.ParseFloat(text, size)
-  return value
-}
 
 extern java fn host_parse_float(text: String, single: bool) -> f64 {
   return single ? (double) Float.parseFloat(text) : Double.parseDouble(text);
