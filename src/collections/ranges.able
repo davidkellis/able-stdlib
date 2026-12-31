@@ -1,0 +1,55 @@
+package ranges
+
+## `map`, `filter`, `filter_map` and `flat_map` on ranges of every integer type,
+## as `Array` has them: `(1..5).map { n => n * n }`, `12.down_to(1).filter(even)`.
+## They run at once and give an `Array`. For a long range, or when not every
+## result is needed, use `range.lazy()`: its steps run as elements are read, and
+## `(1..1_000_000).lazy().map(f).filter(g).take(3)` builds no array between them.
+
+import able.kernel.{Array}
+import able.collections.array
+
+methods Range T where T: Numeric + Ord {
+  ## An array of `f` applied to each number. O(n).
+  fn map<U>(self: Self, f: T -> U) -> Array U { map_numbers(self, self.len(), f) }
+
+  ## An array of the numbers for which `predicate` is true. O(n).
+  fn filter(self: Self, predicate: T -> bool) -> Array T { filter_numbers(self, predicate) }
+
+  ## An array of the results of `f` that are not nil. O(n).
+  fn filter_map<U>(self: Self, f: T -> ?U) -> Array U { filter_map_numbers(self, f) }
+
+  ## The elements of each result of `f`, one after the other, in one array.
+  ## O(n) in the number of elements.
+  fn flat_map<U>(self: Self, f: T -> Iterable U) -> Array U { flat_map_numbers(self, f) }
+}
+
+private fn map_numbers<T, U>(numbers: Iterable T, count: i64, f: T -> U) -> Array U {
+  result: Array U := Array.with_capacity(count)
+  for number in numbers { result.push(f(number)) }
+  result
+}
+
+private fn filter_numbers<T>(numbers: Iterable T, predicate: T -> bool) -> Array T {
+  result: Array T := Array.new()
+  for number in numbers {
+    if predicate(number) { result.push(number) }
+  }
+  result
+}
+
+private fn filter_map_numbers<T, U>(numbers: Iterable T, f: T -> ?U) -> Array U {
+  result: Array U := Array.new()
+  for number in numbers {
+    if value: U := f(number) { result.push(value) }
+  }
+  result
+}
+
+private fn flat_map_numbers<T, U>(numbers: Iterable T, f: T -> Iterable U) -> Array U {
+  result: Array U := Array.new()
+  for number in numbers {
+    for value in f(number) { result.push(value) }
+  }
+  result
+}

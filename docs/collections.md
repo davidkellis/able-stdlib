@@ -51,7 +51,23 @@ What to import:
 |---|---|---|
 | anything in the table below except the eager rows (`fold`, `max_by`, `group_by`, `sorted_by`, `lazy`, ...) | anything, ranges included | nothing |
 | the eager rows (`map`, `filter`, `take`, `zip`, `enumerate`, ...) and `sort`, `insert`, `slice`, ... | an array | `import able.collections.array` |
+| `map`, `filter`, `filter_map`, `flat_map`, each giving an array | a range (`1..5`, `12.down_to(1)`) | `import able.collections.ranges` |
 | `get`, `set`, `keys`, `map_values`, ... | a `HashMap` or a `#{...}` literal | `import able.collections.hash_map` |
+
+On a range, the four eager ones run at once:
+
+```able
+import able.collections.ranges
+
+fn main() -> void {
+  print((1..5).map { n => n * n })                       ## [1, 4, 9, 16, 25]
+  print(12.down_to(1).filter { n => n % 5 == 0 })        ## [10, 5]
+  print((1..1_000_000_000).lazy().map { n => n * 2 }.take(2).to_array())  ## [2, 4]
+}
+```
+
+A long range, or one whose results are not all needed, is for `lazy()`, which
+has every operation of the table and keeps no array between the steps.
 
 The names a program writes itself are imported by name:
 `import able.collections.hash_set.{HashSet}`.

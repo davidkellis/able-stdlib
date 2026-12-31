@@ -15,6 +15,7 @@ describe("able.std") { suite =>
     expect(words.map { word => word.to_upper() }).to(eq(["ONE", "TWO", "THREE", "TWO"]))
     expect("  padded ".trim()).to(eq("padded"))
     expect('a'.is_alphabetic()).to(eq(true))
+    expect((1..3).map { n => n * n }).to(eq([1, 4, 9]))
     expect(#{ "a": 1, "b": 2 }.map_values { n => n * 10 }["b"]!).to(eq(20))
   }
 

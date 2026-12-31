@@ -25,7 +25,7 @@ fn best(scores: Iterable Score, count: i64) -> Array Score {
 
 fn main() -> void {
   random := Random.seeded(7)
-  scores := (1..1000).lazy().map { n => Score { player: `p${n}`, points: random.int_in(0, 500) } }.to_array()
+  scores := (1..1000).map { n => Score { player: `p${n}`, points: random.int_in(0, 500) } }
   sorted := scores.sorted_with { a, b => b.cmp(a) }.take(3)
   print(best(scores, 3) == sorted)
   print(sorted.all { score => score.points > 490 })
