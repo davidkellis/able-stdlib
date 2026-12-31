@@ -101,7 +101,8 @@ that it is still valid, and that it is for this host, but not whether it was
 revoked. TLS 1.2 and 1.3 are spoken.
 `TlsOptions` has more roots, a certificate of the client, application protocols
 (ALPN) and a higher minimum version. Checking less is possible, and called what it is:
-`verification: DangerouslyTrustAnyone`. Prefer `extra_roots`.
+`verification: DangerouslyTrustAnyone`. Prefer `extra_roots`. With
+`usual_roots: false` those are the only ones trusted.
 
 - `TcpStream` and `TlsStream` both are a `NetStream`: a function that takes one,
   such as `greet` above, works with either.
@@ -178,6 +179,9 @@ fn main() -> !void {
 ```
 nobody else can read this
 ```
+
+To accept only servers that your own root vouches for, add `usual_roots: false` to the
+`ClientOptions`.
 
 `Server.on(listener, handler, options)` serves any `TcpListener` or `TlsListener`, for
 example one that asks clients for a certificate.

@@ -91,6 +91,18 @@ describe("able.net.http over TLS") { suite =>
     }
   }
 
+  suite.it("trusts only its own roots when told to") { _ =>
+    with_server(Server.bind_tls(SocketAddr.localhost(0), identity("ec")!, answer)!) { place =>
+      url := `https://${place}/hello`
+      only := ClientOptions { ...trusting()!, usual_roots: false }
+      expect(status(Client.with_options(only).get(url))).to(eq("200"))
+      expect(status(Client.with_options(ClientOptions { ...only, extra_roots: [] }).get(url))).to(eq("connection failed"))
+      stranger := Certificate.parse_pem(key_text("alone.pem")!)!
+      expect(status(Client.with_options(ClientOptions { ...only, extra_roots: stranger }).get(url))).to(eq("connection failed"))
+      void
+    }
+  }
+
   suite.it("asks clients for a certificate") { _ =>
     options := TlsListenerOptions { ...TlsListenerOptions.default(), client_roots: root()! }
     listener := TlsListener.bind_with(SocketAddr.localhost(0), identity("rsa")!, options)!

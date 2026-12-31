@@ -23,6 +23,9 @@ struct ClientOptions {
   keep_cookies: bool,
   ## Trusted besides the usual roots; see `able.net.tls`.
   extra_roots: Array Certificate,
+  ## Whether the usual roots are trusted. Without them only https servers that
+  ## `extra_roots` vouch for are accepted.
+  usual_roots: bool,
   ## Shown to servers that ask who the client is.
   identity: ?Identity,
   verification: Verification
@@ -36,16 +39,16 @@ impl Default for ClientOptions {
       follow_redirects: true,
       keep_cookies: false,
       extra_roots: [],
+      usual_roots: true,
       identity: nil,
       verification: VerifyFully {}
     }
   }
 }
 
-## An HTTP/1.1 client using the host's implementation (JVM
-## java.net.http.HttpClient, Go net/http): http and https URLs, pooled
-## keep-alive connections, redirects. Create one and reuse it; it is safe
-## to share between tasks. Requests block only the calling task.
+## An HTTP/1.1 client using java.net.http.HttpClient: http and https URLs,
+## pooled keep-alive connections, redirects. Create one and reuse it; it is
+## safe to share between tasks. Requests block only the calling task.
 struct Client {
   handle: IoHandle,
   options: ClientOptions
@@ -57,7 +60,7 @@ methods Client {
 
   ## A client with `options`.
   fn with_options(options: ClientOptions) -> Client {
-    context := client_context(options.extra_roots, true, options.identity, options.verification)
+    context := client_context(options.extra_roots, options.usual_roots, options.identity, options.verification)
     Client { handle: http_host_client(duration_nanos(options.connect_timeout), options.follow_redirects, options.keep_cookies, context), options }
   }
 
@@ -136,9 +139,20 @@ final class AbleHttp {
       kind = "ConnectionFailed";
       message = "TLS handshake failed: " + message;
     }
+    else if (error instanceof javax.net.ssl.SSLException && trustsNobody(error)) {
+      kind = "ConnectionFailed";
+      message = "TLS handshake failed: the client trusts no root";
+    }
     else if (error instanceof java.net.ConnectException || error instanceof java.net.UnknownHostException) kind = "ConnectionFailed";
     else if (error instanceof IllegalArgumentException) kind = "InvalidUrl";
     return kind + "\t" + message;
+  }
+
+  // What the JDK fails with when there is no root to check a certificate against.
+  private static boolean trustsNobody(Throwable error) {
+    for (Throwable cause = error; cause != null; cause = cause.getCause())
+      if (cause instanceof java.security.InvalidAlgorithmParameterException) return true;
+    return false;
   }
 
   static Object client(long connectNanos, boolean follow, boolean cookies, Object context) {
