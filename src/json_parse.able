@@ -5,12 +5,16 @@ import able.collections.hash_map
 import able.io.{Reader}
 import able.kernel.{Array, HashMap, __able_String_from_builtin, __able_char_from_codepoint}
 import able.numbers.bigint.{BigInt}
+import able.numbers.decimal.{Decimal}
 import able.numbers.parse.{parse_f64}
 import able.text.string.{String, StringBuilder}
 
 ## How deep arrays and objects may nest, when reading and when writing.
 private JSON_MAX_DEPTH := 512
 private JSON_CHUNK := 65536
+## The lowest exponent that a number may be written with, somewhat below those
+## of f64: a few bytes of text should not become many digits.
+private JSON_MIN_EXPONENT := -400_i64
 
 private JSON_END := -1
 private JSON_QUOTE := 34
@@ -37,10 +41,13 @@ private JSON_TENS: Array f64 := [
 ## trailing commas or NaN. Returns JsonError, with the line and column, for
 ## anything else.
 ##
-## Integers are exact: an `i64`, or a `BigInt` beyond its range. A number
-## with a fraction or an exponent is the nearest f64, and one too large for
-## an f64 is an error. An object keeps its keys in the order they first
-## appear and the last value of a repeated key. A byte order mark at the
+## No digits are lost. An integer is an `i64`, or a `BigInt` beyond its range. A
+## number with a fraction or an exponent is an f64 when that prints with the
+## same digits, zeros at the end aside. This holds for numbers of up to 15
+## digits and for all that programs write from an f64 in its shortest form. Any
+## other number is a `Decimal`. One too large for an f64, or written with an
+## exponent below -400, is an error. An object keeps its keys in the order they
+## first appear and the last value of a repeated key. A byte order mark at the
 ## start is skipped. Arrays and objects may nest 512 deep, and a `\u` escape
 ## that is half of a surrogate pair is an error, since a String cannot hold
 ## it. O(n).
@@ -180,22 +187,34 @@ methods JsonParser {
       down := self.take(JSON_MINUS)
       if !down { self.take(43) }
       power := self.digits(0)!
+      if down && -power < JSON_MIN_EXPONENT && digits != 0 {
+        return self.fail_at(start, `the exponent of a number cannot be below ${JSON_MIN_EXPONENT}`)
+      }
       exponent = exponent + (if down { -power } else { power })
     }
     if whole {
       if count <= 18 { return if negative { -digits } else { digits } }
       return self.large_integer(start)
     }
-    ## Both operands are exact, so the one rounding of the result is right.
-    if count <= 18 && digits <= 9007199254740992 && exponent >= -22 && exponent <= 22 {
+    ## An f64 keeps 15 digits, except near the smallest ones.
+    keeps := digits < 1_000_000_000_000_000 && exponent >= -290
+    if digits <= 9007199254740992 && exponent >= -22 && exponent <= 22 {
+      ## Both operands are exact, so the one rounding of the result is right.
       size := digits as f64
       size = if exponent < 0 { size / JSON_TENS.read_slot(-exponent) } else { size * JSON_TENS.read_slot(exponent) }
-      return if negative { -size } else { size }
+      size = if negative { -size } else { size }
+      return if keeps { size } else { self.without_loss(start, size)! }
     }
-    parse_f64(self.text_from(start)) match {
-      case value: f64 => value,
-      case _: Error => self.fail_at(start, "the number is too large for an f64")
-    }
+    value := parse_f64(self.text_from(start)) or { return self.fail_at(start, "the number is too large for an f64") }
+    if keeps { value } else { self.without_loss(start, value)! }
+  }
+
+  ## The number written from `start` on, whose nearest f64 is `value`: that when
+  ## it prints with the same digits, else a Decimal.
+  private fn without_loss(self: Self, start: i64, value: f64) -> !JsonValue {
+    shortest := __able_String_from_builtin(`${value}`)
+    if significant(self.bytes, start, self.at) == significant(shortest, 0, shortest.len()) { return value }
+    Decimal.parse(self.text_from(start))!
   }
 
   ## Takes one or more digits and returns `value` with them appended. Beyond
@@ -434,6 +453,46 @@ methods JsonParser {
 }
 
 private struct JsonPlace { line: i64, column: i64 }
+
+## The number `digits * 10^power`, where `digits` does not end in a zero.
+private struct JsonDigits { digits: i64, power: i64 }
+derive PartialEq for JsonDigits
+
+## The size of the number written in bytes[start...end]. An f64 prints at most 17
+## digits, so more than 18 need not be told apart: they give -1.
+private fn significant(bytes: Array u8, start: i64, end: i64) -> JsonDigits {
+  digits := 0_i64
+  ## Zeros since the last other digit, and digits after the point.
+  zeros := 0_i64
+  fraction := 0_i64
+  in_fraction := false
+  at := start
+  while at < end {
+    byte := bytes.read_slot(at) as i32
+    if byte == 101 || byte == 69 { break }
+    at = at + 1
+    if byte == 46 { in_fraction = true }
+    if byte < 48 { continue }
+    if in_fraction { fraction = fraction + 1 }
+    zeros = zeros + 1
+    if byte == 48 { continue }
+    while zeros > 0 {
+      if digits >= 100_000_000_000_000_000 { return JsonDigits { digits: -1, power: 0 } }
+      digits = digits * 10
+      zeros = zeros - 1
+    }
+    digits = digits + ((byte - 48) as i64)
+  }
+  if digits == 0 { return JsonDigits { digits, power: 0 } }
+  power := 0_i64
+  down := false
+  for index in at...end {
+    byte := bytes.read_slot(index) as i32
+    if byte == JSON_MINUS { down = true }
+    if byte >= 48 && byte <= 57 { power = power * 10 + ((byte - 48) as i64) }
+  }
+  JsonDigits { digits, power: (if down { -power } else { power }) + zeros - fraction }
+}
 
 private fn hex_value(byte: i32) -> i32 {
   if byte >= 48 && byte <= 57 { return byte - 48 }

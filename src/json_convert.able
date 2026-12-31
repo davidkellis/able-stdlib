@@ -160,9 +160,8 @@ impl FromJson for f64 {
     }
   }
 }
-## From a number, or from a string such as "19.90". `parse` reads a number
-## with a fraction as an f64, so of a number the first 15 significant digits
-## are sure, and zeros at the end are gone; a string keeps every digit.
+## From a number with all its digits, or from a string such as "19.90". Of a
+## number, zeros at the end of the fraction may be gone; a string keeps them.
 impl FromJson for Decimal {
   fn from_json(json: JsonValue) -> !Decimal {
     json match {

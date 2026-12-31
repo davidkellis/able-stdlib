@@ -146,12 +146,15 @@ A `JsonValue` is a union of `JsonNull`, `bool`, `i64`, `BigInt`, `f64`,
 ```able
 import able.json
 import able.json.{JsonArray, JsonNull, JsonObject, JsonValue}
+import able.numbers.decimal.{Decimal}
 
 fn describe(value: JsonValue) -> String {
   value match {
     case JsonNull => "nothing",
     case text: String => `the text ${text}`,
     case number: i64 => `the integer ${number}`,
+    case number: f64 => `the number ${number}`,
+    case number: Decimal => `the number ${number}, with more digits than an f64 has`,
     case list: JsonArray => `${list.len()} items`,
     case object: JsonObject => `an object of ${object.len()}`,
     case _ => `${value}`
@@ -163,6 +166,7 @@ fn main() -> !void {
   doc := JsonObject.new().with("mixed", mixed).with("size", 3)
   for { key, value } in doc { print(`${key}: ${describe(value)}`) }
   for value in mixed { print(describe(value)) }
+  print(describe(json.parse("12345678901234567.89")!))
   print(doc)
 }
 ```
@@ -172,8 +176,9 @@ mixed: 4 items
 size: the integer 3
 the text a
 the integer 1
-2.5
+the number 2.5
 nothing
+the number 12345678901234567.89, with more digits than an f64 has
 {"mixed":["a",1,2.5,null],"size":3}
 ```
 
@@ -228,13 +233,19 @@ leaves the value as it is. For a file:
 - Parsing is strict RFC 8259: no comments, trailing commas, `NaN` or leading
   zeros, and at most 512 arrays and objects inside each other. A byte order
   mark at the start is skipped. Half of a surrogate pair is an error.
-- Integers are exact at any size: an `i64`, or a `BigInt` beyond it. A number
-  with a fraction or an exponent is the nearest `f64`, and one too large for
-  an `f64` is an error. Where an integer is asked for, `3.0` and `1e3` count
-  as integers.
-- A `Decimal` is written with all its digits (`19.90`). Read one with
-  `read<Decimal>("price")`, from a number or a string; of a number with a
-  fraction the first 15 significant digits are sure, since it was an `f64`.
+- No digits are lost. An integer is an `i64`, or a `BigInt` beyond it. A number
+  with a fraction or an exponent is an `f64` when that prints with the same
+  digits, and a `Decimal` when it has more digits than an `f64` keeps. An `f64`
+  keeps any 15 digits, and whatever was written from an `f64` in its shortest
+  form. `0.10000000000000001`, which C prints with `%.17g`, becomes a `Decimal`.
+- A number too large for an `f64`, or with an exponent below -400, is an error.
+- `number("price")` and `read<f64>("price")` give the nearest `f64` whichever it
+  is, and `read<Decimal>("price")` all digits, from a number or a string. Only
+  zeros at the end may go: `19.90` can become `19.9`, while `"19.90"` keeps them.
+  Where an integer is asked for, `3.0` and `1e3` count as integers.
+- A `match` that handles `f64` needs a case for `Decimal` as well. The two are
+  never equal as `JsonValue`s.
+- A `Decimal` is written with all its digits (`19.90`).
 - Objects keep the order of their keys. For a key that occurs twice the last
   value counts, in the place of the first.
 - Two objects are equal regardless of the order of their keys.

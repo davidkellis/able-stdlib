@@ -59,11 +59,13 @@ struct JsonObject { entries: HashMap String JsonValue }
 ##       case _ => ...
 ##     }
 ##
-## An integer is an `i64`, or a `BigInt` when it does not fit; a number
-## written with a fraction or an exponent is an `f64`. A `Decimal` is there only
-## because a program put it there, to be written digit by digit. Values compare with
-## `==`, objects regardless of the order of their keys. Arrays, objects and
-## null print as JSON; a string prints as its text.
+## An integer is an `i64`, or a `BigInt` when it does not fit. A number
+## written with a fraction or an exponent is an `f64`, or a `Decimal` when it has
+## more digits than an f64 keeps; so a match that handles `f64` should have a case
+## for `Decimal` too, or ask for `f64.from_json(value)`. Values compare with
+## `==`, a Decimal as different from any f64, and objects regardless of the
+## order of their keys. Arrays, objects and null print as JSON; a string prints
+## as its text.
 union JsonValue = JsonNull | bool | i64 | BigInt | f64 | Decimal | String | JsonArray | JsonObject
 
 derive PartialEq, Clone for JsonArray

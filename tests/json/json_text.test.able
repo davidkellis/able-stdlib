@@ -7,6 +7,8 @@ import able.io
 import able.io.{BytesReader, BytesWriter, Reader}
 import able.json
 import able.json.{FromJson, JsonArray, JsonNull, JsonObject, JsonReader, JsonValue}
+import able.numbers.decimal.{Decimal}
+import able.numbers.parse
 import able.text.string
 
 ## The rules are those of RFC 8259; the cases follow the names of
@@ -14,6 +16,13 @@ import able.text.string
 
 fn outcome(text: String) -> String {
   json.parse(text) match { case error: Error => error.message(), case value: JsonValue => json.encode(value)!! }
+}
+
+fn kind(text: String) -> String {
+  json.parse(text) match {
+    case error: Error => error.message(),
+    case value: JsonValue => value match { case _: f64 => "f64", case _: Decimal => "Decimal", case _ => "other" }
+  }
 }
 
 fn refused(text: String) -> bool { json.parse(text) match { case _: Error => true, case _ => false } }
@@ -114,6 +123,29 @@ describe("able.json parsing") { suite =>
     }
     expect(outcome("1e400")).to(eq("JSON line 1, column 1: the number is too large for an f64"))
     expect(outcome("[-1e99999999999999999999]")).to(eq("JSON line 1, column 2: the number is too large for an f64"))
+  }
+
+  suite.it("loses no digits of a fraction") { _ctx =>
+    floats := ["0.1", "19.9", "123456789012.345", "0.30000000000000004", "1.7976931348623157e308", "5e-324", "2.2250738585072014e-308", "1e23", "8.41e21", "9007199254740992.0", "-0.0", "0.000001"]
+    same := ["19.90", "1.50000000000000000000000000", "0.1000000000000000", "100000.000000000000000", "1E5", "1e+2", "0.10e1", "5.0e-324", "0e999", "-0e-9999"]
+    for text in floats.concat(same) { expect(`${text} ${kind(text)}`).to(eq(`${text} f64`)) }
+    for text in floats { expect(json.parse(text)! == json.parse(json.encode(json.parse(text)!)!)!).to(eq(true)) }
+    exact := ["12345678901234567.89", "-0.10000000000000001", "9007199254740993.0", "0.1234567890123456789012345", "3.141592653589793238462643", "4.9e-324", "123456789012345678.5"]
+    for text in exact {
+      expect(`${text} ${kind(text)}`).to(eq(`${text} Decimal`))
+      expect(json.decode<Decimal>(text)!).to(eq(Decimal.parse(text)!))
+      expect(json.decode<Decimal>(json.encode(json.parse(text)!)!)!).to(eq(Decimal.parse(text)!))
+      expect(json.decode<f64>(text)!).to(eq(f64.parse(text)!))
+    }
+    expect(outcome("-12345678901234567.89")).to(eq("-12345678901234567.89"))
+    expect(json.decode<i64>("12345678901234567.0")!).to(eq(12345678901234567))
+    expect(json.decode<Decimal>("1.2345678901234567891e30")!).to(eq(Decimal.parse("1234567890123456789100000000000")!))
+  }
+
+  suite.it("limits the exponent") { _ctx =>
+    expect(kind("1e-400")).to(eq("Decimal"))
+    expect(outcome("[1e-401]")).to(eq("JSON line 1, column 2: the exponent of a number cannot be below -400"))
+    expect(outcome("1.5E-99999999999999999999999")).to(eq("JSON line 1, column 1: the exponent of a number cannot be below -400"))
   }
 
   suite.it("says where the text is malformed") { _ctx =>
