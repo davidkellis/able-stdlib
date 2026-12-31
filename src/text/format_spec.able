@@ -100,7 +100,7 @@ private fn parse_format_spec(spec: String) -> FormatSpec {
     verb = bytes.read_slot(idx)
     idx = idx + 1
   }
-  if !found { format_error(`format spec has no directive: "${spec}"`) }
+  if !found { format_error(`format spec has no directive, such as "%d" or "%.2f": "${spec}"`) }
   if group && !groups_digits(verb) {
     format_error(`format flag ',' does not apply to verb '${verb_text(verb)}'`)
   }

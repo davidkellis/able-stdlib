@@ -62,7 +62,7 @@ are in `able.os` with `os.cwd()`, `os.chdir(path)` and `os.home_dir()`.
 | read large files line by line | `for line in fs.lines(path)` |
 | replace the contents | `fs.write_text`, `fs.write_bytes`, `fs.write_lines` |
 | add to the end | `fs.append_text`, `fs.append_bytes` |
-| read and write in pieces | `File.open(path)`, `File.create(path)`, with `io.BufferedReader` and `io.BufferedWriter` |
+| read and write in pieces | `File.open(path)` or `File.create(path)`, inside `io.BufferedReader.wrap(file)` or `io.BufferedWriter.wrap(file)` |
 
 An error says which file it was about: `notes.txt: no such file or directory`.
 Its `kind` is there to act on: `case IOError { kind: NotFound } => ...`.

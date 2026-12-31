@@ -98,7 +98,7 @@ describe("printf-style format") { suite =>
   suite.it("rejects malformed directives") { _ctx =>
     expect(format_failure({ => 255.format("%f") })).to(eq_string("FormatError: format verb 'f' does not apply to an integer"))
     expect(format_failure({ => 2.5.format("%d") })).to(eq_string("FormatError: format verb 'd' does not apply to a float"))
-    expect(format_failure({ => 1.format("no directive") })).to(eq_string("FormatError: format spec has no directive: \"no directive\""))
+    expect(format_failure({ => 1.format("no directive") })).to(eq_string("FormatError: format spec has no directive, such as \"%d\" or \"%.2f\": \"no directive\""))
     expect(format_failure({ => 1.format("%d %d") })).to(eq_string("FormatError: format spec has more than one directive: \"%d %d\""))
     expect(format_failure({ => 1.format("%5") })).to(eq_string("FormatError: format directive has no verb: \"%5\""))
   }

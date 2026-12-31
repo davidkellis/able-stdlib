@@ -11,6 +11,26 @@ a position, count or length names its unit with a suffix (spec 6.12.1,
 Methods without positions (`split`, `replace`, `contains`, `starts_with`,
 `trim`, `repeat`, `split_limit`, ...) have no suffix.
 
+## Chars and numbers
+
+```able
+import able.std
+
+fn shift(c: char, by: i64) -> char {
+  if !c.is_ascii_alphabetic() { return c }
+  first := (if c.is_upper() { 'A' } else { 'a' }).code()
+  char.from_code(first + (c.code() - first + by) % 26)!!
+}
+
+fn main() -> void {
+  print("Uryyb, Jbeyq".map { c => shift(c, 13) })   ## Hello, World
+  print('é'.code())                                 ## 233
+}
+```
+
+`char.from_code(n)` is a `RangeError` for a number that is no code point.
+`String.from_bytes(bytes)` makes text from UTF-8, and `text.bytes()` gives it.
+
 ## Costs
 
 n is the receiver's length in bytes, m the needle's, k the result's, p the

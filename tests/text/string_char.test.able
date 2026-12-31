@@ -76,4 +76,14 @@ describe("char classification") { suite =>
     expect('g'.to_digit(16)).to(be_nil())
     expect('٧'.to_digit(10)).to(be_nil())
   }
+
+  suite.it("goes to its code point and back") { _ctx =>
+    for c in ['\u{0}', 'z', 'é', '€', '𐐀', '\u{10FFFF}'] { expect(char.from_code(c.code())!).to(eq(c)) }
+    expect('é'.code()).to(eq(233))
+    byte := 65_u8
+    expect(char.from_code(byte)!).to(eq('A'))
+    for code in [-1_i64, 0xD800, 0xDFFF, 0x110000, 4_294_967_361] {
+      expect(char.from_code(code)).to(fail_with(`${code} is no Unicode code point`))
+    }
+  }
 }

@@ -12,6 +12,18 @@ import able.kernel.{__able_char_from_codepoint, __able_char_to_codepoint}
 import able.core.errors.{RangeError}
 
 methods char {
+  ## The char with this code point: char.from_code(233)! is 'é'. RangeError for a
+  ## number outside 0..0x10FFFF and for the surrogates 0xD800..0xDFFF.
+  fn from_code(code: i64) -> !char {
+    if code < 0 || code > 0x10FFFF || code >= 0xD800 && code <= 0xDFFF {
+      return RangeError { message: `${code} is no Unicode code point` }
+    }
+    __able_char_from_codepoint(code as i32)
+  }
+
+  ## The code point, a number: 'é'.code() is 233.
+  fn code(self: Self) -> i32 { __able_char_to_codepoint(self) }
+
   ## Unicode White_Space: ASCII space, tab, LF, VT, FF, CR, plus NEL, NBSP and
   ## the other Unicode spaces and line/paragraph separators (25 code points).
   fn is_whitespace(self: Self) -> bool { code_is_whitespace(__able_char_to_codepoint(self)) }
