@@ -169,7 +169,11 @@ impl Extend T for LinkedList T {
 ## An independent copy, elements included. O(n). Node handles belong to the
 ## list they came from.
 impl Clone for LinkedList T where T: Clone {
-  fn clone(self: Self) -> LinkedList T { LinkedList.from(self.lazy().map { value => value.clone() }) }
+  fn clone(self: Self) -> LinkedList T {
+    result: LinkedList T := LinkedList.new()
+    self.each { value => result.push_back(value.clone()) }
+    result
+  }
 }
 
 impl Iterator T for LinkedListIterator T {

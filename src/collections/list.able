@@ -170,7 +170,9 @@ impl Extend T for List T {
 impl Clone for List T where T: Clone {
   fn clone(self: Self) -> List T {
     if __able_clone_is_same<T>() { return self }
-    List.from(self.lazy().map { value => value.clone() })
+    reversed: List T := List.new()
+    self.each { value => reversed = reversed.prepend(value.clone()) }
+    reversed.reverse()
   }
 }
 
