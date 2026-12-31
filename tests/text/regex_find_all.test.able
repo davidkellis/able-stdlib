@@ -3,7 +3,7 @@ package regex_find_all_specs
 import able.spec.*
 import able.kernel.{Array}
 import able.core.interfaces.{Error}
-import able.text.regex.{Regex}
+import able.text.regex.{Regex, ReplacementLiteral}
 
 fn spans(pattern: String, haystack: String) -> String {
   Regex.compile(pattern) match {
@@ -14,6 +14,10 @@ fn spans(pattern: String, haystack: String) -> String {
     },
     case err: Error => `error ${err.message()}`
   }
+}
+
+fn problem(pattern: String) -> String {
+  Regex.compile(pattern) match { case error: Error => error.message(), case _: Regex => "compiled" }
 }
 
 describe("Regex.find_all") { suite =>
@@ -42,11 +46,18 @@ describe("Regex.find_all") { suite =>
     expect(found["day"] or { "none" }).to(eq("none"))
   }
 
-  suite.it("says how a named group is written") { _ctx =>
-    message := Regex.compile("(?<year>\\d{4})") match {
-      case error: Error => error.message(),
-      case _: Regex => ""
-    }
-    expect(message.contains("(?P<name>...)")).to(eq(true))
+  suite.it("takes both ways to write a named group") { _ctx =>
+    found := Regex.compile("(?<year>[0-9]+)-(?P<month>[0-9]+)(?<rest>.*)")!!.match("2026-12 x")!!
+    expect([found["year"]!!, found["month"]!!, found["rest"]!!]).to(eq(["2026", "12", " x"]))
+    expect(Regex.compile("(?<word>ab)+")!!.replace("abab!", ReplacementLiteral { value: "[$1]" })!!).to(eq("[ab]!"))
+    expect(Regex.compile("(?i:(?<Outer>a(?<_1>b)))")!!.match("AB")!!.group("_1")).to(eq("B"))
+  }
+
+  suite.it("explains groups that it does not take") { _ctx =>
+    lookaround := "unsupported group syntax: a named group is written (?P<name>...), and lookaround is not supported"
+    for pattern in ["(?<=a)b", "(?<!a)b", "a(?=b)", "a(?!b)"] { expect(problem(pattern)).to(eq(lookaround)) }
+    for pattern in ["(?<", "(?<a", "(?<year>a", "(?P<year>a"] { expect(problem(pattern)).to(eq("unterminated named capture")) }
+    for pattern in ["(?<>a)", "(?<1a>a)", "(?<a-b>a)", "(?< a>a)"] { expect(problem(pattern)).to(eq("invalid named capture name")) }
+    expect(problem("(?<a>x)(?P<a>y)")).to(eq("duplicate named capture"))
   }
 }

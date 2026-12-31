@@ -12,7 +12,7 @@ syntax and what each operation costs.
 import able.text.regex.{Regex}
 
 fn main() -> !void {
-  date := Regex.compile("(?P<year>\\d{4})-(?P<month>\\d\\d)")!
+  date := Regex.compile("(?<year>\\d{4})-(?<month>\\d\\d)")!
 
   found := date.match("due 2026-12, paid 2027-01") or { return void }
   print(found.matched)                 ## 2026-12
@@ -72,7 +72,7 @@ scalar later after an empty span).
 ## Syntax
 
 - Literals, `.`, bracket classes `[a-z]`, `[^...]`, groups `(...)`,
-  `(?:...)`, `(?P<name>...)`, alternation `|`, anchors `^ $ \A \z`,
+  `(?:...)`, `(?<name>...)` or `(?P<name>...)`, alternation `|`, anchors `^ $ \A \z`,
   quantifiers `* + ? {n} {n,} {n,m}` and their lazy forms with a trailing `?`.
 - Escapes: `\t \n \r \f \v \a`, `\xHH`, `\x{H...}`, octal `\0oo`, escaped
   punctuation.

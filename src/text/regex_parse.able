@@ -308,10 +308,8 @@ fn parse_regex_term(
             following_group = parsed.next_group
           }
         }
-      } elsif next + 2 < chars.len() &&
-          regex_char_codepoint(chars.read_slot(next + 1).value) == 80 &&
-          regex_char_codepoint(chars.read_slot(next + 2).value) == 60 {
-        parse_regex_named_capture(chars, next + 3, source) match {
+      } elsif name_start: i64 = regex_group_name_start(chars, next + 1) {
+        parse_regex_named_capture(chars, name_start, source) match {
           case err: RegexInvalidPattern => { return err },
           case named: RegexNamedCaptureParse => {
             if regex_capture_name_seen(capture_infos, named.name) {
@@ -519,6 +517,15 @@ fn parse_regex_expression(pattern: String, options: RegexOptions) -> !RegexParse
       invalid_pattern("unexpected pattern metacharacter", source.start, source.end)
     }
   }
+}
+
+## Where the name begins in `(?P<name>...)` or `(?<name>...)`, whose `?` is before
+## `at`; nil for other groups, among them lookbehind, `(?<=` and `(?<!`.
+private fn regex_group_name_start(chars: Array RegexCodePoint, at: i64) -> ?i64 {
+  code := { index: i64 => if index < chars.len() { regex_char_codepoint(chars.read_slot(index).value) } else { -1 } }
+  if code(at) == 80 && code(at + 1) == 60 { return at + 2 }
+  if code(at) == 60 && code(at + 1) != 61 && code(at + 1) != 33 { return at + 1 }
+  nil
 }
 
 ## Parses `(?flags)` or `(?flags:re)` from `start`, the first flag character.
