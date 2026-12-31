@@ -10,7 +10,7 @@ import able.fs
 import able.kernel.{Array}
 import able.net.{ShutdownWrite, SocketAddr, TcpStream}
 import able.net.http.{
-  AnySite, BadRequest, Client, ClientOptions, Cookie, Event, FromForm, Handler, HttpError, Request, Response, Router, Server, ServerOptions, TimedOut, compressed, files_in, http_date,
+  AnySite, BadRequest, Client, ClientOptions, Cookie, Event, FromForm, Handler, HttpError, Lax, Request, Response, Router, SameSite, Server, ServerOptions, TimedOut, compressed, files_in, http_date,
   send_file
 }
 import able.spec.*
@@ -105,6 +105,22 @@ describe("cookies") { suite =>
       "x=1; Path=/; Domain=example.com; Max-Age=60; Secure; SameSite=None"
     ]))
     expect({ => Response.new(204).set_cookie(Cookie.new("a b", "")) }).to(raise_error())
+  }
+
+  suite.it("are secure when asked, or for every site") { _ =>
+    secured := { secure: ?bool, same_site: SameSite =>
+      cookie := Cookie { ...Cookie.new("a", "1"), secure, same_site }
+      Response.new(204).set_cookie(cookie).headers.get("Set-Cookie")!.contains("Secure")
+    }
+    expect([secured(nil, Lax), secured(false, Lax), secured(true, Lax)]).to(eq([false, false, true]))
+    expect([secured(nil, AnySite), secured(false, AnySite)]).to(eq([true, true]))
+  }
+
+  suite.it("are not secure over http") { _ =>
+    with_server({ _ => Response.new(204).set_cookie(Cookie.new("a", "1")) }) { address =>
+      reply := Client.new().get(`http://${address}/`)!
+      expect(reply.headers.get("Set-Cookie")).to(eq("a=1; Path=/; HttpOnly; SameSite=Lax"))
+    }
   }
 
   suite.it("are read") { _ =>

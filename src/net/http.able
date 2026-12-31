@@ -277,12 +277,14 @@ struct Response {
   body: Array u8,
   ## Sent instead of `body`; see `Response.stream`.
   streamed: ?StreamedBody,
-  on_upgrade: ?(Upgraded -> void)
+  on_upgrade: ?(Upgraded -> void),
+  ## The Set-Cookie fields that are to be `Secure` if this goes over https.
+  open_cookies: Array String
 }
 
 methods Response {
   ## A response with `status`, no headers and an empty body.
-  fn new(status: i32) -> Response { Response { status, headers: Headers.new(), body: Array.new(), streamed: nil, on_upgrade: nil } }
+  fn new(status: i32) -> Response { Response { status, headers: Headers.new(), body: Array.new(), streamed: nil, on_upgrade: nil, open_cookies: [] } }
 
   ## A `text/plain; charset=utf-8` response.
   fn text(status: i32, body: String) -> Response {

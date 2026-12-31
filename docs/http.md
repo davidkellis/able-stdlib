@@ -164,18 +164,25 @@ import able.time.{Duration}
 
 fn main() -> void {
   response := Response.redirect("/")
-    .set_cookie(Cookie { ...Cookie.new("session", "8f3a"), secure: true, max_age: Duration.from_days(30) })
+    .set_cookie(Cookie { ...Cookie.new("session", "8f3a"), max_age: Duration.from_days(30) })
   print(response.headers.get("Set-Cookie") or { "" })
 }
 ```
 
 ```
-session=8f3a; Path=/; Max-Age=2592000; Secure; HttpOnly; SameSite=Lax
+session=8f3a; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax
 ```
 
 `request.cookie("session")` reads it, `response.delete_cookie("session")` removes
 it. By default scripts in the page do not see a cookie, and forms of other sites
-do not send it. Add `secure: true` wherever the site has https.
+do not send it.
+
+A cookie is `Secure`, which means that browsers send it only over https, when
+the request came over https: the server adds that as it sends the response, so a
+test that calls `router.handle` does not see it. `secure: true` and
+`secure: false` in the `Cookie` decide it yourself. **Behind a proxy that ends
+https**, such as nginx or a load balancer, requests reach the server over http:
+write `secure: true` there.
 
 ## Files
 
