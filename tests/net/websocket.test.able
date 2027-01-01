@@ -563,8 +563,10 @@ describe("able.net.websocket conversations") { suite =>
 
   suite.it("does not wait for ever for a peer that does not close") { _ =>
     with_peer(good_answer, { tcp =>
-      ## Keeps talking, never closes.
-      loop { tcp.write(hex.decode("810141")!)!; sleep(Duration.from_millis(20)) }
+      ## Keeps talking as long as it can, never closes.
+      bytes := hex.decode("810141")!
+      loop { tcp.write(bytes) or { break }; sleep(Duration.from_millis(20)) }
+      void
     }) { url =>
       socket := WebSocket.connect(url)!
       socket.close()!

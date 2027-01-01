@@ -62,8 +62,10 @@ error itself: `tasks.run { => load(url) or { fallback } }`.
 
 A task keeps its error for whoever calls `value()`. If nobody does, and nobody
 can any more, the error is printed on stderr with the place where it was
-raised and that of the `spawn`, and the program goes on (spec §12.2.5). A
-service may want such errors in its log instead:
+raised and that of the `spawn`, and the program goes on (spec §12.2.5). An
+`Error` that the task's function returns counts as well. In `able test` such an
+error makes the test fail that started the task. A service may want these errors
+in its log instead:
 
 ```able
 package main

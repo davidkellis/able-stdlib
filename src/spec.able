@@ -385,19 +385,37 @@ struct ExampleOutcome { failure: ?TestFailure, duration_ms: i64 }
 
 fn run_example_body(example: ExampleDefinition) -> ExampleOutcome {
   started := Instant.now()
-  ## A failed task that nobody asks belongs to the example that started it.
-  scope := begin_task_scope(example.display_name)
-  failure := do { run_example_steps(example) } ensure { end_task_scope(scope) }
-  ExampleOutcome { failure, duration_ms: started.elapsed().as_millis() }
+  ## A failed task that nobody asks is a failure of the example that started it.
+  tasks := begin_tasks(example.display_name)
+  unasked := ""
+  failure := do { run_example_steps(example, tasks) } ensure { unasked = end_tasks(tasks) }
+  ExampleOutcome { failure: with_unasked(failure, unasked.trim_end()), duration_ms: started.elapsed().as_millis() }
 }
-private extern java fn begin_task_scope(name: String) -> IoHandle { return able.prog.TaskFailures.beginTest(name); }
-private extern java fn end_task_scope(scope: IoHandle) -> void { able.prog.TaskFailures.endTest(scope); }
-## Runs one example's before_each hooks, body and after_each hooks.
-fn run_example_steps(example: ExampleDefinition) -> ?TestFailure {
+## Adds what the tasks of an example failed with to the failure of its body.
+fn with_unasked(failure: ?TestFailure, unasked: String) -> ?TestFailure {
+  if unasked == "" { return failure }
+  failure match {
+    case nil => TestFailure { message: unasked, details: nil, location: nil },
+    case own: TestFailure => {
+      message := own.details match { case nil => own.message, case details: String => `${own.message} (${details})` }
+      TestFailure { ...own, message: `${message}\n${unasked}`, details: nil }
+    }
+  }
+}
+private extern java fn begin_tasks(name: String) -> IoHandle { return able.prog.TaskFailures.beginTest(name); }
+private extern java fn begin_body(tasks: IoHandle) -> void { able.prog.TaskFailures.beginBody(tasks); }
+private extern java fn end_body(tasks: IoHandle) -> void { able.prog.TaskFailures.endBody(tasks); }
+private extern java fn end_tasks(tasks: IoHandle) -> String { return able.prog.TaskFailures.endTest(tasks); }
+## Runs one example's before_each hooks, body and after_each hooks. The tasks
+## that the body started may work for a moment after it, before anything that
+## they use is taken away.
+fn run_example_steps(example: ExampleDefinition, tasks: IoHandle) -> ?TestFailure {
   ctx := ExampleContext.of_file(example.file)
   failure: ?TestFailure := run_hook_sequence(example.before_each, ctx)
   if failure == nil {
+    begin_body(tasks)
     failure = failure_of { => example.body(ctx) }
+    end_body(tasks)
   }
   after_failure := run_hook_sequence_reverse(example.after_each, ctx)
   if failure == nil {
