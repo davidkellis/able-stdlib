@@ -47,17 +47,16 @@ one name as small trees:
 ```able
 import able.encoding.xml.{XmlReader}
 import able.fs
-import able.fs.{File}
+import able.fs
 import able.io.temp
 
 fn main() -> !void {
   temp.with_dir { dir =>
     fs.write_text(dir / "sales.xml", "<sales><sale amount=\"3\"/><sale amount=\"4\"/></sales>")!
-    file := File.open(dir / "sales.xml")!
-    do {
+    fs.with_file(dir / "sales.xml") { file =>
       for sale in XmlReader.new(file).elements("sale") { print(sale["amount"]!) }
-    } ensure { file.close()! }
-    void
+      void
+    }
   }
 }
 ```

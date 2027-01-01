@@ -231,7 +231,9 @@ methods TlsListener {
 
   ## The address the listener is bound to, with the actual port.
   fn local_addr(self: Self) -> SocketAddr { self.tcp.local_addr() }
+}
 
+impl Close for TlsListener {
   ## Stops listening. Connections already accepted stay open.
   fn close(self: Self) -> !void { self.tcp.close() }
 }

@@ -325,7 +325,7 @@ A `Response` has its whole body in memory, so a body of more than
 `TooLarge`. `stream` reads a body of any size while it arrives:
 
 ```able
-import able.fs.{File}
+import able.fs
 import able.io
 import able.io.temp
 import able.net.{SocketAddr}
@@ -344,8 +344,7 @@ fn main() -> !void {
   temp.with_dir { dir =>
     request := Request.get(`http://${server.local_addr()}/teas.txt`)
     Client.new().stream(request) { response, body =>
-      file := File.create(dir / "teas.txt")!
-      size := do { io.copy(body, file)! } ensure { file.close() or {} }
+      size := fs.with_file(dir / "teas.txt", fs.write_only()) { file => io.copy(body, file) }!
       print(`${response.status}, ${size} bytes`)
       void
     }

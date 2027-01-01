@@ -10,7 +10,7 @@ import able.core.interfaces.{Error}
 import able.fs
 import able.fs.{File}
 import able.io
-import able.io.{BytesReader, Close, Closed, IOError, Reader, io_java_error}
+import able.io.{BytesReader, Close, Closed, IOError, Reader, io_java_error, with_open}
 import able.io.path.{Path}
 import able.kernel.{Array}
 import able.text.string.{String}
@@ -63,8 +63,7 @@ fn open(path: Path | String) -> !ZipArchive {
 ## Opens the archive at `path`, runs `body` with it and closes it on every
 ## exit.
 fn with_archive<T>(path: Path | String, body: ZipArchive -> !T) -> !T {
-  archive := open(path)!
-  do { body(archive) } ensure { archive.close() or {} }
+  with_open(open(path)!, body)
 }
 
 methods ZipArchive {

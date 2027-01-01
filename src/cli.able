@@ -106,7 +106,7 @@ methods CliError {
     if self.exit_code() == 0 {
       io.write_line(io.stdout(), self.message)!!
     } else {
-      io.write_line(io.stderr(), `${self.command}: ${self.message}\n${self.usage}\nTry '${self.command} --help' for more information.`)!!
+      io.eprintln(`${self.command}: ${self.message}\n${self.usage}\nTry '${self.command} --help' for more information.`)
     }
     os.exit(self.exit_code())
   }

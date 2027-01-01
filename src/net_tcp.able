@@ -30,7 +30,9 @@ methods TcpListener {
 
   ## The address the listener is bound to, with the actual port.
   fn local_addr(self: Self) -> SocketAddr { host_socket_addr(net_local_addr(self.handle)) }
+}
 
+impl Close for TcpListener {
   ## Stops listening. Connections already accepted stay open.
   fn close(self: Self) -> !void { net_close(self.handle) }
 }

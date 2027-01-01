@@ -250,6 +250,14 @@ fn puts(line: String) -> !void {
   write_line(stdout(), line)
 }
 
+## Writes `value` as `print` does, but to the standard error and without a
+## newline. What cannot be written, since nobody reads it, is dropped.
+fn eprint<T: Display>(value: T) -> void { write_all(stderr(), string_to_bytes(`${value}`)) or {} }
+
+## Writes `value` and a newline to the standard error, where messages for the
+## person belong that are not the result: `io.eprintln("no such file")`.
+fn eprintln<T: Display>(value: T) -> void { eprint(`${value}\n`) }
+
 extern java fn io_stdin() -> IoHandle { return ProcessIO.standardInput(); }
 extern java fn io_stdout() -> IoHandle { return System.out; }
 extern java fn io_stderr() -> IoHandle { return System.err; }

@@ -1,0 +1,91 @@
+package scoped_resources_specs
+
+## `io.with_open`, `fs.with_file` and what every io.Close does.
+
+import able.collections.array
+import able.fs
+import able.fs.{File}
+import able.io
+import able.io.{Close, Closed, IOError, NotFound}
+import able.io.temp
+import able.net.{SocketAddr, TcpListener, UdpSocket}
+import able.spec.*
+import able.text.string
+
+## Notes what is done to it.
+struct Door { notes: Array String, stuck: bool }
+impl Close for Door {
+  fn close(self: Self) -> !void {
+    self.notes.push("close")
+    if self.stuck { Failure { message: "stuck" } } else { void }
+  }
+}
+
+## A door that is given up in its own way.
+struct Gate { notes: Array String }
+impl Close for Gate {
+  fn close(self: Self) -> !void { self.notes.push("close") }
+  fn discard(self: Self) -> void { self.notes.push("discard") }
+}
+
+private fn refuse(text: String) -> !i64 { Failure { message: text } }
+private fn text_of<T>(result: !T) -> String { result match { case error: Error => error.message(), case _ => "fine" } }
+private fn is_closed<T>(result: !T) -> bool { result match { case IOError { kind: Closed } => true, case _ => false } }
+
+describe("scoped resources") { suite =>
+  suite.module_path("io")
+
+  suite.it("closes after the body and gives the body's result") { _ =>
+    door := Door { notes: [], stuck: false }
+    expect(io.with_open(door) { d => d.notes.push("body"); 7 }!).to(eq(7))
+    expect(door.notes.join(" ")).to(eq("body close"))
+    gate := Gate { notes: [] }
+    io.with_open(gate) { _ => void }!
+    expect(gate.notes.join(" ")).to(eq("close"))
+  }
+
+  suite.it("gives the resource up when the body fails, and keeps the body's error") { _ =>
+    door := Door { notes: [], stuck: true }
+    failed := io.with_open(door) { _ => refuse("body") }
+    expect(text_of(failed)).to(eq("body"))
+    expect(door.notes.len()).to(eq(1))
+    gate := Gate { notes: [] }
+    expect(text_of(io.with_open(gate) { _ => refuse("no") })).to(eq("no"))
+    expect(gate.notes.join(" ")).to(eq("discard"))
+    raised := do { io.with_open(gate) { _ => raise Failure { message: "raised" } } } rescue { case error => error.message() }
+    expect(`${raised}`).to(eq("raised"))
+    expect(gate.notes.join(" ")).to(eq("discard discard"))
+  }
+
+  suite.it("returns the error of close when the body succeeded") { _ =>
+    expect(text_of(io.with_open(Door { notes: [], stuck: true }) { _ => 7 })).to(eq("stuck"))
+  }
+
+  suite.it("opens files for reading unless told otherwise") { _ =>
+    temp.with_dir { dir =>
+      path := dir / "notes.txt"
+      fs.with_file(path, fs.write_only()) { file => file.write_line("one") }!
+      fs.with_file(path, fs.append_only()) { file => file.write_line("two") }!
+      expect(fs.with_file(`${path}`) { file => file.read_to_string() }!).to(eq("one\ntwo\n"))
+      written := fs.with_file(path) { file => file.write_line("three") }
+      expect(text_of(written) == "fine").to(be_false())
+      missing := fs.with_file(dir / "none") { file => file.read_to_string() } match { case IOError { kind: NotFound } => true, case _ => false }
+      expect(missing).to(be_truthy())
+      kept: Array File := []
+      fs.with_file(path) { file => kept.push(file); void }!
+      expect(is_closed(kept.read_slot(0).read_chunk(1))).to(be_truthy())
+      void
+    }!
+  }
+
+  suite.it("closes what the system holds, twice without harm") { _ =>
+    listener := TcpListener.bind(SocketAddr.localhost(0))!
+    socket := UdpSocket.bind(SocketAddr.localhost(0))!
+    file := temp.file()!
+    all: Array Close := [listener, socket, file]
+    for resource in all { resource.close()!; resource.close()! }
+    fs.remove(file.path)!
+    expect(text_of(listener.accept()) == "fine").to(be_false())
+    void
+  }
+}

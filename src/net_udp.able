@@ -2,6 +2,7 @@ package net
 
 import able.kernel.{Array}
 import able.collections.array
+import able.io.{Close}
 import able.time.{Duration}
 
 ## One received UDP datagram and its sender.
@@ -55,7 +56,9 @@ methods UdpSocket {
 
   ## The address the socket is bound to, with the actual port.
   fn local_addr(self: Self) -> SocketAddr { host_socket_addr(net_local_addr(self.handle)) }
+}
 
+impl Close for UdpSocket {
   ## Closes the socket. A task blocked in `recv_from` fails with `Closed`.
   fn close(self: Self) -> !void { net_close(self.handle) }
 }

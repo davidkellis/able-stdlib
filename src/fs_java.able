@@ -1,6 +1,7 @@
 package fs
 
 import able.io.{io_error_from_host, io_java_decode_error}
+import able.time.{SystemTime}
 
 extern java fn fs_java_open(path: String, read: bool, write: bool, append: bool, create: bool, truncate: bool, mode: i32) -> !IoHandle {
   try { return FileSystem.open(path, read, write, append, create, truncate, mode); }
@@ -112,8 +113,7 @@ fn fs_metadata(path: String, follow: bool) -> IOError | FsMetadata {
       is_dir: data.read_slot(1) != 0_i64,
       is_file: data.read_slot(2) != 0_i64,
       is_symlink: data.read_slot(3) != 0_i64,
-      modified_ms: data.read_slot(4),
-      modified_nanos: data.read_slot(5),
+      modified: SystemTime.from_unix_nanos(data.read_slot(5)),
       permissions: data.read_slot(6) as i32
     }
   }

@@ -10,6 +10,7 @@ import able.core.iteration.{Iterable, Iterator, IteratorEnd}
 import able.io
 import able.io.{AlreadyExists, BufferedReader, IOError, NotFound, write_all, string_to_bytes}
 import able.io.path.{Path}
+import able.time.{SystemTime}
 import able.text.string.{String}
 
 ## How `open` should open a file: `read_only()`, `write_only()`,
@@ -29,16 +30,15 @@ struct FsMode {
 }
 
 ## What `stat` and `symlink_metadata` report about a path.
-## `permissions` holds the Unix rwx bits (0o777 mask). `modified_nanos`
-## counts nanoseconds since 1970-01-01T00:00:00Z; `modified_ms` is the same
-## time in milliseconds. `is_symlink` is true only from `symlink_metadata`.
+## `permissions` holds the Unix rwx bits (0o777 mask). `modified` is
+## when the contents last changed: `SystemTime.now() - info.modified` is their
+## age. `is_symlink` is true only from `symlink_metadata`.
 struct FsMetadata {
   size: i64,
   is_dir: bool,
   is_file: bool,
   is_symlink: bool,
-  modified_ms: ?i64,
-  modified_nanos: i64,
+  modified: SystemTime,
   permissions: i32
 }
 
