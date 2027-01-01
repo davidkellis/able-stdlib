@@ -3,14 +3,7 @@ package regex_escapes_specs
 import able.spec.*
 import able.kernel.{Array}
 import able.core.interfaces.{Error}
-import able.text.regex.{
-  Match,
-  Regex,
-  RegexInvalidPattern,
-  RegexOptions,
-  RegexSet,
-  RegexUnsupportedFeature
-}
+import able.text.regex.{Match, Regex, RegexInvalidPattern, RegexOptions, RegexSet, RegexUnsupportedFeature}
 
 ## First match as "text@start-end", "none", or the compile error kind.
 fn first_match(pattern: String, haystack: String) -> String {

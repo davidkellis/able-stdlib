@@ -27,7 +27,36 @@ fn main() -> !void {
 ```
 
 `found["name"]` is an error when the group took no part in the match;
-`found.group("name")` gives nil then. `found.groups` lists all groups in order.
+`found.group("name")` gives nil then. Both take a number as well: `found[1]` is the
+first group of the pattern, `found[0]` the whole match. `found.groups` lists all
+groups in order, without the whole match.
+
+`replace` puts a text, or what a function makes of each match, in the place of
+the matches:
+
+```able
+import able.text.regex.{Regex}
+import able.numbers.parse
+
+fn main() -> !void {
+  date := Regex.compile("(\\d{4})-(\\d\\d)")!
+  print(date.replace("due 2026-12, paid 2027-01", "$2/$1")!)
+  print(date.replace("due 2026-12, paid 2027-01") { found => `${found[1]!!}-${i32.parse(found[2]!!)!! + 1}` })
+
+  word := Regex.compile("\\w+")!
+  print(word.replace("a fine cup") { found => `<${found.matched}>` })
+}
+```
+
+```
+due 12/2026, paid 01/2027
+due 2026-13, paid 2027-2
+<a> <fine> <cup>
+```
+
+In the text `$1` stands for the first group, `$0` for the whole match, `\k<name>`
+for a named one (written `"\\k<name>"`), and `$$` for a dollar sign. A text that
+names a group the pattern does not have is an error.
 
 ## Which match a search returns
 

@@ -290,6 +290,13 @@ methods Match {
   ## The text of the group `(?<name>...)`, also written `(?P<name>...)`; nil when it took no part in the
   ## match or the pattern has no such group.
   fn group(self: Self, name: String) -> ?String { self.named_groups.get(name)?.value }
+
+  ## The text of a group by its number, counted as in a replacement: 1 is the
+  ## first one in the pattern, 0 the whole match. nil as with a name.
+  fn group(self: Self, number: i64) -> ?String {
+    if number == 0 { return self.matched }
+    self.groups.get(number - 1)?.value
+  }
 }
 
 ## `found["year"]!` is the text of a group that must be there; `group` is for
@@ -298,22 +305,17 @@ impl Index String String for Match {
   fn get(self: Self, name: String) -> !String { self.group(name) or { MissingGroupError { name } } }
 }
 
+## `found[1]!` is the text of the first group, `found[0]!` the whole match.
+impl Index i64 String for Match {
+  fn get(self: Self, number: i64) -> !String { self.group(number) or { MissingGroupError { name: `${number}` } } }
+}
+
 struct MissingGroupError { name: String }
 
 impl Error for MissingGroupError {
   fn message(self: Self) -> String { `the match has no group ${self.name}` }
   fn cause(self: Self) -> ?Error { nil }
 }
-
-struct ReplacementLiteral { value: String }
-struct ReplacementFunction { callback: Match -> String }
-
-union Replacement =
-  ReplacementLiteral |
-  ReplacementFunction
-
-type Literal = ReplacementLiteral
-type Function = ReplacementFunction
 
 struct RegexIter {
   haystack: String,
@@ -438,11 +440,22 @@ methods Regex {
     RegexIter { haystack, regex: self, offset: 0, done: false, search }
   }
 
-  fn replace(self: Self, haystack: String, replacement: Replacement) -> Result String {
-    replacement match {
-      case ReplacementLiteral { value } => regex_replace_literal(self, haystack, value),
-      case ReplacementFunction { callback } => regex_replace_function(self, haystack, callback)
-    }
+  ## `haystack` with `replacement` for every match. In it `$1` is the text of
+  ## the first group, `$0` the whole match, `\k<name>` the group of that name,
+  ## and `$$` a dollar sign: `date.replace(text, "$2/$1")`. Returns
+  ## RegexCompileFailure when it names a group that the pattern does not have.
+  ## Time as `find_all`.
+  fn replace(self: Self, haystack: String, replacement: String) -> !String {
+    regex_replace_literal(self, haystack, replacement)
+  }
+
+  ## `haystack` with what `replacement` makes of each match, in order:
+  ## `word.replace(text) { found => found.matched.to_upper() }`.
+  fn replace(self: Self, haystack: String, replacement: Match -> String) -> String {
+    regex_replace_each(self, haystack) { out, found =>
+      out.push_string(replacement(found))
+      nil
+    }!!
   }
 
   fn split(self: Self, haystack: String, limit: ?i64) -> Array String {
