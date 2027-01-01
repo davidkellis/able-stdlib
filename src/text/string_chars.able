@@ -1,53 +1,64 @@
 package string
 
 import able.core.iteration.{Iterable, Iterator, IteratorEnd, SizedIterator}
-import able.kernel.{__able_char_to_codepoint}
 
-## The positions are stored as i32: a host String is no longer than that.
-private struct StringUtf16CharsIter {
+## The chars of a String by the host's own positions. What a position counts is
+## the host's business (UTF-16 units on the JVM), so nothing here adds to one
+## but the width the host gives. Stored as i32: a host String is no longer.
+private struct StringCursorIter {
   text: String,
-  offset: i32,
+  position: i32,
   limit: i32
 }
 
-impl SizedIterator char for StringUtf16CharsIter {
+impl SizedIterator char for StringCursorIter {
   fn next(self: Self) -> char | IteratorEnd {
-    if self.offset >= self.limit { return IteratorEnd {} }
-    value := string_utf16_scalar_at(self.text, self.offset)
-    self.offset = self.offset + (if __able_char_to_codepoint(value) >= 0x10000 { 2 } else { 1 })
+    if self.position >= self.limit { return IteratorEnd {} }
+    value := string_cursor_at(self.text, self.position)
+    self.position = self.position + string_cursor_width(value)
     value
   }
 
   fn size(self: Self) -> i64 {
-    string_utf16_scalar_count(self.text, self.offset, self.limit)
+    string_cursor_count(self.text, self.position, self.limit)
   }
 
-  fn close(self: Self) -> void { self.offset = self.limit }
+  fn close(self: Self) -> void { self.position = self.limit }
 }
 
-impl Iterable char for StringUtf16CharsIter {
+impl Iterable char for StringCursorIter {
   fn iterator(self: Self) -> (Iterator char) { self }
 }
 
-## Only construct this cursor on hosts that index String by UTF-16 code units.
-private fn string_utf16_length(value: String) -> i32 { -1 }
+## The position behind the last char, or -1 on a host without such positions:
+## the bytes are decoded there.
+private fn string_cursor_end(value: String) -> i32 { -1 }
 
-private fn string_utf16_scalar_at(value: String, offset: i32) -> char {
-  raise StringEncodingError { message: "UTF-16 String cursor is unavailable", offset }
+## The char that begins at a position.
+private fn string_cursor_at(value: String, position: i32) -> char { no_cursor(position) }
+
+## How far the next char is from the begin of this one.
+private fn string_cursor_width(value: char) -> i32 { no_cursor(0) }
+
+## The chars between two positions.
+private fn string_cursor_count(value: String, position: i32, limit: i32) -> i64 { no_cursor(position) }
+
+private fn no_cursor(position: i32) {
+  raise StringEncodingError { message: "this host has no String positions", offset: position }
 }
 
-private fn string_utf16_scalar_count(value: String, offset: i32, limit: i32) -> i64 {
-  raise StringEncodingError { message: "UTF-16 String cursor is unavailable", offset }
-}
-
-extern java fn string_utf16_length(value: String) -> i32 {
+extern java fn string_cursor_end(value: String) -> i32 {
   return value.length();
 }
 
-extern java fn string_utf16_scalar_at(value: String, offset: i32) -> char {
-  return value.codePointAt(offset);
+extern java fn string_cursor_at(value: String, position: i32) -> char {
+  return value.codePointAt(position);
 }
 
-extern java fn string_utf16_scalar_count(value: String, offset: i32, limit: i32) -> i64 {
-  return value.codePointCount(offset, limit);
+extern java fn string_cursor_width(value: char) -> i32 {
+  return Character.charCount(value);
+}
+
+extern java fn string_cursor_count(value: String, position: i32, limit: i32) -> i64 {
+  return value.codePointCount(position, limit);
 }
