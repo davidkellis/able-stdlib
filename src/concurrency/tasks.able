@@ -63,7 +63,7 @@ impl Error for EmptyTaskList {
 ## Applies `transform` to every item in at most `limit` tasks at a time and
 ## returns the results in the order of the items:
 ##
-##     sizes := parallel_map(paths, 4) { path => fs.metadata(path)!!.size }
+##     sizes := parallel_map(paths, 4) { path => fs.stat(path)!!.size }
 ##
 ## The items are any Iterable, such as a range, which is read to its end first.
 ## Tasks claim fixed-size chunks of the items, and write each result once
