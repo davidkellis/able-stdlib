@@ -8,7 +8,7 @@ extern java fn io_line_state(handle: IoHandle, chunk_size: i64) -> ?IoHandle {
 }
 
 extern java fn io_java_line_next(state: IoHandle) -> !(?String) {
-  try { return ((FileText.Reader)state).next(true); }
+  try { return ((FileText.Reader)state).next(); }
   catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
 }
 

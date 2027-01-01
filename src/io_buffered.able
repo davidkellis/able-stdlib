@@ -11,7 +11,8 @@ import able.text.string.{String}
 ## stream of n bytes costs about n / chunk_size source reads.
 ##
 ## Lines end at LF, CRLF or a bare CR, and the terminator is removed. A final
-## line without a terminator is still returned.
+## line without a terminator is still returned. A line that ends with CR does
+## not wait for what follows it: an LF there is left out later.
 ##
 ## A reader made by `BufferedReader.new(handle)` on the JVM scans lines in the
 ## host (one copy per line instead of one Able step per byte); it behaves the
@@ -21,6 +22,7 @@ struct BufferedReader {
   buffer: Array u8,
   offset: i64,
   eof: bool,
+  after_cr: bool,
   chunk_size: i64,
   line_state: ?IoHandle
 }
@@ -45,6 +47,7 @@ methods BufferedReader {
       buffer: Array.new(),
       offset: 0,
       eof: false,
+      after_cr: false,
       chunk_size: size,
       line_state: io_line_state(handle, size)
     }
@@ -52,7 +55,7 @@ methods BufferedReader {
 
   ## Buffers reads from any Reader. `chunk_size` defaults to 4096 bytes.
   fn wrap(source: Reader, chunk_size: ?i64) -> BufferedReader {
-    BufferedReader { source, buffer: Array.new(), offset: 0, eof: false, chunk_size: buffer_size(chunk_size), line_state: nil }
+    BufferedReader { source, buffer: Array.new(), offset: 0, eof: false, after_cr: false, chunk_size: buffer_size(chunk_size), line_state: nil }
   }
 
   ## Refills the buffer with one source read. O(chunk_size).
@@ -65,6 +68,10 @@ methods BufferedReader {
     self.offset = 0
     count := self.source.read(self.buffer, self.chunk_size)!
     if count == 0 { self.eof = true }
+    if self.after_cr && count > 0 {
+      self.after_cr = false
+      if self.buffer.read_slot(0) == 10_u8 { self.offset = 1 }
+    }
     void
   }
 
@@ -84,13 +91,14 @@ methods BufferedReader {
       if self.offset < self.buffer.len() {
         byte := self.buffer.read_slot(self.offset)
         self.offset = self.offset + 1
-        if byte == 10_u8 { break }
+        if byte == 10_u8 { return decode_utf8(line) }
         if byte == 13_u8 {
-          if self.offset >= self.buffer.len() { self.fill()! }
-          if self.offset < self.buffer.len() && self.buffer.read_slot(self.offset) == 10_u8 {
+          if self.offset >= self.buffer.len() {
+            self.after_cr = true
+          } elsif self.buffer.read_slot(self.offset) == 10_u8 {
             self.offset = self.offset + 1
           }
-          break
+          return decode_utf8(line)
         }
         line.push(byte)
         continue
@@ -99,7 +107,7 @@ methods BufferedReader {
       self.fill()!
       if self.eof && self.buffer.len() == 0 { break }
     }
-    if line.len() == 0 && self.eof { return nil }
+    if line.len() == 0 { return nil }
     decode_utf8(line)
   }
 
@@ -120,13 +128,13 @@ impl Reader for BufferedReader {
     }
     if self.offset >= self.buffer.len() {
       if self.eof { return 0 }
-      if max >= self.chunk_size {
+      if max >= self.chunk_size && !self.after_cr {
         count := self.source.read(into, max)!
         if count == 0 { self.eof = true }
         return count
       }
-      self.fill()!
-      if self.offset >= self.buffer.len() { return 0 }
+      while self.offset >= self.buffer.len() && !self.eof { self.fill()! }
+      if self.eof { return 0 }
     }
     available := self.buffer.len() - self.offset
     count := if max < available { max } else { available }

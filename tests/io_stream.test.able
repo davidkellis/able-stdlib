@@ -11,6 +11,19 @@ import able.io.temp
 import able.kernel.{Array}
 import able.text.string.{StringEncodingError}
 
+struct Parts { parts: Array String, reads: i64 }
+
+## One part for each read.
+impl Reader for Parts {
+  fn read(self: Self, into: Array u8, max: i64) -> !i64 {
+    self.reads = self.reads + 1
+    if self.parts.is_empty() { return 0 }
+    part := self.parts.remove_at(0)!!.bytes().to_array()
+    into.push_all(part)
+    part.len()
+  }
+}
+
 ## A Reader that hands out at most two bytes per call.
 struct Trickle {
   inner: BytesReader
@@ -78,6 +91,28 @@ describe("able.io streams") { suite =>
       reader := BufferedReader.wrap(Trickle { inner: BytesReader.from_string("a\r\nbb\rccc\n\nlast") }, size)
       lines := collect_lines(reader)
       expect(joined(lines)).to(eq("a|bb|ccc||last"))
+    }
+  }
+
+  suite.it("ends a line at a CR without waiting for what follows") { _ctx =>
+    source := Parts { parts: ["one\r", "\n", "\r", "two\r"], reads: 0 }
+    reader := BufferedReader.wrap(source, 16)
+    expect(line(reader)).to(eq("one"))
+    expect(source.reads).to(eq(1))
+    expect(line(reader)).to(eq(""))
+    expect(source.reads).to(eq(3))
+    expect(line(reader)).to(eq("two"))
+    expect(source.reads).to(eq(4))
+    expect(line(reader)).to(eq("<end>"))
+  }
+
+  suite.it("leaves the LF of a CRLF out of a read after the line") { _ctx =>
+    for max in [2, 64] {
+      reader := BufferedReader.wrap(Parts { parts: ["a\r", "\n", "\nb"], reads: 0 }, 16)
+      expect(line(reader)).to(eq("a"))
+      rest: Array u8 := []
+      loop { if reader.read(rest, max)! == 0 { break } }
+      expect(io.decode_utf8(rest)!!).to(eq("\nb"))
     }
   }
 

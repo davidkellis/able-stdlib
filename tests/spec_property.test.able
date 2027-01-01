@@ -83,7 +83,7 @@ describe("generators") { suite =>
   suite.property("choose among values", gen.one_of(["a", "b"])) { s => expect(["a", "b"]).to(contain(s)) }
   suite.property("make valid text", gen.text()) { s => expect(s.chars().to_array().join("")).to(eq(s)) }
   suite.property("make maps", gen.hash_map(gen.text(), gen.byte())) { map =>
-    expect(map.len()).to(eq(map.keys().count { _ => true }))
+    expect(map.len()).to(eq(map.keys().count()))
   }
   suite.property_opts("reach both ends", gen.constant(0), PropertyOptions { cases: 1, seed: 3_i64 }) { _ =>
     seen: Array i64 := []
