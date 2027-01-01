@@ -7,6 +7,7 @@ values through the handles the declarations returned.
 import able.cli.{CliCommand}
 import able.numbers.parse
 import able.os
+import able.text.string
 
 fn main() -> void {
   cmd := CliCommand.new("greet", "Greets people").version("1.2.0")
@@ -60,7 +61,7 @@ Try 'greet --help' for more information.
 | the same with `.default("x")` / `.optional()` / `.many()` | `String` / `?String` / `Array String` |
 
 - The third argument turns the text into a value; without it the value is the
-  text. Use a type's `parse` (`Url.parse`, or `i32.parse` and the other
+  text. Use a type's `parse` (`Url.parse`, `Date.parse`, or `i32.parse` and the other
   numbers with `import able.numbers.parse`), `one_of(["text", "json"])`, or a
   lambda returning `!T`: `{ text: String -> !Color => find_color(text) }`.
 - Defaults are text and go through the same parser, so help can show them.

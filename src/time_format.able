@@ -11,12 +11,14 @@ package time
 ##     %A  weekday name, Monday         %N  fraction of the second, 9 digits
 ##     %a  weekday name, Mon            %3N its first 3 digits (1 to 9)
 ##     %j  day of the year, 001-366     %z  offset from UTC, +0200
-##     %F  the same as %Y-%m-%d         %:z offset from UTC, +02:00
+##     %V  ISO 8601 week, 01-53         %:z offset from UTC, +02:00
+##     %G  the year of that week        %u  weekday, 1 (Monday) to 7
+##     %F  the same as %Y-%m-%d
 ##     %T  the same as %H:%M:%S         %Z  the zone's abbreviation, CEST
 ##     %%  a percent sign
 ##
 ## `-` leaves out the zeros in front: `%-d` is 7 where `%d` is 07. It goes with
-## `m d H I M S j`. Names are English. Everything else stands for itself.
+## `m d H I M S j V`. Names are English. Everything else stands for itself.
 
 import able.collections.array
 import able.kernel.{Array, __able_String_from_builtin, __able_String_to_builtin}
@@ -34,21 +36,18 @@ methods DateTime {
   ## for an unknown directive. O(n).
   fn format(self: Self, pattern: String) -> String { format_time(pattern, self, 0) { => "UTC" } }
 
-  ## The date and time in `text`: ISO 8601 as `parse_iso8601` reads it, or
-  ## what `pattern` describes:
+  ## The date and time in `text`, ISO 8601 as `parse_iso8601` reads it.
+  fn parse(text: String) -> !DateTime { parse_iso8601(text) }
+
+  ## The date and time in `text` as `pattern` describes it:
   ## `DateTime.parse("31/12/2026", "%d/%m/%Y")`. Without a month or a day in
   ## the pattern they are 1, a missing time of day is midnight. An offset in
   ## the text is subtracted, to give UTC. Numbers have all their digits, except
   ## with `-` (`%-d` reads 7 and 17); names may be in either case; a weekday
   ## must be the right one. `%Z` reads UTC and GMT only, since most
-  ## abbreviations mean several zones; `%j` is not read. Returns TimeError for
+  ## abbreviations mean several zones; `%j`, `%G`, `%V` and `%u` are not read. Returns TimeError for
   ## other text and raises it for a pattern that cannot be read. O(n).
-  fn parse(text: String, pattern: ?String) -> !DateTime {
-    pattern match {
-      case nil => parse_iso8601(text),
-      case described: String => parse_time(text, described)!.to_utc()
-    }
-  }
+  fn parse(text: String, pattern: String) -> !DateTime { parse_time(text, pattern)!.to_utc() }
 }
 
 methods SystemTime {
@@ -76,6 +75,10 @@ private fn bad_pattern(pattern: String, reason: String) -> TimeError {
   TimeError { message: `time pattern "${pattern}": ${reason}` }
 }
 
+private fn only_written(pattern: String, directive: String) -> TimeError {
+  bad_pattern(pattern, `${directive} can be written but not read`)
+}
+
 private fn is_ascii_digit_byte(byte: u8) -> bool { byte >= 48_u8 && byte <= 57_u8 }
 
 private fn is_directive(letter: u8, flag: u8) -> bool {
@@ -89,6 +92,9 @@ private fn is_directive(letter: u8, flag: u8) -> bool {
     case 'M' => true,
     case 'S' => true,
     case 'j' => true,
+    case 'V' => true,
+    case 'G' => flag == 0_u8,
+    case 'u' => flag == 0_u8,
     case 'Y' => flag == 0_u8,
     case 'B' => flag == 0_u8,
     case 'b' => flag == 0_u8,
@@ -242,6 +248,9 @@ fn format_time(pattern: String, local: DateTime, offset_secs: i64, abbreviation:
       case 'M' => push_number(out, local.minute as i64, width),
       case 'S' => push_number(out, local.second as i64, width),
       case 'j' => push_number(out, local.day_of_year() as i64, if width == 1 { 1 } else { 3 }),
+      case 'V' => push_number(out, local.to_date().iso_week().week as i64, width),
+      case 'G' => push_year(out, local.to_date().iso_week().year),
+      case 'u' => push_number(out, local.weekday() as i64, 1),
       case 'p' => push_text(out, if local.hour < 12 { "AM" } else { "PM" }),
       case 'B' => push_text(out, MONTH_NAMES.read_slot(local.month - 1)),
       case 'b' => out.push_all(first_letters(MONTH_NAMES.read_slot(local.month - 1))),
@@ -405,7 +414,10 @@ fn parse_time(text: String, pattern: String) -> !ParsedTime {
         }
         offset_secs = 0
       },
-      case 'j' => { raise bad_pattern(pattern, "%j can be written but not read") },
+      case 'j' => { raise only_written(pattern, "%j") },
+      case 'V' => { raise only_written(pattern, "%V") },
+      case 'G' => { raise only_written(pattern, "%G") },
+      case 'u' => { raise only_written(pattern, "%u") },
       case _ => { if !reader.accept(37_u8) { return reader.fail(`expected "%" at position ${reader.at + 1}`) } }
     }
   }

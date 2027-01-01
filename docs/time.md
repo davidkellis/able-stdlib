@@ -69,20 +69,30 @@ fn main() -> !void {
   born := Date.new(1992, 5, 17)!
   due := Date.parse("2026-12-30")!
   print(due.years_since(born))
-  print(due.days_since(Date.new(2026, 12, 1)!))
+  print(due - Date.new(2026, 12, 1)!)
+  print(due + 2)
   print(due.format("%A, %-d %B"))
-  for day in due.through(due.add_days(3)) { if day.weekday() < 6 { print(day) } }
+  print(due.iso_week())
+  for day in due.through(due + 3) { if day.weekday() < 6 { print(day) } }
 }
 ```
 
 ```
 34
 29
+2027-01-01
 Wednesday, 30 December
+2026-W53
 2026-12-30
 2026-12-31
 2027-01-01
 ```
+
+`Date.today()` is the day it is where the computer is;
+`TimeZone.load("Asia/Tokyo")!.now().to_date()` the one in Tokyo. What `+` and
+`-` add and take away are days; a `Duration` of hours goes with a `DateTime`.
+A week of ISO 8601 belongs to the year of its Thursday, so `iso_week().year` may
+differ from the year of the day.
 
 `date_time.to_date()` drops the time, and `date.at_time(9, 30)!` gives one.
 
@@ -99,11 +109,12 @@ and `parse` take a pattern with the directives of `date(1)`:
 | `%d` | day, 01-31 | `%M`, `%S` | minute, second |
 | `%A`, `%a` | Tuesday, Tue | `%N`, `%3N` | nanoseconds, the first 3 digits |
 | `%j` | day of the year | `%z`, `%:z` | +0200, +02:00 |
+| `%G`, `%V` | year and number of the ISO week | `%u` | weekday, 1 (Monday) to 7 |
 | `%F` | `%Y-%m-%d` | `%Z` | CEST |
 | `%T` | `%H:%M:%S` | `%%` | % |
 
 `%-d` leaves out the zero in front, and so do `%-m`, `%-H`, `%-I`, `%-M`,
-`%-S` and `%-j`.
+`%-S`, `%-j` and `%-V`.
 
 ```able
 import able.time.{DateTime}
