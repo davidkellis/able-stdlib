@@ -3,7 +3,7 @@ package term
 import able.kernel.{Array, pop}
 import able.collections.array
 import able.core.interfaces.{Error}
-import able.io.{BufferedReader, IOError, read, write_all, decode_utf8, string_to_bytes, stdin, stdout, io_java_error}
+import able.io.{IOError, read, read_line::io_read_line, write_all, decode_utf8, string_to_bytes, stdin, stdout, io_java_error}
 
 struct TermSize {
   rows: i32,
@@ -60,11 +60,11 @@ fn read_line() -> !(?String) {
 
 ## Reads one line, without its line ending. On a terminal the line is read in
 ## raw mode, with backspace handled and typed text echoed to `output`; any
-## other input is read as it is. nil at end of input. Returns IOError, also
-## when the terminal cannot be taken out of raw mode, or StringEncodingError
-## when the line is not UTF-8.
+## other input is read as it is, and no further than the line. nil at end of
+## input. Returns IOError, also when the terminal cannot be taken out of raw
+## mode, or StringEncodingError when the line is not UTF-8.
 fn read_line_from(input: IoHandle, output: IoHandle) -> !(?String) {
-  if !is_tty(input) { return BufferedReader.new(input, nil).read_line() }
+  if !is_tty(input) { return io_read_line(input) }
   raw_enabled := false
   raw_attempted := false
   set_raw_mode(input, true) match {
@@ -76,7 +76,7 @@ fn read_line_from(input: IoHandle, output: IoHandle) -> !(?String) {
   }
   if !raw_enabled {
     if raw_attempted { set_raw_mode(input, false) or {} }
-    return BufferedReader.new(input, nil).read_line()
+    return io_read_line(input)
   }
   restored := false
   do {

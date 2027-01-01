@@ -213,13 +213,15 @@ describe("able.io") { suite =>
     dir := temp.dir("able-io-line-")!
     do {
       place := `${dir}/file.txt`
-      fs.write_text(place, "only\n")!
+      fs.write_text(place, "first\nsecond\n")!
       handle := fs.open(place, fs.read_only())!
       first := term.read_line_from(handle, io.stdout())
       second := term.read_line_from(handle, io.stdout())
+      third := term.read_line_from(handle, io.stdout())
       io.close(handle)!
-      first match { case line: String => expect(line).to(eq("only")), case _ => expect(false).to(be_truthy()) }
-      second match { case nil => {}, case _ => expect(false).to(be_truthy()) }
+      first match { case line: String => expect(line).to(eq("first")), case _ => expect(false).to(be_truthy()) }
+      second match { case line: String => expect(line).to(eq("second")), case _ => expect(false).to(be_truthy()) }
+      third match { case nil => {}, case _ => expect(false).to(be_truthy()) }
     } ensure { fs.remove_all(dir)!! }
   }
 
