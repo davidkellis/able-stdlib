@@ -51,7 +51,7 @@ What to import:
 |---|---|---|
 | anything in the table below except the eager rows (`fold`, `max_by`, `group_by`, `sorted_by`, `lazy`, ...) | anything, ranges included | nothing |
 | the eager rows (`map`, `filter`, `take`, `zip`, `enumerate`, ...) and `sort`, `insert`, `slice`, ... | an array | `import able.collections.array` |
-| `map`, `filter`, `filter_map`, `flat_map`, each giving an array | a range (`1..5`, `12.down_to(1)`) | `import able.collections.ranges` |
+| `map`, `filter`, `filter_map`, `flat_map`, each giving an array | a range (`1..5`, `12.down_to(1)`, `'a'..'z'`) | `import able.collections.ranges` |
 | `get`, `set`, `keys`, `map_values`, ... | a `HashMap` or a `#{...}` literal | `import able.collections.hash_map` |
 
 On a range, the four eager ones run at once:

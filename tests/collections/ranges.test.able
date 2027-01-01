@@ -46,6 +46,11 @@ describe("ranges") { suite =>
     expect((-128_i8).down_to(-128).map { n => n as i64 }).to(eq([-128_i64]))
   }
 
+  suite.it("maps characters") { _ =>
+    expect(('a'..'c').map { c => `${c}!` }).to(eq(["a!", "b!", "c!"]))
+    expect('e'.down_to('a').filter { c => c != 'c' }).to(eq(['e', 'd', 'b', 'a']))
+  }
+
   suite.it("agrees with the lazy form") { _ =>
     expect((1..100).map(doubled).sum()).to(eq((1..100).lazy().map(doubled).sum()))
   }

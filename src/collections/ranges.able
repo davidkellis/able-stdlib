@@ -1,6 +1,6 @@
 package ranges
 
-## `map`, `filter`, `filter_map` and `flat_map` on ranges of every integer type,
+## `map`, `filter`, `filter_map` and `flat_map` on ranges of integers and characters,
 ## as `Array` has them: `(1..5).map { n => n * n }`, `12.down_to(1).filter(even)`.
 ## They run at once and give an `Array`. For a long range, or when not every
 ## result is needed, use `range.lazy()`: its steps run as elements are read, and
@@ -9,7 +9,7 @@ package ranges
 import able.kernel.{Array}
 import able.collections.array
 
-methods Range T where T: Numeric + Ord {
+methods Range T {
   ## An array of `f` applied to each number. O(n).
   fn map<U>(self: Self, f: T -> U) -> Array U { map_numbers(self, self.len(), f) }
 
