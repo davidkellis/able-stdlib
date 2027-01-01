@@ -45,20 +45,44 @@ true
 A key that is missing or `null` is nil for a field of type `?T`, and an error
 for any other. Keys without a field are ignored.
 
-Write the two implementations by hand when the document looks different from
-the struct, for example because its keys have other names:
+Where the keys have other names than the fields, the derive says so. The fields
+it does not mention keep their own:
 
 ```able
 import able.json
-import able.json.{FromJson, JsonObject, JsonValue, ToJson, mismatch}
+import able.json.{FromJson, ToJson}
+
+struct Account { id: i64, email: String, active: bool }
+derive ToJson, FromJson for Account { id: "ID", email: "e-mail" }
+
+fn main() -> !void {
+  text := json.encode(Account { id: 1, email: "ada@example.com", active: true })!
+  print(text)
+  print(json.decode<Account>(text)!.email)
+  print(json.decode<Account>("{\"id\": 1}") match { case error: Error => error.message(), case _ => "ok" })
+}
+```
+
+```
+{"ID":1,"e-mail":"ada@example.com","active":true}
+ada@example.com
+$.ID: missing
+```
+
+Write the two implementations by hand when the document has another shape than
+the struct, such as a point that is an array of two numbers:
+
+```able
+import able.json
+import able.json.{FromJson, JsonValue, ToJson}
 
 struct Point { x: f64, y: f64 }
 
 impl ToJson for Point {
-  fn to_json(self: Self) -> JsonValue { JsonObject.new().with("lon", #x).with("lat", #y) }
+  fn to_json(self: Self) -> JsonValue { [#x, #y].to_json() }
 }
 impl FromJson for Point {
-  fn from_json(json: JsonValue) -> !Point { Point { x: json.number("lon")!, y: json.number("lat")! } }
+  fn from_json(json: JsonValue) -> !Point { Point { x: json.number(0)!, y: json.number(1)! } }
 }
 
 fn main() -> !void {
@@ -69,7 +93,7 @@ fn main() -> !void {
 ```
 
 ```
-{"lon":1.0,"lat":2.0}
+[1.0,2.0]
 2.0
 ```
 
