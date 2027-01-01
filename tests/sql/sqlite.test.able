@@ -443,7 +443,7 @@ describe("able.sql connections on SQLite") { suite =>
   suite.it("serve many tasks") { _ =>
     with_file { file =>
       with_database(file) { db =>
-        parallel_map((0...20).to_array(), 20) { task =>
+        parallel_map(0...20, 20) { task =>
           for n in 0...10 {
             db.transaction { tx =>
               highest := tx.query_one("select coalesce(max(n), 0) from numbers")!.integer(0)!

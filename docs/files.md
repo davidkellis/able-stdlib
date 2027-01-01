@@ -62,7 +62,43 @@ are in `able.os` with `os.cwd()`, `os.chdir(path)` and `os.home_dir()`.
 | read large files line by line | `for line in fs.lines(path)` |
 | replace the contents | `fs.write_text`, `fs.write_bytes`, `fs.write_lines` |
 | add to the end | `fs.append_text`, `fs.append_bytes` |
-| read and write in pieces | `File.open(path)` or `File.create(path)`, inside `io.BufferedReader.wrap(file)` or `io.BufferedWriter.wrap(file)` |
+| read and write in pieces | `fs.with_file(path) { file => ... }!`, which closes the file after; `fs.write_only()` or `fs.append_only()` behind the path open it for writing |
+| when it was changed, how large it is | `fs.stat(path)!.modified`, `.size` |
+
+```able
+import able.std
+import able.fs
+import able.io.{BufferedReader}
+import able.io.temp
+import able.time.{Duration, SystemTime}
+
+fn main() -> !void {
+  temp.with_dir { dir =>
+    log := dir / "tea.log"
+    fs.with_file(log, fs.append_only()) { file =>
+      for cup in 1..3 { file.write_line(`cup ${cup}`)! }
+      void
+    }!
+    fs.with_file(log) { file =>
+      for line in BufferedReader.wrap(file).lines() { print(line) }
+      void
+    }!
+    print(SystemTime.now() - fs.stat(log)!.modified < Duration.from_mins(1))
+  }
+}
+```
+
+```
+cup 1
+cup 2
+cup 3
+true
+```
+
+A file reads and writes unbuffered; put `BufferedReader.wrap(file)` or
+`BufferedWriter.wrap(file)` around it for many small pieces, and flush the writer
+at the end. `io.with_open(resource) { r => ... }` does for a connection, a
+database or anything else that is an `io.Close` what `with_file` does for a file.
 
 An error says which file it was about: `notes.txt: no such file or directory`.
 Its `kind` is there to act on: `case IOError { kind: NotFound } => ...`.
@@ -83,6 +119,9 @@ fn main() -> void {
   print(`Hello, ${name}.`)
 }
 ```
+
+`io.eprintln(text)` writes to the standard error, where messages belong that are
+not the result of the program.
 
 `ask` gives nil when the input has ended. `stdin_lines` reads ahead, so do not
 mix it with `ask`.
@@ -140,6 +179,7 @@ directory.
 import able.fs
 import able.io.path.{Path}
 import able.os
+import able.text.string
 
 fn main() -> void {
   place := os.config_dir("tea") or { fail_without_home() }
@@ -147,7 +187,7 @@ fn main() -> void {
   print(settings.len_bytes())
 }
 
-fn fail_without_home() -> Path { raise RangeError { message: "there is no home directory" } }
+fn fail_without_home() -> Path { raise Failure { message: "there is no home directory" } }
 ```
 
 ## Errors

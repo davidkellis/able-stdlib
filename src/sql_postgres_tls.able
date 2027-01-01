@@ -111,7 +111,7 @@ private fn pg_offers_tls(tcp: TcpStream, timeout: Duration) -> !bool {
   tcp.write(request)!
   ## No more than this byte: what came with it unencrypted could be from
   ## somebody else.
-  answer := tcp.read(1)!
+  answer := tcp.read_chunk(1)!
   if answer.is_empty() { return sql_error(ConnectionLost, "the server closed the connection") }
   pg_letter(answer.read_slot(0)) match {
     case 'S' => true,

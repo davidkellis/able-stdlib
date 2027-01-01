@@ -48,8 +48,8 @@ fn send_file(request: Request, path: Path | String) -> !Response {
   }
   if !info.is_file { return Response.not_found() }
 
-  modified := SystemTime.from_unix_secs(info.modified_nanos // 1_000_000_000)
-  tag := `"${info.modified_nanos}-${info.size}"`
+  modified := SystemTime.from_unix_secs(info.modified.unix_secs())
+  tag := `"${info.modified.unix_nanos()}-${info.size}"`
   response := Response.new(200).header("ETag", tag).header("Last-Modified", http_date(modified))
   if has_it_already(request, tag, modified) {
     response.status = 304
@@ -117,8 +117,7 @@ private fn digits(text: String) -> ?i64 {
 }
 
 private fn copy_span(path: Path, start: i64, end: i64, out: Writer) -> !void {
-  file := File.open(path)!
-  do {
+  fs.with_file(path) { file =>
     if start > 0 { file.seek(start, SeekStart)! }
     left := end - start
     chunk: Array u8 := []
@@ -130,5 +129,5 @@ private fn copy_span(path: Path, start: i64, end: i64, out: Writer) -> !void {
       left -= count
     }
     void
-  } ensure { file.close() or {} }
+  }
 }

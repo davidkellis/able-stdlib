@@ -105,7 +105,7 @@ fn text_of(bytes: Array u8) -> String { String.from_bytes(bytes)!! }
 fn exactly(tcp: NetStream, count: i64) -> !Array u8 {
   bytes: Array u8 := []
   while bytes.len() < count {
-    more := tcp.read(count - bytes.len())!
+    more := tcp.read_chunk(count - bytes.len())!
     if more.is_empty() { return RangeError { message: "closed" } }
     bytes.push_all(more)
   }

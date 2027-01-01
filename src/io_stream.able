@@ -5,11 +5,31 @@ import able.collections.array
 import able.core.interfaces.{Error}
 import able.text.string.{String}
 
-## Something to release when done with it. Closing twice does no harm. Prefer
-## the scoped `with_` form of the resource's package, which closes on every
-## exit.
+## Something to release when done with it. `with_open` closes it on every exit;
+## many packages have a form of their own, such as `fs.with_file`.
 interface Close for Self {
+  ## Releases the resource. Closing it again does nothing.
   fn close(self: Self) -> !void
+
+  ## Gives the resource up after a failure, in place of `close`. They differ for
+  ## what would then pass for whole, such as an archive that is half written.
+  fn discard(self: Self) -> void { self.close() or {} }
+}
+
+## Runs `body` with `resource` and closes it after, however `body` ends:
+##
+##     first := io.with_open(TcpStream.connect(address)!) { stream => stream.read_chunk(100) }!
+##
+## An error of `close` is returned as one of `body` is, since what was written
+## last may be lost. When `body` fails, its own error counts.
+fn with_open<R: Close, T>(resource: R, body: R -> !T) -> !T {
+  succeeded := false
+  do {
+    result := body(resource)!
+    succeeded = true
+    resource.close()!
+    result
+  } ensure { if !succeeded { resource.discard() } }
 }
 
 ## An unbuffered Reader and Writer over a host handle: a file, a pipe, or a
@@ -31,8 +51,18 @@ methods Stream {
   ## The process's standard error.
   fn stderr() -> Stream { Stream { handle: io_stderr() } }
 
-  ## Closes the handle. A second close returns a Closed error.
-  fn close(self: Self) -> !void { io_close(self.handle) }
+}
+
+impl Close for Stream {
+  fn close(self: Self) -> !void { close_once(self.handle) }
+}
+
+## Closes `handle` unless that has been done.
+fn close_once(handle: IoHandle) -> !void {
+  io_close(handle) match {
+    case IOError { kind: Closed } => void,
+    case outcome => outcome
+  }
 }
 
 impl Reader for Stream {

@@ -66,6 +66,12 @@ interface Map K V for M : Iterable (MapEntry K V) {
     for key in doomed { self.remove(key) }
   }
 
+  ## Stores every entry of `entries`, over what its key had. One store per
+  ## entry.
+  fn set_all(self: Self, entries: Iterable (MapEntry K V)) -> void {
+    for entry: MapEntry K V in entries { self.set(entry.key, entry.value) }
+  }
+
   ## Stores every entry of `other`; when a key is already present the stored
   ## value becomes `combine(current, incoming)`. One lookup and one store per
   ## entry of `other`.

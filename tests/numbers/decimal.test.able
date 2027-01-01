@@ -127,6 +127,15 @@ describe("Decimal") { suite =>
     expect({ => amount.format("%d") }).to(raise_error_with_message("format verb 'd' does not apply to a decimal"))
   }
 
+  suite.it("raises to a power exactly") { _ =>
+    expect(`${dec("1.05").pow(3)}`).to(eq("1.157625"))
+    expect(`${dec("-0.5").pow(3)} ${dec("-0.5").pow(2)}`).to(eq("-0.125 0.25"))
+    expect(`${dec("12.50").pow(1)} ${dec("12.50").pow(0)} ${dec("0").pow(0)}`).to(eq("12.50 1 1"))
+    expect(`${dec("1.1").pow(20)}`).to(eq("6.72749994932560009201"))
+    expect(`${dec("10").pow(30)}`).to(eq("1000000000000000000000000000000"))
+    expect({ => dec("2").pow(-1) }).to(raise_error_with_message("pow needs an exponent of at least 0, got -1"))
+  }
+
   suite.it("writes and reads JSON") { _ =>
     order := JsonObject.new().with("price", dec("19.90")).with("huge", dec("123456789012345678901.5"))
     text := json.encode(order)!

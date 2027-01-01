@@ -2,7 +2,10 @@ package process
 
 import able.kernel.{Array}
 import able.core.interfaces.{Error}
+import able.concurrency.{FutureError, TimeoutError}
 import able.io.{IOError, decode_utf8, io_java_error}
+import able.numbers.primitives
+import able.time.{Duration}
 
 ## What `output` and `run` collected from a finished child process.
 struct Output {
@@ -37,57 +40,125 @@ fn run(command: String, args: Array String) -> !Output {
 ## when that is set, and an empty stdin otherwise. Stdin, stdout and stderr
 ## are serviced concurrently by host threads, so a child that writes a lot
 ## while reading cannot deadlock. Memory: O(output size).
+##
+## Cancelling the task ends the program as well, as `stop` does.
 fn output(spec: ProcessSpec, input: ?Array u8) -> !Output {
   owns_stdin := input match { case nil => spec.stdin == nil, case _ => true }
   bytes: Array u8 := input match { case nil => Array.new(), case data: Array u8 => data }
   stdin_handle: ?IoHandle := if owns_stdin { nil } else { spec.stdin }
   handle := process_spawn(ProcessSpec { ...spec, stdin: stdin_handle, stdout: nil, stderr: nil })!
-  collect(handle, bytes, owns_stdin)
+  collect(handle, bytes, owns_stdin, nil, GRACE)
 }
 
-private fn collect(handle: ProcHandle, input: Array u8, owns_stdin: bool) -> !Output {
-  collected := process_collect(handle, input, owns_stdin)
-  ## Always reap the child, even when collecting failed.
-  status := process_wait(handle)!
-  streams := collected!
-  Output { status, stdout: streams.read_slot(0), stderr: streams.read_slot(1) }
-}
+## How long a program that was asked to end has before it is killed, unless
+## told otherwise.
+private GRACE: Duration := Duration.from_secs(2)
 
-extern java fn process_java_collect(handle: ProcHandle, input: Array u8, owns_stdin: bool) -> !Array (Array u8) {
-  try {
-    NativeProcess process = NativeProcess.handle(handle);
-    java.io.InputStream out = (java.io.InputStream) process.stdout;
-    java.io.InputStream err = (java.io.InputStream) process.stderr;
-    byte[][] errors = new byte[1][];
-    Exception[] failure = new Exception[1];
-    Thread reader = Thread.ofPlatform().daemon(true).start(() -> {
-      try { errors[0] = err.readAllBytes(); } catch (Exception problem) { failure[0] = problem; }
-    });
-    Thread writer = null;
-    if (owns_stdin) {
-      java.io.OutputStream in = (java.io.OutputStream) process.stdin;
-      // input is only borrowed for this call, and a failed read below returns
-      // before the writer finishes (spec 16.2).
-      byte[] data = input.clone();
-      writer = Thread.ofPlatform().daemon(true).start(() -> {
-        // A child that exits without reading its input is not an error.
-        try { if (data.length > 0) in.write(data); } catch (Exception ignored) {}
-        try { in.close(); } catch (Exception ignored) {}
-      });
-    }
-    byte[] output = out.readAllBytes();
-    reader.join();
-    if (writer != null) writer.join();
-    out.close();
-    err.close();
-    if (failure[0] != null) throw failure[0];
-    return new byte[][]{output, errors[0]};
-  } catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
-}
-
-fn process_collect(handle: ProcHandle, input: Array u8, owns_stdin: bool) -> IOError | Array (Array u8) {
-  process_java_collect(handle, input, owns_stdin) match {
-    case error: Error => io_java_error(error.message()),
+## Serves the pipes of a program that this call owns, and waits for its end.
+## When `timeout` is over or the task is cancelled, the program is ended, and
+## with it all that it has started.
+private fn collect(handle: ProcHandle, input: Array u8, owns_stdin: bool, timeout: ?Duration, grace: Duration) -> !Output {
+  streams := process_java_collect(handle, input, owns_stdin, limit_nanos(timeout), grace.as_nanos()) match {
+    case error: Error => { return own_error(error, timeout) },
     case streams: Array (Array u8) => streams
   }
+  Output { status: process_wait(handle)!, stdout: streams.read_slot(0), stderr: streams.read_slot(1) }
+}
+
+## The same for a program that has the terminal.
+private fn wait_attached(handle: ProcHandle, timeout: ?Duration, grace: Duration) -> !ProcessStatus {
+  process_java_attached(handle, limit_nanos(timeout), grace.as_nanos()) match {
+    case error: Error => own_error(error, timeout),
+    case _ => process_wait(handle)
+  }
+}
+
+private fn limit_nanos(timeout: ?Duration) -> i64 {
+  timeout match { case nil => -1, case limit: Duration => limit.as_nanos().max(0) }
+}
+
+private fn own_error(error: Error, timeout: ?Duration) -> Error {
+  error.message() match {
+    case "cancelled" => { raise FutureError { details: "Future cancelled" } },
+    case "timeout" => TimeoutError { timeout: timeout!! },
+    case text => io_java_error(text)
+  }
+}
+
+prelude java {
+/** Waiting for a program that belongs to the call that started it. */
+final class AbleProcess {
+  private AbleProcess() {}
+
+  static final class Ended extends Exception {
+    Ended(String why) { super(why); }
+  }
+
+  interface Work { void run() throws Exception; }
+
+  static String message(Exception error) {
+    return error instanceof Ended ? error.getMessage() : ProcessState.encodeFailure(error);
+  }
+
+  // Runs `work`, which waits for the process, and ends the process when that is
+  // interrupted or `timeout` nanoseconds are over; below zero there is no limit.
+  static void own(NativeProcess process, long timeout, long grace, Thread... helpers) throws Exception {
+    process.keep(grace);
+    try {
+      long start = System.nanoTime();
+      for (Thread helper : helpers) {
+        if (timeout < 0) helper.join();
+        else if (!helper.join(java.time.Duration.ofNanos(Math.max(0, timeout - (System.nanoTime() - start))))) throw new Ended("timeout");
+      }
+      if (timeout < 0) process.waitStatus();
+      else if (process.waitStatus(Math.max(0, timeout - (System.nanoTime() - start))) == null) throw new Ended("timeout");
+    } catch (InterruptedException cancelled) {
+      Thread.currentThread().interrupt();
+      process.end(grace);
+      throw new Ended("cancelled");
+    } catch (Exception failed) {
+      process.end(grace);
+      throw failed;
+    } finally {
+      process.release();
+    }
+  }
+
+  static Thread helper(Work work, Exception[] failure) {
+    return Thread.ofPlatform().daemon(true).start(() -> {
+      try { work.run(); } catch (Exception problem) { if (failure != null) failure[0] = problem; }
+    });
+  }
+
+  static byte[][] collect(NativeProcess process, byte[] input, boolean ownsInput, long timeout, long grace) throws Exception {
+    java.io.InputStream out = (java.io.InputStream) process.stdout;
+    java.io.InputStream err = (java.io.InputStream) process.stderr;
+    byte[][] read = new byte[2][];
+    Exception[] failure = new Exception[1];
+    try {
+      // A program that exits without reading its input is not an error.
+      if (ownsInput) helper(() -> {
+        try (java.io.OutputStream in = (java.io.OutputStream) process.stdin) { if (input.length > 0) in.write(input); }
+      }, null);
+      own(process, timeout, grace, helper(() -> read[0] = out.readAllBytes(), failure), helper(() -> read[1] = err.readAllBytes(), failure));
+      if (failure[0] != null) throw failure[0];
+      return read;
+    } finally {
+      // Ends the readers as well, if something detached still holds the pipes.
+      for (java.io.Closeable stream : new java.io.Closeable[]{out, err, ownsInput ? (java.io.Closeable) process.stdin : null})
+        if (stream != null) try { stream.close(); } catch (java.io.IOException ignored) {}
+    }
+  }
+}
+}
+
+extern java fn process_java_collect(handle: ProcHandle, input: Array u8, owns_stdin: bool, timeout: i64, grace: i64) -> !Array (Array u8) {
+  // input is only borrowed for this call, and its writer may outlive it (spec 16.2).
+  try { return AbleProcess.collect(NativeProcess.handle(handle), input.clone(), owns_stdin, timeout, grace); }
+  catch (Exception error) { throw host_error(AbleProcess.message(error)); }
+}
+
+extern java fn process_java_attached(handle: ProcHandle, timeout: i64, grace: i64) -> !void {
+  try { AbleProcess.own(NativeProcess.handle(handle), timeout, grace); }
+  catch (Exception error) { throw host_error(AbleProcess.message(error)); }
 }

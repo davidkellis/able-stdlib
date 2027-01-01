@@ -1,11 +1,13 @@
 package time
 
-import able.core.interfaces.{Display}
+import able.core.interfaces.{Add, Display, Sub}
 import able.core.iteration.{Iterator}
 
 ## A day of the calendar without a time of day or a place: a birthday, a due
 ## date, a day of sales. Equal, ordered and hashable; prints as "2026-12-30".
-## `add_days` and `days_since` are O(1).
+## Its unit is the day: `due - today` is the number of days between them and
+## `today + 7` the day a week from now, each O(1). A time of day comes with
+## `at_time`.
 struct Date { year: i32, month: i32, day: i32 }
 
 derive Eq, Ord, Hash, Clone for Date
@@ -14,9 +16,19 @@ methods Date {
   ## TimeError for a day that the calendar does not have.
   fn new(year: i32, month: i32, day: i32) -> !Date { DateTime.date(year, month, day)!.to_date() }
 
-  ## The day in `text`: "2026-12-30", or what `pattern` describes:
+  ## The day that it is now where this computer is (see `TimeZone.local`).
+  ## For another place: `zone.now().to_date()`.
+  fn today() -> Date {
+    days := host_local_day()
+    civil_from_unix(days * SECS_PER_DAY, 0).to_date()
+  }
+
+  ## The day in `text`, such as "2026-12-30". Returns TimeError for other text.
+  fn parse(text: String) -> !Date { Date.parse(text, "%F") }
+
+  ## The day in `text` as `pattern` describes it:
   ## `Date.parse("30/12/2026", "%d/%m/%Y")`. Returns TimeError for other text.
-  fn parse(text: String, pattern: ?String) -> !Date { parse_time(text, pattern or { "%F" })!.local.to_date() }
+  fn parse(text: String, pattern: String) -> !Date { parse_time(text, pattern)!.local.to_date() }
 
   ## The text that `pattern` describes, as `DateTime.format`.
   fn format(self: Self, pattern: String) -> String { self.midnight().format(pattern) }
@@ -59,6 +71,14 @@ methods Date {
   ## ISO 8601 day of the week: 1 is Monday, 7 is Sunday.
   fn weekday(self: Self) -> i32 { self.midnight().weekday() }
 
+  ## The week of ISO 8601, which begins on Monday: `date.iso_week()` prints as
+  ## "2026-W53".
+  fn iso_week(self: Self) -> IsoWeek {
+    ## A week belongs to the year in which its Thursday is.
+    thursday := self.midnight().add_days((4 - self.weekday()) as i64)
+    IsoWeek { year: thursday.year, week: (thursday.day_of_year() - 1) // 7 + 1 }
+  }
+
   ## Day of the year: 1 for January 1, up to 366.
   fn day_of_year(self: Self) -> i32 { self.midnight().day_of_year() }
 
@@ -69,6 +89,36 @@ methods Date {
 }
 
 impl Display for Date { fn to_string(self: Self) -> String { self.format("%F") } }
+
+## The day that many days later.
+impl Add i64 Date for Date { fn add(self: Self, rhs: i64) -> Date { self.add_days(rhs) } }
+
+## The day that many days earlier.
+impl Sub i64 Date for Date { fn sub(self: Self, rhs: i64) -> Date { self.add_days(-rhs) } }
+
+## The days between two days, negative when the second is later.
+impl Sub Date i64 for Date { fn sub(self: Self, rhs: Date) -> i64 { self.days_since(rhs) } }
+
+## A week of the ISO 8601 calendar: 1 to 52 or 53. Week 1 is the one with the
+## first Thursday of the year, so the first days of January may belong to the
+## last week of the year before, and the last of December to week 1 of the next:
+## `year` is that of the week.
+struct IsoWeek { year: i32, week: i32 }
+
+derive Eq, Ord, Hash, Clone for IsoWeek
+
+methods IsoWeek {
+  ## The Monday with which the week begins.
+  fn first_day(self: Self) -> Date {
+    ## January 4 is always in week 1.
+    fourth := Date { year: self.year, month: 1, day: 4 }
+    fourth + ((self.week as i64 - 1) * 7 - (fourth.weekday() as i64 - 1))
+  }
+}
+
+impl Display for IsoWeek { fn to_string(self: Self) -> String { self.first_day().format("%G-W%V") } }
+
+extern java fn host_local_day() -> i64 { return java.time.LocalDate.now().toEpochDay(); }
 
 methods DateTime {
   ## The day without its time.

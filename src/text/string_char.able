@@ -16,7 +16,7 @@ methods char {
   ## number outside 0..0x10FFFF and for the surrogates 0xD800..0xDFFF.
   fn from_code(code: i64) -> !char {
     if code < 0 || code > 0x10FFFF || code >= 0xD800 && code <= 0xDFFF {
-      return RangeError { message: `${code} is no Unicode code point` }
+      return RangeError { message: `${code} is not a Unicode code point` }
     }
     __able_char_from_codepoint(code as i32)
   }

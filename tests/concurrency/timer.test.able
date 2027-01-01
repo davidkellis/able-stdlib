@@ -22,7 +22,7 @@ fn finished<T>(task: Future T) -> T {
 }
 
 fn raise_problem(message: String) -> String {
-  raise RaisedText { message: message }
+  raise Failure { message: message }
   "unreachable"
 }
 
@@ -144,10 +144,4 @@ describe("Ticker") { suite =>
     expect(ticker.period).to(eq(Duration.from_millis(1)))
     ticker.stop()
   }
-}
-
-struct RaisedText { message: String }
-impl Error for RaisedText {
-  fn message(self: Self) -> String { self.message }
-  fn cause(self: Self) -> ?Error { nil }
 }

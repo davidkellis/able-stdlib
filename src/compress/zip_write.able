@@ -3,7 +3,7 @@ package zip
 import able.compress.{CompressOptions, TruncatedData}
 import able.core.errors.{RangeError}
 import able.core.interfaces.{Default}
-import able.io.{Writer}
+import able.io.{Writer, with_open}
 
 ## How to write an archive. `level` is the compression level, 0-9 (default
 ## 6). `modified` is recorded for every entry, as written; the default nil
@@ -40,12 +40,7 @@ fn create(path: Path | String, options: ?ZipOptions) -> !ZipWriter {
 ## `body` returns an error or raises, the file is closed but stays
 ## incomplete, so that it cannot pass for whole.
 fn with_new_archive<T>(path: Path | String, options: ?ZipOptions, body: ZipWriter -> !T) -> !T {
-  writer := create(path, options)!
-  do {
-    result := body(writer)!
-    writer.close()!
-    result
-  } ensure { writer.discard() }
+  with_open(create(path, options)!, body)
 }
 
 methods ZipWriter {
@@ -96,7 +91,9 @@ methods ZipWriter {
       case bytes: Array u8 => if bytes.len() == 0 { void } else { self.sink.write(bytes) }
     }
   }
+}
 
+impl Close for ZipWriter {
   ## Gives up on the archive: closes a file opened by `create` and leaves it
   ## incomplete. A closed ZipWriter stays as it is.
   fn discard(self: Self) -> void {
@@ -105,9 +102,7 @@ methods ZipWriter {
     zip_host_discard(self.handle)
     self.file match { case file: File => { file.close() or {} }, case nil => {} }
   }
-}
 
-impl Close for ZipWriter {
   ## Completes the archive and closes a file opened by `create`; another sink
   ## is flushed and stays open. Returns the error of any of these steps.
   ## Closing again does nothing.

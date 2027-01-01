@@ -138,6 +138,14 @@ methods BitSet {
 
 ## Set algebra, a word at a time.
 methods BitSet {
+  ## The values for which `predicate` is true, as a new set. O(words +
+  ## values). `retain` (from Set) filters in place.
+  fn filter(self: Self, predicate: i64 -> bool) -> BitSet {
+    result := BitSet.new()
+    for value in self { if predicate(value) { result.add(value) } }
+    result
+  }
+
   ## Values in either set, as a new set. O(words).
   fn union(self: Self, other: BitSet) -> BitSet {
     longer := if self.words.len() >= other.words.len() { self } else { other }

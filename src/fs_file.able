@@ -3,7 +3,7 @@ package fs
 import able.kernel.{Array}
 import able.collections.array
 import able.io
-import able.io.{Reader, Writer, write_all}
+import able.io.{Close, Reader, Writer, close_once, write_all}
 import able.io.path.{Path}
 import able.text.string.{String}
 
@@ -19,8 +19,8 @@ union SeekFrom = SeekStart | SeekCurrent | SeekEnd
 
 ## An open file: a Reader and Writer with a position. Unbuffered: each
 ## `read`, `write` and `seek` is one host call, so wrap it in `io.BufferedReader.wrap` or
-## `io.BufferedWriter.wrap` for many small operations. Close it when done;
-## closing twice returns a Closed error. Not safe to use from several tasks
+## `io.BufferedWriter.wrap` for many small operations. Close it when done,
+## or use `with_file`. Not safe to use from several tasks
 ## at once.
 struct File {
   handle: IoHandle,
@@ -78,8 +78,20 @@ methods File {
   ## Forces written data to stable storage (fsync).
   fn sync(self: Self) -> !void { io.flush(self.handle) }
 
-  ## Closes the file. A second close returns a Closed error.
-  fn close(self: Self) -> !void { io.close(self.handle) }
+}
+
+impl Close for File {
+  fn close(self: Self) -> !void { close_once(self.handle) }
+}
+
+## Opens the file `path` for `body` and closes it after, however `body` ends:
+## `fs.with_file("notes.txt") { file => io.copy(file, out) }!`. It is opened for
+## reading; `flags` says otherwise, as in
+## `fs.with_file("new.txt", fs.write_only()) { file => ... }!`.
+fn with_file<T>(path: Path | String, body: File -> !T) -> !T { io.with_open(File.open(path)!, body) }
+
+fn with_file<T>(path: Path | String, flags: FsOpenFlags, body: File -> !T) -> !T {
+  io.with_open(File.open_with(path, flags)!, body)
 }
 
 impl Reader for File {

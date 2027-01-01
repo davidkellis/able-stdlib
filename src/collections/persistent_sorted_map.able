@@ -138,6 +138,20 @@ methods PersistentSortedMap K V where K: Ord {
 
   ## The values in ascending key order, lazily. O(1) per value.
   fn values(self: Self) -> (Iterator V) { SortedValues { cursor: sorted_cursor(self.root) } }
+
+  ## A new map with the same keys and `f` applied to each value. O(n log n).
+  fn map_values<B>(self: Self, f: V -> B) -> PersistentSortedMap K B {
+    result: PersistentSortedMap K B := PersistentSortedMap.new()
+    for entry: MapEntry K V in self { result = result.set(entry.key, f(entry.value)) }
+    result
+  }
+
+  ## A new map of the entries for which `predicate` is true. O(n log n).
+  fn filter(self: Self, predicate: MapEntry K V -> bool) -> PersistentSortedMap K V {
+    result: PersistentSortedMap K V := PersistentSortedMap.new()
+    for entry: MapEntry K V in self { if predicate(entry) { result = result.set(entry.key, entry.value) } }
+    result
+  }
 }
 
 impl Iterable (MapEntry K V) for PersistentSortedMap K V where K: Ord {

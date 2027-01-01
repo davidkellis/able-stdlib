@@ -450,14 +450,14 @@ describe("shutdown") { suite =>
     address := server.local_addr()
     idle := TcpStream.connect(address)!
     idle.write_string("GET / HTTP/1.1\r\nHost: a\r\n\r\n")!
-    idle.read(1000)!
+    idle.read_chunk(1000)!
     slow := spawn { exchange(address, "GET /slow HTTP/1.1\r\nHost: a\r\n\r\n") }
     entered.receive()
     expect(server.shutdown(Duration.from_secs(10))!).to(be_truthy())
     reply := slow.value()!
     expect(reply).to(include_substring("Connection: close"))
     expect(reply).to(end_with("done"))
-    expect(idle.read(10) match { case bytes: Array u8 => bytes.is_empty(), case _ => true }).to(be_truthy())
+    expect(idle.read_chunk(10) match { case bytes: Array u8 => bytes.is_empty(), case _ => true }).to(be_truthy())
     serving.value()!
     expect(TcpStream.connect(address)).to(fail_with<Error>())
   }

@@ -21,11 +21,11 @@ Each example is a whole program.
 ```able
 import able.crypto.password
 
-fn main() -> void {
+fn main() -> !void {
   stored := password.hash("correct horse")
 
-  if password.verify("correct horse", stored) { print("welcome") }
-  if !password.verify("wrong horse", stored) { print("no") }
+  if password.verify("correct horse", stored)! { print("welcome") }
+  if !password.verify("wrong horse", stored)! { print("no") }
 }
 ```
 

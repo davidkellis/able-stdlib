@@ -77,17 +77,36 @@ methods Client {
   }
 
   ## GET `url`.
-  fn get(self: Self, url: String) -> !Response { self.send(Request.get(url)) }
+  fn get(self: Self, url: Url | String) -> !Response { self.send(Request.get(url)) }
 
   ## POST `body` to `url`, labelled `content_type`.
-  fn post(self: Self, url: String, body: Array u8, content_type: String) -> !Response {
+  fn post(self: Self, url: Url | String, body: Array u8, content_type: String) -> !Response {
     self.send(Request.post(url, body, content_type))
   }
 
   ## POST `value` as JSON to `url`.
-  fn post_json<T: ToJson>(self: Self, url: String, value: T) -> !Response {
-    self.post(url, __able_String_from_builtin(json.encode(value)!), "application/json")
+  fn post_json<T: ToJson>(self: Self, url: Url | String, value: T) -> !Response {
+    self.send(Request.json("POST", url, value)!)
   }
+
+  ## PUT `body` at `url`, labelled `content_type`: what is there becomes this.
+  fn put(self: Self, url: Url | String, body: Array u8, content_type: String) -> !Response {
+    self.send(Request.put(url, body, content_type))
+  }
+
+  ## PUT `value` as JSON at `url`.
+  fn put_json<T: ToJson>(self: Self, url: Url | String, value: T) -> !Response {
+    self.send(Request.json("PUT", url, value)!)
+  }
+
+  ## PATCH `url` with `value` as JSON: changes a part of what is there. For a
+  ## format of its own, such as JSON Patch, `send` a Request.
+  fn patch_json<T: ToJson>(self: Self, url: Url | String, value: T) -> !Response {
+    self.send(Request.json("PATCH", url, value)!)
+  }
+
+  ## DELETE `url`.
+  fn delete(self: Self, url: Url | String) -> !Response { self.send(Request.delete(url)) }
 
   ## Sends `request` (its target must be an absolute http or https URL)
   ## and reads the whole response. Any status is a Response; failures to

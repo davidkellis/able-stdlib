@@ -25,7 +25,7 @@ fn echo_once(listener: TcpListener) -> i64 {
   conn := listener.accept()!!
   total := 0
   loop {
-    chunk := conn.read(4096)!!
+    chunk := conn.read_chunk(4096)!!
     if chunk.is_empty() { break }
     conn.write(chunk)!!
     total = total + chunk.len()
@@ -217,18 +217,18 @@ describe("able.net TCP") { suite =>
     client := TcpStream.connect(open.local_addr())!!
     peer := open.accept()!!
     client.set_read_timeout(Duration.from_millis(50))!!
-    timed_out := client.read(16) match {
+    timed_out := client.read_chunk(16) match {
       case error: NetError => error.kind match { case _: TimedOut => true, case _ => false },
       case _ => false
     }
     expect(timed_out).to(eq(true))
     peer.write_string("late")!!
-    expect(client.read(16)!!.len()).to(eq(4))
+    expect(client.read_chunk(16)!!.len()).to(eq(4))
     client.set_read_timeout(nil)!!
     peer.close()!!
-    expect(client.read(16)!!.is_empty()).to(eq(true))
+    expect(client.read_chunk(16)!!.is_empty()).to(eq(true))
     client.close()!!
-    after_close := client.read(16) match {
+    after_close := client.read_chunk(16) match {
       case _: NetError => true,
       case _ => false
     }

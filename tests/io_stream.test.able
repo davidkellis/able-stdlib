@@ -164,8 +164,9 @@ describe("able.io streams") { suite =>
       stream := Stream.new(fs.open(target, fs.read_only())!)
       expect(stream.read_to_string()!.len_bytes()).to(eq(fs.stat(target)!.size))
       stream.close()!
-      closed_again := stream.close() match { case IOError { kind: Closed } => true, case _ => false }
-      expect(closed_again).to(be_truthy())
+      stream.close()!
+      closed := stream.read_chunk(1) match { case IOError { kind: Closed } => true, case _ => false }
+      expect(closed).to(be_truthy())
     } ensure {
       fs.remove_all(dir)!!
     }

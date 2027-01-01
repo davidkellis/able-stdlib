@@ -16,7 +16,7 @@ export * from able.spec.assertions
 export PropertyOptions
 import able.test.protocol.{
   DiscoveryRequest,
-  Failure,
+  TestFailure,
   Framework,
   MetadataEntry,
   Reporter,
@@ -339,7 +339,7 @@ fn clone_hook_array(source: Array (ExampleContext -> !void)) -> Array (ExampleCo
   }
   result
 }
-fn run_hook_sequence(hooks: Array (ExampleContext -> !void), ctx: ExampleContext) -> ?Failure {
+fn run_hook_sequence(hooks: Array (ExampleContext -> !void), ctx: ExampleContext) -> ?TestFailure {
   idx := 0
   loop {
     if idx >= hooks.len() { break }
@@ -353,7 +353,7 @@ fn run_hook_sequence(hooks: Array (ExampleContext -> !void), ctx: ExampleContext
   }
   nil
 }
-fn run_hook_sequence_reverse(hooks: Array (ExampleContext -> !void), ctx: ExampleContext) -> ?Failure {
+fn run_hook_sequence_reverse(hooks: Array (ExampleContext -> !void), ctx: ExampleContext) -> ?TestFailure {
   idx := hooks.len() - 1
   loop {
     if idx < 0 { break }
@@ -374,14 +374,14 @@ fn run_after_all_for_suites(suites: Array SuiteState, reporter: Reporter) -> voi
     suite := suites.read_slot(idx)
     run_hook_sequence_reverse(suite.after_all, suite.context) match {
       case nil => {},
-      case failure: Failure => reporter.emit(framework_error { message: failure.message })
+      case failure: TestFailure => reporter.emit(framework_error { message: failure.message })
     }
     suite.context.clean_up()
     idx = idx - 1
   }
 }
 ## The result of one example and how long it took with its hooks.
-struct ExampleOutcome { failure: ?Failure, duration_ms: i64 }
+struct ExampleOutcome { failure: ?TestFailure, duration_ms: i64 }
 
 fn run_example_body(example: ExampleDefinition) -> ExampleOutcome {
   started := Instant.now()
@@ -389,9 +389,9 @@ fn run_example_body(example: ExampleDefinition) -> ExampleOutcome {
   ExampleOutcome { failure, duration_ms: started.elapsed().as_millis() }
 }
 ## Runs one example's before_each hooks, body and after_each hooks.
-fn run_example_steps(example: ExampleDefinition) -> ?Failure {
+fn run_example_steps(example: ExampleDefinition) -> ?TestFailure {
   ctx := ExampleContext.of_file(example.file)
-  failure: ?Failure := run_hook_sequence(example.before_each, ctx)
+  failure: ?TestFailure := run_hook_sequence(example.before_each, ctx)
   if failure == nil {
     failure = failure_of { => example.body(ctx) }
   }
@@ -404,7 +404,7 @@ fn run_example_steps(example: ExampleDefinition) -> ?Failure {
 }
 ## Runs the before_all hooks of `suite` and the suites around it, outermost
 ## first, unless they have run in this pass; `executed` records the suites run.
-fn prepare_suites(suite: SuiteState, executed: Array SuiteState) -> ?Failure {
+fn prepare_suites(suite: SuiteState, executed: Array SuiteState) -> ?TestFailure {
   if executed.any({ done => same(done, suite) }) { return nil }
   suite.parent match {
     case nil => {},
@@ -422,14 +422,14 @@ fn emit_example_result(reporter: Reporter, descriptor: TestDescriptor, outcome: 
   duration_ms := outcome.duration_ms
   outcome.failure match {
     case nil => reporter.emit(case_passed { descriptor, duration_ms }),
-    case failure: Failure => reporter.emit(case_failed { descriptor, duration_ms, failure })
+    case failure: TestFailure => reporter.emit(case_failed { descriptor, duration_ms, failure })
   }
 }
 ## Outcome of one pass over the plan. `stop` ends all remaining passes;
 ## `failure` reports a framework error (for example an unknown test id).
 struct PassOutcome {
   stop: bool,
-  failure: ?Failure
+  failure: ?TestFailure
 }
 fn pass_continue() -> PassOutcome { PassOutcome { stop: false, failure: nil } }
 fn pass_stop() -> PassOutcome { PassOutcome { stop: true, failure: nil } }
@@ -456,7 +456,7 @@ fn run_window(pending: Array PendingExample, reporter: Reporter) -> bool {
     if idx >= handles.len() { break }
     handle := handles.read_slot(idx)
     outcome := handle.value() match {
-      case err: Error => ExampleOutcome { failure: Failure { message: err.message(), details: nil, location: nil }, duration_ms: 0 },
+      case err: Error => ExampleOutcome { failure: TestFailure { message: err.message(), details: nil, location: nil }, duration_ms: 0 },
       case outcome: ExampleOutcome => outcome
     }
     if outcome.failure != nil { any_failed = true }
@@ -494,12 +494,12 @@ fn run_pass(
         run_after_all_for_suites(executed_suites, reporter)
         return PassOutcome {
           stop: true,
-          failure: Failure { message: `unknown test id ${descriptor.test_id}`, details: nil, location: nil }
+          failure: TestFailure { message: `unknown test id ${descriptor.test_id}`, details: nil, location: nil }
         }
       },
       case example: ExampleDefinition => {
         prepare_suites(example.suite, executed_suites) match {
-          case failure: Failure => {
+          case failure: TestFailure => {
             run_window(pending, reporter)
             reporter.emit(case_started { descriptor })
             reporter.emit(case_failed { descriptor, duration_ms: 0, failure })
@@ -553,7 +553,7 @@ impl Framework for SpecFramework {
     self: Self,
     request: DiscoveryRequest,
     register: TestDescriptor -> void
-  ) -> ?Failure {
+  ) -> ?TestFailure {
     idx := 0
     loop {
       if idx >= EXAMPLES.len() { break }
@@ -597,7 +597,7 @@ impl Framework for SpecFramework {
     plan: TestPlan,
     options: RunOptions,
     reporter: Reporter
-  ) -> ?Failure {
+  ) -> ?TestFailure {
     passes := if options.repeat < 1 { 1 } else { options.repeat }
     width := if options.parallelism < 1 { 1 } else { options.parallelism }
     rng: ?Random := options.shuffle_seed match {

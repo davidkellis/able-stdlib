@@ -102,6 +102,7 @@ template line 1, column 16: a value in a script must be JSON: {{ value | json }}
 import able.json.{JsonObject}
 import able.text.html.{Html}
 import able.text.template.{Templates}
+import able.text.string
 
 fn main() -> !void {
   pages := Templates.html()

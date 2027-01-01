@@ -1,0 +1,110 @@
+package in_place_and_copies_specs
+
+## What changes a collection and what gives a new one come in pairs.
+
+import able.collections.array
+import able.collections.bit_set.{BitSet}
+import able.collections.deque.{Deque}
+import able.collections.hash_map.{HashMap}
+import able.collections.hash_set.{HashSet}
+import able.collections.map.{Map, MapEntry}
+import able.collections.ordered_map.{OrderedMap}
+import able.collections.persistent_sorted_map.{PersistentSortedMap}
+import able.collections.set.{Set}
+import able.collections.tree_map.{TreeMap}
+import able.collections.tree_set.{TreeSet}
+import able.collections.vector.{Vector}
+import able.random.{Random}
+import able.spec.*
+import able.text.string
+
+fn is_even(n: i64) -> bool { n % 2 == 0 }
+
+## The operations that every set has from the interface.
+fn exercise<S>(set: S) -> Array i64 where S: Set i64 {
+  set.add_all(1..8_i64)
+  set.remove_all([2_i64, 3, 99])
+  set.retain { n => n != 7 }
+  ## Taking its own values away leaves nothing behind or out.
+  kept := set.sorted()
+  set.remove_all(set)
+  kept.push(set.len())
+  kept
+}
+
+fn fill<M>(map: M) -> void where M: Map String i64 {
+  map.set("b", 9)
+  map.set_all([MapEntry { key: "c", value: 3_i64 }, MapEntry { key: "a", value: 1_i64 }, MapEntry { key: "b", value: 2_i64 }])
+}
+
+describe("In place and as a copy") { suite =>
+  suite.it("turns any sequence round") { _ctx =>
+    numbers := [1, 2, 3]
+    expect(numbers.reversed()).to(eq([3, 2, 1]))
+    expect(numbers).to(eq([1, 2, 3]))
+    numbers.reverse()
+    expect(numbers).to(eq([3, 2, 1]))
+    expect([1, 2].reversed()).to(eq([2, 1]))
+    expect(["only"].reversed()).to(eq(["only"]))
+    none: Array i32 := []
+    expect(none.reversed()).to(eq(none))
+    expect((1..4).reversed()).to(eq([4, 3, 2, 1]))
+    expect(Vector.from([1, 2, 3]).reversed()).to(eq([3, 2, 1]))
+    expect(Deque.from(["a", "b"]).reversed()).to(eq(["b", "a"]))
+    expect([3, 1, 2].lazy().map { n => n * 10 }.reversed()).to(eq([20, 10, 30]))
+    expect([1, nil, 3].reversed()).to(eq([3, nil, 1]))
+    expect([3, 1, 2].sorted().reversed()).to(eq([3, 2, 1]))
+  }
+
+  suite.it("shuffles a copy as it shuffles in place") { _ctx =>
+    values := [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    expect(Random.seeded(42).shuffled(values).join(",")).to(eq("7,3,8,9,5,6,4,1,0,2"))
+    expect(values).to(eq([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]))
+    expect(Random.seeded(42).shuffled(0..9).join(",")).to(eq("7,3,8,9,5,6,4,1,0,2"))
+  }
+
+  suite.it("adds, removes and keeps many values of every set") { _ctx =>
+    expected := [1_i64, 4, 5, 6, 8, 0]
+    expect(exercise(HashSet.from([7_i64]))).to(eq(expected))
+    expect(exercise(TreeSet.from([7_i64]))).to(eq(expected))
+    expect(exercise(BitSet.new())).to(eq(expected))
+    bits := BitSet.from([1_i64, 2, 200])
+    expect(bits.filter(is_even).to_array()).to(eq([2_i64, 200]))
+    expect(bits.len()).to(eq(3))
+  }
+
+  suite.it("filters a deque in place, also over the end of its buffer") { _ctx =>
+    line: Deque i64 := Deque.with_capacity(4)
+    for n in 1..4_i64 { line.push_back(n) }
+    line.pop_front()
+    line.pop_front()
+    line.push_back(5)
+    line.push_back(6)
+    line.retain(is_even)
+    expect(line.to_array()).to(eq([4_i64, 6]))
+    gaps: Deque (?i64) := Deque.from([1_i64, nil, 2])
+    gaps.retain { n => n != 1 }
+    expect(gaps.len()).to(eq(2))
+  }
+
+  suite.it("gives every kind of map its filter, map_values and set_all") { _ctx =>
+    hashed: HashMap String i64 := HashMap.new()
+    ordered: OrderedMap String i64 := OrderedMap.new()
+    tree: TreeMap String i64 := TreeMap.new()
+    fill(hashed)
+    fill(ordered)
+    fill(tree)
+    expect(hashed.len()).to(eq(3))
+    expect(`${ordered}`).to(eq("{b: 2, c: 3, a: 1}"))
+    expect(`${tree}`).to(eq("{a: 1, b: 2, c: 3}"))
+    expect(`${ordered.filter { entry => entry.value > 1 }}`).to(eq("{b: 2, c: 3}"))
+    expect(`${tree.filter { entry => entry.key != "b" }}`).to(eq("{a: 1, c: 3}"))
+    expect(`${ordered.map_values { n => n * 1.5 }}`).to(eq("{b: 3.0, c: 4.5, a: 1.5}"))
+    expect(`${tree.map_values { n => "x".len_bytes() + n }}`).to(eq("{a: 2, b: 3, c: 4}"))
+    sorted: PersistentSortedMap String i64 := PersistentSortedMap.new()
+    for entry in tree { sorted = sorted.set(entry.key, entry.value) }
+    expect(`${sorted.filter { entry => entry.value != 3 }}`).to(eq("{a: 1, b: 2}"))
+    expect(`${sorted.map_values { n => n > 1 }}`).to(eq("{a: false, b: true, c: true}"))
+    expect([ordered.len(), tree.len(), sorted.len()]).to(eq([3_i64, 3, 3]))
+  }
+}

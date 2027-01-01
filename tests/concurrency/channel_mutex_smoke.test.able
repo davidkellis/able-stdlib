@@ -7,7 +7,7 @@ import able.concurrency.{with_lock}
 
 fn assert(condition: bool, message: String) -> void {
   if condition { return }
-  raise RaisedText { message: message }
+  raise Failure { message: message }
 }
 
 fn check_channel_iteration() -> void {
@@ -41,10 +41,4 @@ fn check_mutex_helpers() -> void {
 describe("channel mutex basics") { suite =>
   suite.it("channel iteration") { _ => check_channel_iteration() }
   suite.it("mutex helpers") { _ => check_mutex_helpers() }
-}
-
-struct RaisedText { message: String }
-impl Error for RaisedText {
-  fn message(self: Self) -> String { self.message }
-  fn cause(self: Self) -> ?Error { nil }
 }

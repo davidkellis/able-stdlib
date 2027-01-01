@@ -103,7 +103,8 @@ methods Array T {
 ## In-place editing and searching. Positions are zero-based; an index out
 ## of range is an IndexError, never a silent no-op.
 methods Array T {
-  ## Reverses the order of the elements in place. O(n).
+  ## Reverses the order of the elements in place. O(n). `reversed` gives a
+  ## new array.
   fn reverse(self: Self) -> void {
     lo := 0
     hi := self.len() - 1
@@ -190,7 +191,7 @@ methods Array T {
   }
 
   ## Keeps only the elements for which `predicate` is true, in order,
-  ## in place. O(n).
+  ## in place. O(n). `filter` gives a new array.
   fn retain(self: Self, predicate: T -> bool) -> void {
     count := self.len()
     kept := 0

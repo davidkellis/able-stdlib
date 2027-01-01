@@ -2,6 +2,7 @@ package random
 
 import able.collections.array.{Array}
 import able.core.interfaces.{Default}
+import able.core.iteration.{Iterable}
 import able.core.errors.{RangeError}
 
 prelude java {
@@ -163,6 +164,13 @@ methods Random {
       }
       idx = idx - 1
     }
+  }
+
+  ## The values in a new array, shuffled as `shuffle` does. O(n).
+  fn shuffled<T>(self: Self, values: Iterable T) -> Array T {
+    result := values.to_array()
+    self.shuffle(result)
+    result
   }
 
   ## A uniformly chosen element, or nil when `values` is empty. O(1).

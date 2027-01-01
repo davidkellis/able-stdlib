@@ -12,22 +12,22 @@ fn ordinary_count(it: Iterator Grapheme) -> i64 {
 }
 
 fn verify(text: String, expected: Array String) -> void {
-  if text.len_graphemes() != expected.size() { raise RaisedText { message: "grapheme count" } }
+  if text.len_graphemes() != expected.size() { raise Failure { message: "grapheme count" } }
   pieces := text.split("")
-  if pieces.size() != expected.size() { raise RaisedText { message: "empty split count" } }
+  if pieces.size() != expected.size() { raise Failure { message: "empty split count" } }
   it := text.graphemes() as SizedIterator Grapheme
   index := 0
   for part in it {
-    if part.as_string() != expected.read_slot(index) { raise RaisedText { message: "grapheme boundary" } }
-    if pieces.read_slot(index) != part.as_string() { raise RaisedText { message: "empty split boundary" } }
+    if part.as_string() != expected.read_slot(index) { raise Failure { message: "grapheme boundary" } }
+    if pieces.read_slot(index) != part.as_string() { raise Failure { message: "empty split boundary" } }
     index = index + 1
     remaining := expected.size() - index
-    if it.size() != remaining || it.size() != remaining { raise RaisedText { message: "size consumed iterator" } }
+    if it.size() != remaining || it.size() != remaining { raise Failure { message: "size consumed iterator" } }
   }
-  if it.size() != 0 { raise RaisedText { message: "exhausted size" } }
+  if it.size() != 0 { raise Failure { message: "exhausted size" } }
   it.close()
-  if it.size() != 0 { raise RaisedText { message: "closed size" } }
-  if ordinary_count(text.graphemes() as SizedIterator Grapheme) != expected.size() { raise RaisedText { message: "base conversion" } }
+  if it.size() != 0 { raise Failure { message: "closed size" } }
+  if ordinary_count(text.graphemes() as SizedIterator Grapheme) != expected.size() { raise Failure { message: "base conversion" } }
 }
 
 describe("graphemes") { suite =>
@@ -36,10 +36,4 @@ describe("graphemes") { suite =>
   suite.it("joins Hangul parts") { _ => verify("\u{1100}\u{1161}\u{11A8}", ["\u{1100}\u{1161}\u{11A8}"]) }
   suite.it("keeps a line end whole") { _ => verify("\r\nx", ["\r\n", "x"]) }
   suite.it("finds none in an empty text") { _ => verify("", []) }
-}
-
-struct RaisedText { message: String }
-impl Error for RaisedText {
-  fn message(self: Self) -> String { self.message }
-  fn cause(self: Self) -> ?Error { nil }
 }

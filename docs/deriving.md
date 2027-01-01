@@ -63,7 +63,7 @@ interface FromWords for T { fn from_words(words: Array String) -> !Self }
 ## What one word can be read as.
 interface Word for T { fn from_word(word: ?String) -> !Self }
 impl Word for String {
-  fn from_word(word: ?String) -> !String { word match { case nil => RangeError { message: "a word is missing" }, case text: String => text } }
+  fn from_word(word: ?String) -> !String { word match { case nil => Failure { message: "a word is missing" }, case text: String => text } }
 }
 impl Word for ?T where T: Word {
   fn from_word(word: ?String) -> !(?T) { if word == nil { nil } else { T.from_word(word) } }

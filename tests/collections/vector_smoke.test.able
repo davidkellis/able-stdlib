@@ -6,13 +6,13 @@ import able.core.iteration.{IteratorEnd}
 
 fn assert(condition: bool, message: String) -> void {
   if condition { return }
-  raise RaisedText { message: message }
+  raise Failure { message: message }
 }
 
 fn expect_i32(value: ?i32, expected: i32, message: String) -> void {
   value match {
     case actual: i32 => assert(actual == expected, message),
-    case nil => { raise RaisedText { message: message } }
+    case nil => { raise Failure { message: message } }
   }
 }
 
@@ -31,11 +31,11 @@ fn check_push_and_indexing() -> void {
 
   vec.get(-1) match {
     case nil => {},
-    case _ => { raise RaisedText { message: "negative indices should return nil" } }
+    case _ => { raise Failure { message: "negative indices should return nil" } }
   }
   vec.get(99) match {
     case nil => {},
-    case _ => { raise RaisedText { message: "out-of-bounds indices should return nil" } }
+    case _ => { raise Failure { message: "out-of-bounds indices should return nil" } }
   }
 }
 
@@ -64,7 +64,7 @@ fn check_pop_and_tail_rebalancing() -> void {
   assert(vec.len() == 40, "push should place all values across multiple chunks")
   expect_i32(vec.last(), 39, "last should reflect the final pushed value")
 
-  popped := vec.pop() or { raise RaisedText { message: "pop should return the last element" } }
+  popped := vec.pop() or { raise Failure { message: "pop should return the last element" } }
   assert(popped.value == 39, "pop should return the last element")
   vec = popped.rest.without_last()
   assert(vec.len() == 38, "pop should remove items from the tail")
@@ -103,10 +103,4 @@ describe("vector basics") { suite =>
   suite.it("set and persistence") { _ => check_set_and_persistence() }
   suite.it("pop and tail rebalancing") { _ => check_pop_and_tail_rebalancing() }
   suite.it("iteration") { _ => check_iteration() }
-}
-
-struct RaisedText { message: String }
-impl Error for RaisedText {
-  fn message(self: Self) -> String { self.message }
-  fn cause(self: Self) -> ?Error { nil }
 }

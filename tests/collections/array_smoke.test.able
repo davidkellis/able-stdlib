@@ -9,7 +9,7 @@ import able.core.interfaces.{Error, Index, IndexMut}
 
 fn assert(condition: bool, message: String) -> void {
   if condition { return }
-  raise RaisedText { message: message }
+  raise Failure { message: message }
 }
 
 fn double(value: i32) -> i32 { value * 2 }
@@ -26,37 +26,37 @@ fn check_basic_ops() -> void {
   idx0: i32 = 0
   arr.get(idx0) match {
     case value: i32 => assert(value == 1, "get should return first element"),
-    case nil => { raise RaisedText { message: "expected value at index 0" } }
+    case nil => { raise Failure { message: "expected value at index 0" } }
   }
 
   idx_out: i32 = 5
   arr.get(idx_out) match {
     case nil => {},
-    case _ => { raise RaisedText { message: "get should return nil for out-of-bounds index" } }
+    case _ => { raise Failure { message: "get should return nil for out-of-bounds index" } }
   }
 
   arr.set(idx_out, 9) match {
     case _: IndexError => {},
-    case void => { raise RaisedText { message: "set should return IndexError when out of bounds" } },
+    case void => { raise Failure { message: "set should return IndexError when out of bounds" } },
     case e: Error => { raise e }
   }
 
   idx1: i32 = 1
   arr.set(idx1, 7) match {
     case void => {},
-    case _: IndexError => { raise RaisedText { message: "set within bounds should return void" } },
+    case _: IndexError => { raise Failure { message: "set within bounds should return void" } },
     case e: Error => { raise e }
   }
 
   arr.get(idx1) match {
     case value: i32 => assert(value == 7, "set should write updated value"),
-    case nil => { raise RaisedText { message: "expected value at index 1 after set" } }
+    case nil => { raise Failure { message: "expected value at index 1 after set" } }
   }
 
   popped := arr.pop()
   popped match {
     case value: i32 => assert(value == 7, "pop should return last element"),
-    case nil => { raise RaisedText { message: "pop should return value when not empty" } }
+    case nil => { raise Failure { message: "pop should return value when not empty" } }
   }
   arr.pop()
   assert(arr.size() == 0, "pop should shrink size")
@@ -65,7 +65,7 @@ fn check_basic_ops() -> void {
   assert(arr.size() == 0, "clear should empty the array")
   arr.pop() match {
     case nil => {},
-    case _ => { raise RaisedText { message: "pop on empty array should return nil" } }
+    case _ => { raise Failure { message: "pop on empty array should return nil" } }
   }
 }
 
@@ -75,11 +75,11 @@ fn check_first_last_and_empty() -> void {
 
   arr.first() match {
     case nil => {},
-    case _ => { raise RaisedText { message: "first should be nil on an empty array" } }
+    case _ => { raise Failure { message: "first should be nil on an empty array" } }
   }
   arr.last() match {
     case nil => {},
-    case _ => { raise RaisedText { message: "last should be nil on an empty array" } }
+    case _ => { raise Failure { message: "last should be nil on an empty array" } }
   }
 
   arr.push(3)
@@ -88,11 +88,11 @@ fn check_first_last_and_empty() -> void {
 
   arr.first() match {
     case value: i32 => assert(value == 3, "first should return the first element"),
-    case nil => { raise RaisedText { message: "expected first to return a value" } }
+    case nil => { raise Failure { message: "expected first to return a value" } }
   }
   arr.last() match {
     case value: i32 => assert(value == 4, "last should return the last element"),
-    case nil => { raise RaisedText { message: "expected last to return a value" } }
+    case nil => { raise Failure { message: "expected last to return a value" } }
   }
 
   arr.clear()
@@ -131,14 +131,14 @@ fn check_map_and_filter() -> void {
   first: i32 = 0
   doubled.get(first) match {
     case value: i32 => assert(value == 2, "map should apply the transform in order"),
-    case nil => { raise RaisedText { message: "expected mapped value at index 0" } }
+    case nil => { raise Failure { message: "expected mapped value at index 0" } }
   }
 
   even := values.filter(is_even)
   assert(even.size() == 1, "filter should keep only matching elements")
   even.get(first) match {
     case value: i32 => assert(value == 2, "filter should retain matching values"),
-    case nil => { raise RaisedText { message: "expected filtered value at index 0" } }
+    case nil => { raise Failure { message: "expected filtered value at index 0" } }
   }
 }
 
@@ -154,7 +154,7 @@ fn check_slice() -> void {
       part.write_slot(0, 99)
       assert(values.read_slot(1) == 20, "slice storage should not alias its source")
     },
-    case _: IndexError => { raise RaisedText { message: "valid slice should not return IndexError" } },
+    case _: IndexError => { raise Failure { message: "valid slice should not return IndexError" } },
     case e: Error => { raise e }
   }
 
@@ -163,18 +163,18 @@ fn check_slice() -> void {
       assert(empty.size() == 0, "empty slice should have no values")
       assert(empty.capacity() == 0, "empty slice should have zero capacity")
     },
-    case _: IndexError => { raise RaisedText { message: "empty slice should not return IndexError" } },
+    case _: IndexError => { raise Failure { message: "empty slice should not return IndexError" } },
     case e: Error => { raise e }
   }
 
   values.slice(3, 2) match {
     case _: IndexError => {},
-    case _: Array i32 => { raise RaisedText { message: "reversed slice bounds should return IndexError" } },
+    case _: Array i32 => { raise Failure { message: "reversed slice bounds should return IndexError" } },
     case e: Error => { raise e }
   }
   values.slice(0, 5) match {
     case _: IndexError => {},
-    case _: Array i32 => { raise RaisedText { message: "out-of-range slice end should return IndexError" } },
+    case _: Array i32 => { raise Failure { message: "out-of-range slice end should return IndexError" } },
     case e: Error => { raise e }
   }
 }
@@ -183,7 +183,7 @@ fn check_completion_results() -> !void {
   values: Array ?i32 := [7]
   values.set(0, nil)!
   assert(values.set(0, nil) == void, "set(nil) should complete with void")
-  values.set(0, nil) or { raise RaisedText { message: "successful set should skip its handler" } }
+  values.set(0, nil) or { raise Failure { message: "successful set should skip its handler" } }
   flags := [true]
   assert(flags.set(0, false) == void, "set(false) should complete with void")
   assert(flags.get(0) == false, "set should preserve the false element")
@@ -191,7 +191,7 @@ fn check_completion_results() -> !void {
   assert(assigned == nil, "indexed assignment should preserve its nil RHS")
   values.set(99, nil) match {
     case err: IndexError => assert(err.index == 99, "set should preserve bounds payload"),
-    case _ => { raise RaisedText { message: "out-of-range set should return IndexError" } }
+    case _ => { raise Failure { message: "out-of-range set should return IndexError" } }
   }
   void
 }
@@ -203,10 +203,4 @@ describe("array basics") { suite =>
   suite.it("map and filter") { _ => check_map_and_filter() }
   suite.it("slice") { _ => check_slice() }
   suite.it("completion results") { _ => check_completion_results() or { err => raise err } }
-}
-
-struct RaisedText { message: String }
-impl Error for RaisedText {
-  fn message(self: Self) -> String { self.message }
-  fn cause(self: Self) -> ?Error { nil }
 }

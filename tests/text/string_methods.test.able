@@ -56,17 +56,17 @@ describe("String methods") { suite =>
     expect(chars.size()).to(eq(3))
     chars.next() match {
       case value: char => expect(value).to(eq('a')),
-      case _: IteratorEnd => { raise RaisedText { message: "missing ASCII scalar" } }
+      case _: IteratorEnd => { raise Failure { message: "missing ASCII scalar" } }
     }
     chars.next() match {
       case value: char => expect(value).to(eq('😀')),
-      case _: IteratorEnd => { raise RaisedText { message: "missing supplementary scalar" } }
+      case _: IteratorEnd => { raise Failure { message: "missing supplementary scalar" } }
     }
     expect(chars.size()).to(eq(1))
     expect(other.size()).to(eq(3))
     chars.next() match {
       case value: char => expect(value).to(eq('é')),
-      case _: IteratorEnd => { raise RaisedText { message: "missing BMP scalar" } }
+      case _: IteratorEnd => { raise Failure { message: "missing BMP scalar" } }
     }
     expect(chars.size()).to(eq(0))
     other.close()
@@ -74,7 +74,7 @@ describe("String methods") { suite =>
     expect(other.size()).to(eq(0))
     other.next() match {
       case _: IteratorEnd => {},
-      case _: char => { raise RaisedText { message: "closed iterator returned a scalar" } }
+      case _: char => { raise Failure { message: "closed iterator returned a scalar" } }
     }
   }
 
@@ -90,10 +90,4 @@ describe("String methods") { suite =>
     filtered := value.filter(fn(ch: char) -> bool { ch != 'b' })
     expect(filtered).to(eq("aC"))
   }
-}
-
-struct RaisedText { message: String }
-impl Error for RaisedText {
-  fn message(self: Self) -> String { self.message }
-  fn cause(self: Self) -> ?Error { nil }
 }

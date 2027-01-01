@@ -1,0 +1,74 @@
+package time_day_specs
+
+import able.cli.{CliCommand}
+import able.collections.array
+import able.encoding.csv
+import able.spec.*
+import able.time.{Date, DateTime, Duration, IsoWeek, TimeError}
+import able.time.zone.{TimeZone, ZonedDateTime}
+
+fn day(text: String) -> Date { Date.parse(text)!! }
+
+describe("Date") { suite =>
+  suite.it("counts in days") { _ctx =>
+    expect(day("2027-01-01") - day("2026-12-01")).to(eq(31_i64))
+    expect(day("2026-12-01") - day("2027-01-01")).to(eq(-31_i64))
+    expect(day("2028-02-28") + 2).to(eq(day("2028-03-01")))
+    expect(day("2027-03-01") - 1).to(eq(day("2027-02-28")))
+    week := 7
+    expect(day("2026-12-30") + week).to(eq(day("2027-01-06")))
+  }
+
+  suite.it("knows today") { _ctx =>
+    before := TimeZone.local().now().to_date()
+    today := Date.today()
+    after := TimeZone.local().now().to_date()
+    expect(today == before || today == after).to(be_truthy())
+    expect(TimeZone.fixed(Duration.from_hours(14))!.now().to_date() - TimeZone.fixed(Duration.from_hours(-10))!.now().to_date()).to(eq(1_i64))
+  }
+
+  suite.it("has the week of ISO 8601") { _ctx =>
+    ## The turns of the year for which the standard's rule is usually shown.
+    weeks := #{
+      "1977-01-01": "1976-W53", "1977-01-02": "1976-W53", "1977-12-31": "1977-W52", "1978-01-01": "1977-W52",
+      "1978-01-02": "1978-W01", "1978-12-31": "1978-W52", "1979-01-01": "1979-W01", "1979-12-30": "1979-W52",
+      "1979-12-31": "1980-W01", "1980-12-28": "1980-W52", "1980-12-29": "1981-W01", "1981-12-31": "1981-W53",
+      "1982-01-03": "1981-W53"
+    }
+    for { key, value } in weeks { expect(`${key} ${day(key).iso_week()}`).to(eq(`${key} ${value}`)) }
+    expect(day("2027-01-01").format("%G-W%V-%u")).to(eq("2026-W53-5"))
+    expect(day("2027-01-05").format("week %-V")).to(eq("week 1"))
+    expect(IsoWeek { year: 2026, week: 53 }.first_day()).to(eq(day("2026-12-28")))
+    expect(IsoWeek { year: 2027, week: 1 }.first_day()).to(eq(day("2027-01-04")))
+    expect(day("2026-12-31").iso_week() < day("2027-01-04").iso_week()).to(be_truthy())
+    for date in day("2019-12-01").through(day("2021-02-01")) {
+      begins := date.iso_week().first_day()
+      expect(date - begins).to(eq((date.weekday() - 1) as i64))
+    }
+  }
+
+  suite.it("writes the week but does not read it") { _ctx =>
+    said := do { DateTime.parse("2026-53", "%G-%V") match { case _ => "read" } } rescue { case error: TimeError => error.message() }
+    expect(said).to(eq("time pattern \"%G-%V\": %G can be written but not read"))
+  }
+}
+
+describe("parse as a function value") { suite =>
+  suite.it("serves for the options of a command line") { _ctx =>
+    report := CliCommand.new("report", "Prints a day.")
+    since := report.option("--since DAY", "the first day", Date.parse)
+    at := report.option("--at TIME", "the moment", DateTime.parse)
+    args := report.parse(["--since", "2026-12-30", "--at", "2026-12-30T10:00:00Z"])!
+    expect(args.get(since)).to(eq(day("2026-12-30")))
+    expect(args.get(at)).to(eq(DateTime.date(2026, 12, 30)!.at_time(10, 0)!))
+    expect(report.parse(["--since", "30.12."]) match { case error: Error => error.message(), case _ => "" }).to(match_regex("30\\.12\\."))
+  }
+
+  suite.it("serves for everything that maps texts") { _ctx =>
+    expect(["2026-12-30", "2026-12-31"].try_map(Date.parse)!).to(eq([day("2026-12-30"), day("2026-12-31")]))
+    expect(["2026-07-14T09:00:00+02:00"].try_map(ZonedDateTime.parse)![0]!.to_date()).to(eq(day("2026-07-14")))
+    expect(["a,b\n1,2\n"].try_map(csv.parse)![0]!.rows.len()).to(eq(2))
+    ## With a pattern there are two texts to give.
+    expect(Date.parse("30/12/2026", "%d/%m/%Y")!).to(eq(day("2026-12-30")))
+  }
+}

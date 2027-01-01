@@ -18,6 +18,7 @@ import able.json.{FromJson, JsonValue, ToJson}
 import able.kernel.{Array}
 import able.text.string.{String}
 import able.time.{
+  Date, ParsedTime,
   DateTime, Duration, SystemTime, TimeError, civil_from_unix, days_from_civil, days_in_month, format_time,
   iso8601_text, offset_text, parse_iso8601_local, parse_time, NANOS_PER_SECOND, SECS_PER_DAY
 }
@@ -315,6 +316,11 @@ methods TimeZone {
   }
 }
 
+private fn at_offset(text: String, parsed: ParsedTime) -> !ZonedDateTime {
+  offset_secs := parsed.offset_secs or { return TimeError { message: `"${text}" has no offset from UTC` } }
+  ZonedDateTime { local: parsed.local, offset_secs, zone: TimeZone.fixed(Duration.from_secs(offset_secs))! }
+}
+
 private fn zoned(second: i64, nanos: i64, zone: TimeZone) -> ZonedDateTime {
   offset_secs := zone.span_at(second).offset
   ZonedDateTime { local: civil_from_unix(second + offset_secs, nanos), offset_secs, zone }
@@ -333,20 +339,18 @@ struct ZonedDateTime {
 }
 
 methods ZonedDateTime {
-  ## The date and time in `text`: ISO 8601 with `Z` or an offset
-  ## ("2026-07-14T09:00:00+02:00"), or what `pattern` describes, which then has
-  ## `%z`, `%:z` or `%Z`. Its zone is the fixed offset of the text, since an
-  ## offset does not tell the region; `in_zone` gives it another. For text
-  ## without an offset use `zone.at(DateTime.parse(text, pattern)!)`. Returns
+  ## The date and time in `text`, ISO 8601 with `Z` or an offset
+  ## ("2026-07-14T09:00:00+02:00"). Its zone is the fixed offset of the text,
+  ## since an offset does not tell the region; `in_zone` gives it another. For
+  ## text without an offset use `zone.at(DateTime.parse(text)!)`. Returns
   ## TimeError for other text.
-  fn parse(text: String, pattern: ?String) -> !ZonedDateTime {
-    parsed := pattern match {
-      case nil => parse_iso8601_local(text)!,
-      case described: String => parse_time(text, described)!
-    }
-    offset_secs := parsed.offset_secs or { return TimeError { message: `"${text}" has no offset from UTC` } }
-    ZonedDateTime { local: parsed.local, offset_secs, zone: TimeZone.fixed(Duration.from_secs(offset_secs))! }
-  }
+  fn parse(text: String) -> !ZonedDateTime { at_offset(text, parse_iso8601_local(text)!) }
+
+  ## The same for text as `pattern` describes it, which has `%z`, `%:z` or `%Z`.
+  fn parse(text: String, pattern: String) -> !ZonedDateTime { at_offset(text, parse_time(text, pattern)!) }
+
+  ## The day that the clocks of the zone show.
+  fn to_date(self: Self) -> Date { self.local.to_date() }
 
   ## Whole seconds since the epoch, for any year.
   fn unix_secs(self: Self) -> i64 { self.local.unix_secs() - self.offset_secs }

@@ -13,6 +13,7 @@ object with a key for each field.
 ```able
 import able.json
 import able.json.{FromJson, ToJson}
+import able.text.string
 
 struct Address { street: String, city: String }
 struct User { id: i64, name: String, active: bool, email: ?String, address: Address, tags: Array String }

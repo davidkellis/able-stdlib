@@ -107,7 +107,7 @@ methods Link {
     while missing > 0 {
       if self.start == self.end && missing >= INPUT {
         most := if missing > 65536 { 65536_i64 } else { missing }
-        bytes := self.arrive { => self.stream.read(most) }!
+        bytes := self.arrive { => self.stream.read_chunk(most) }!
         if bytes.is_empty() { return self.lost(nil) }
         out.push_all(bytes)
         missing = missing - bytes.len()

@@ -1,8 +1,7 @@
 package net
 
-import able.kernel.{Array, __able_String_from_builtin}
-import able.collections.array
-import able.text.string.{String}
+import able.kernel.{Array}
+import able.io.{Close, Reader, Writer}
 import able.time.{Duration}
 
 ## Which halves of a connection `TcpStream.shutdown` closes.
@@ -14,22 +13,20 @@ union Shutdown = ShutdownRead | ShutdownWrite | ShutdownBoth
 ## A connection that carries bytes both ways: a TcpStream, or a TlsStream when
 ## they travel encrypted. Code that takes a NetStream works with both.
 ##
+## It is an io.Reader and an io.Writer, so lines, buffers, compression and JSON
+## work on it: `BufferedReader.wrap(stream).lines()`. Reading waits until at
+## least one byte arrives and then gives what is there; the end comes when the
+## peer closes its side. A read fails with `TimedOut` when a read timeout is set
+## and expires. Writes are sent at once, so `flush` does nothing.
+##
 ## One task may read while another writes; concurrent reads (or writes) from
 ## two tasks interleave unpredictably.
-interface NetStream for Self {
-  ## Up to `max_bytes` bytes, waiting until at least one arrives. An empty
-  ## array means the peer closed its side (end of stream). Fails with
-  ## `TimedOut` when a read timeout is set and expires. O(max_bytes) space.
-  fn read(self: Self, max_bytes: i64) -> !Array u8
-
+interface NetStream for Self : Reader + Writer + Close {
   ## Reads into the first slots of a nonempty buffer. Returns the number
   ## written, or zero at end of stream. The length and remaining slots are
   ## unchanged. Keep exclusive access to the buffer until the call returns.
   ## Uses the same timeout as read.
   fn read_into(self: Self, buffer: Array u8) -> !i64
-
-  ## Writes all of `bytes`, waiting while the send buffer is full.
-  fn write(self: Self, bytes: Array u8) -> !void
 
   ## Writes the bytes in [start, end) without constructing a slice.
   ## Keep the array unchanged until the call returns.
@@ -51,31 +48,4 @@ interface NetStream for Self {
 
   ## The remote end's address.
   fn peer_addr(self: Self) -> SocketAddr
-
-  ## Closes the connection. A task blocked reading it fails with `Closed`.
-  fn close(self: Self) -> !void
-
-  ## Everything until the peer closes its side. O(n).
-  fn read_to_end(self: Self) -> !Array u8 {
-    out: Array u8 := Array.new()
-    loop {
-      chunk := self.read(16384)!
-      if chunk.is_empty() { break }
-      out.push_all(chunk)
-    }
-    out
-  }
-
-  ## Everything until the peer closes its side, as UTF-8 text. Fails with
-  ## `InvalidInput` for bytes that are not UTF-8. O(n).
-  fn read_to_string(self: Self) -> !String {
-    bytes := self.read_to_end()!
-    String.from_bytes(bytes) match {
-      case text: String => text,
-      case _ => invalid_input("received bytes are not valid UTF-8")
-    }
-  }
-
-  ## Writes `text` as UTF-8.
-  fn write_string(self: Self, text: String) -> !void { self.write(__able_String_from_builtin(text)) }
 }

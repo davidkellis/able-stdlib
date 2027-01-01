@@ -104,6 +104,9 @@ fn main() -> !void {
   tax := (net * Decimal.new(19, 2)).round(2, HalfUp)
   print(`${net} + ${tax} = ${net + tax}`)
   print((net + tax).format("total %,10.2f EUR"))
+
+  ## 1000 at 3.5 % a year, after five years.
+  print((Decimal.parse("1.035")!.pow(5) * 1000).round(2))
 }
 ```
 
@@ -112,12 +115,13 @@ fn main() -> !void {
 0.3
 59.97 + 11.39 = 71.36
 total      71.36 EUR
+1187.69
 ```
 
 `Decimal.new(19, 2)` is 19 with two digits after the point, 0.19. `+`, `-`
 and `*` are exact however long the result gets, take an integer on either
-side, and so do comparisons (`balance < 0`). `sum`, `max`, `abs` and `clamp`
-work as for every number.
+side, and so do comparisons (`balance < 0`). `sum`, `max`, `abs`, `clamp` and
+`pow` work as for every number; `pow` multiplies exactly, so the digits add up.
 
 There is no `/`, because most quotients never end. `div` and `round` say how
 many digits to keep, and round half to even unless told otherwise:
@@ -159,7 +163,7 @@ invalid Decimal literal: "1,50"
 - Coefficients up to an `i64` are computed without a BigInt.
 
 `BigInt` and `BigUint` have `+`, `-`, `*` and `%`; `div_mod` gives the quotient
-and the remainder of a division, `pow(3)` a power, and `pow_mod` of a `BigInt`
+and the remainder of a division, and `pow_mod` of a `BigInt`
 the remainder of a large power.
 
 ## Fractions (`able.numbers.rational`)

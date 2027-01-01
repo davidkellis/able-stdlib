@@ -54,6 +54,9 @@ fn main() -> !void {
 - What can fail returns `!T`: pass the error on with `!`, or handle it with
   `or` and `match`. What can be absent is `?T`. A mistake in the program
   itself (a negative repeat count) raises.
+- `Failure { message: "no such city" }` is an error that is only a text. Write
+  a struct of your own with `impl Error` when callers should tell your errors
+  apart.
 - Collections, ranges and iterators share one vocabulary (`fold`, `group_by`,
   `max_by`, `sorted_by`, `try_map`, ...). `xs.lazy()` chains `map`, `filter`
   and the others without building the steps in between.

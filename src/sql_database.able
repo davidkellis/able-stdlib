@@ -4,7 +4,7 @@ import able.collections.array
 import able.concurrency.{despite_cancellation}
 import able.core.interfaces.{Default, Error}
 import able.core.iteration.{Iterator, IteratorEnd}
-import able.io.{Close}
+import able.io.{Close, with_open}
 import able.io.path.{Path}
 import able.kernel.{Array}
 import able.text.string.{String}
@@ -85,8 +85,7 @@ impl Close for Database {
 ## Opens a database for `body` and closes it after:
 ## `with_database("sqlite:notes.db") { db => ... }!`.
 fn with_database<T>(url: Path | String, body: Database -> !T) -> !T {
-  db := Database.open(url)!
-  do { body(db) } ensure { db.pool.close() }
+  with_open(Database.open(url)!, body)
 }
 
 ## What a Database and a Transaction can both do. A function that takes

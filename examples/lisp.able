@@ -12,10 +12,7 @@ union Value = Nil | bool | f64 | String | Symbol | Array Value | Builtin | Closu
 
 struct Scope { names: HashMap String Value, outer: ?Scope }
 
-struct LispError { message: String }
-impl Error for LispError { fn message(self: Self) -> String { self.message } }
-
-fn fail(message: String) { LispError { message } }
+fn fail(message: String) { Failure { message } }
 
 methods Scope {
   fn child(outer: ?Scope) { Scope { names: HashMap.new(), outer } }

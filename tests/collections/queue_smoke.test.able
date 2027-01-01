@@ -7,13 +7,13 @@ import able.collections.hash_map.{HashMap}
 
 fn assert(condition: bool, message: String) -> void {
   if condition { return }
-  raise RaisedText { message: message }
+  raise Failure { message: message }
 }
 
 fn expect_i32(value: ?i32, expected: i32, message: String) -> void {
   value match {
     case actual: i32 => assert(actual == expected, message),
-    case nil => { raise RaisedText { message: message } }
+    case nil => { raise Failure { message: message } }
   }
 }
 
@@ -33,7 +33,7 @@ fn check_enqueue_dequeue() -> void {
 
   queue.dequeue() match {
     case nil => {},
-    case _ => { raise RaisedText { message: "dequeue on an empty queue should return nil" } }
+    case _ => { raise Failure { message: "dequeue on an empty queue should return nil" } }
   }
   assert(queue.is_empty(), "all items removed should leave the queue empty")
 
@@ -78,7 +78,7 @@ fn check_equality_and_hashing() -> void {
   counts.set(Queue.from([1, 2, 3]), 7)
   counts.get(queue) match {
     case found: i32 => assert(found == 7, "an equal queue should find the same map entry"),
-    case nil => { raise RaisedText { message: "an equal queue should find the same map entry" } }
+    case nil => { raise Failure { message: "an equal queue should find the same map entry" } }
   }
   queue.dequeue()
   assert(!counts.contains(queue), "a shorter queue should not find the entry")
@@ -88,10 +88,4 @@ describe("queue basics") { suite =>
   suite.it("enqueue dequeue") { _ => check_enqueue_dequeue() }
   suite.it("iteration") { _ => check_iteration() }
   suite.it("equality and hashing") { _ => check_equality_and_hashing() }
-}
-
-struct RaisedText { message: String }
-impl Error for RaisedText {
-  fn message(self: Self) -> String { self.message }
-  fn cause(self: Self) -> ?Error { nil }
 }

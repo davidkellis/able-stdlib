@@ -10,7 +10,7 @@ import able.io.temp
 
 fn assert(condition: bool, message: String) -> void {
   if condition { return }
-  raise RaisedText { message: message }
+  raise Failure { message: message }
 }
 
 describe("fs basics") { suite =>
@@ -36,10 +36,4 @@ describe("fs basics") { suite =>
       fs.remove_all(root)!!
     }
   }
-}
-
-struct RaisedText { message: String }
-impl Error for RaisedText {
-  fn message(self: Self) -> String { self.message }
-  fn cause(self: Self) -> ?Error { nil }
 }
