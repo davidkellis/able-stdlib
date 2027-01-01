@@ -231,4 +231,8 @@ if ADDRESS != "" {
       }
     }
   }
+} else {
+  describe("PostgreSQL server") { suite =>
+    suite.it_skip("needs the settings that tests/sql/server/start.sh prints") { _ => void }
+  }
 }
