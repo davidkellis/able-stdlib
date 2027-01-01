@@ -267,13 +267,7 @@ methods String {
   }
 }
 
-impl Clone for String {
-  fn clone(self: Self) -> String {
-    self
-  }
-}
-
-## `Default for String` (the empty string) is kernel-provided (spec 14.1.7).
+## `Default` (the empty string) and `Clone` for String are kernel-provided (spec 14.1.2).
 
 impl Extend char for String {
   fn extend(self: Self, value: char) -> Self {
