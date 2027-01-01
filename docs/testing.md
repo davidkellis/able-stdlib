@@ -161,6 +161,51 @@ describe("the page") { suite =>
 `ABLE_UPDATE_SNAPSHOTS=1 able test` writes these files. Look at what changed
 before you commit them.
 
+## Replacing what other code calls
+
+`replace` lets the code under test call something else than it does in
+production, also inside other packages: a fixed clock, a mail that is only
+noted. It holds to the end of its block.
+
+```able
+package reminder_test
+
+import able.spec.*
+import able.time.*
+
+struct Reminder { text: String }
+impl Display for Reminder { fn to_string(self: Self) -> String { self.text } }
+Shouted = impl Display for Reminder { fn to_string(self: Self) -> String { `${self}!` } }
+
+fn send_mail(text: String) -> void { print(`mailing ${text}`) }
+fn remind(what: Reminder) -> void { send_mail(`${SystemTime.now()} ${what}`) }
+
+describe("remind") { suite =>
+  suite.it("mails the time and the text") { _ =>
+    sent: Array String := []
+    replace SystemTime.now with { => SystemTime.unix_epoch() }
+    replace send_mail with { text => sent.push(text) }
+    replace impl Display for Reminder with Shouted
+    remind(Reminder { text: "tea" })
+    expect(sent).to(eq(["1970-01-01T00:00:00Z tea!"]))
+  }
+}
+```
+
+- The replacement is a lambda or the name of a function; for `replace impl` it
+  is a named implementation. A generic function needs a named one with the
+  same signature.
+- Inside a replacement the replaced function is the original, as `${self}` is
+  above: `replace price with { n => price(n) + 1 }`.
+- A task keeps the replacements that held at its `spawn`. Examples that run at
+  the same time (`--parallel`) do not see each other's.
+- `replace` exists only in test files. The implementations of the language for
+  numbers, Strings and arrays, and functions the compiler provides, such as
+  `print`, cannot be replaced.
+
+A function that receives its clock or its mailer as a parameter needs none of
+this; prefer that in new code.
+
 ## Before, after, and choosing tests
 
 ```able
