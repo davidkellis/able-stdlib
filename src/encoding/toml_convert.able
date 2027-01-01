@@ -8,6 +8,8 @@ import able.collections.persistent_sorted_map.{PersistentSortedMap}
 import able.collections.tree_map.{TreeMap}
 import able.core.interfaces.{Eq, Error, Hash, Ord}
 import able.core.iteration.{Iterable}
+import able.core.errors.{Failure}
+import able.encoding.data_member.{DataArray, DataMember, DataNumber, DataText, alternatives, member_text}
 import able.encoding.data_path.{DataKey}
 import able.kernel.{Array, HashMap}
 import able.numbers.decimal.{Decimal}
@@ -48,6 +50,46 @@ derive rule ToToml for struct T where each field: TomlField {
   }
 }
 
+## A value of a union by what it holds: a struct with fields under its name,
+## `{ Circle = { r = 1.0 } }`, one without fields as its name, `"Red"`, and
+## numbers, String, bool and arrays as they are.
+derive rule ToToml for union T
+  where each member: ToToml, empty member: DataText, one member: DataText, one member: DataNumber, one member: DataArray {
+  fn to_toml(self: Self) -> TomlValue {
+    self match {
+      case each empty member => member.name,
+      case each member => member_to_toml(member.name, member.value)
+    }
+  }
+}
+
+## With `with field "type"` every value is a table that has the name in that
+## field: `{ type = "Circle", r = 1.0 }`.
+derive rule ToToml for union T with field kind where each member: ToToml {
+  fn to_toml(self: Self) -> TomlValue {
+    self match {
+      case each empty member => TomlTable.new().with(kind, member.name),
+      case each member => table_with_kind(kind, member.name, member.value.to_toml())
+    }
+  }
+}
+
+private fn member_to_toml<M: ToToml + DataMember>(name: String, value: M) -> TomlValue {
+  if M.plain_kind() == nil { TomlTable.new().with(name, value) } else { value.to_toml() }
+}
+
+private fn table_with_kind(kind: String, name: String, toml: TomlValue) -> TomlValue {
+  toml match {
+    case TomlTable { entries } => {
+      if entries.contains(kind) { raise Failure { message: `the TOML of ${name} has a field "${kind}" itself` } }
+      table := TomlTable.new().with(kind, name)
+      for entry in entries { table.entries.set(entry.key, entry.value) }
+      table
+    },
+    case _ => { raise Failure { message: `the TOML of ${name} is no table, so it cannot have the field "${kind}"` } }
+  }
+}
+
 ## What can be read from TOML. `derive FromToml for Point` reads each field from
 ## the key of its name; by hand:
 ##
@@ -81,6 +123,86 @@ derive rule FromToml for struct T {
     }
   }
 }
+
+## What `derive ToToml` writes for the same union.
+derive rule FromToml for union T
+  where each member: FromToml, empty member: DataText, one member: DataText, one member: DataNumber, one member: DataArray {
+  fn from_toml(toml: TomlValue) -> !T {
+    each empty member in T { if is_text(toml, member.name) { return member.value } }
+    each member in T {
+      if holds_member<member.Type>(toml, member.name) {
+        return read_member<member.Type>(toml, member.name) match { case value: member.Type => value, case error: Error => error }
+      }
+    }
+    known: Array String := []
+    each empty member in T { known.push(quoted(member.name)) }
+    each member in T { known.push(member_text<member.Type>(`{ ${member.name} = ... }`)) }
+    unknown_member(toml, known)
+  }
+
+  fn from_missing_toml() -> !T {
+    each member in T {
+      member.Type.from_missing_toml() match { case value: member.Type => { return value }, case _ => {} }
+    }
+    value_error("missing")
+  }
+}
+
+derive rule FromToml for union T with field kind where each member: FromToml {
+  fn from_toml(toml: TomlValue) -> !T {
+    name := TomlTable.from_toml(toml)!.read<String>(kind)!
+    each empty member in T { if name == member.name { return member.value } }
+    each member in T {
+      if name == member.name {
+        return member.Type.from_toml(toml) match { case value: member.Type => value, case error: Error => error }
+      }
+    }
+    known: Array String := []
+    each empty member in T { known.push(quoted(member.name)) }
+    each member in T { known.push(quoted(member.name)) }
+    inside([kind], value_error(`expected ${alternatives(known)}, got ${quoted(name)}`))
+  }
+}
+
+private fn is_text(toml: TomlValue, name: String) -> bool { toml match { case text: String => text == name, case _ => false } }
+
+private fn holds_member<M: DataMember>(toml: TomlValue, name: String) -> bool {
+  if kind := M.plain_kind() { return kind == plain_kind_of(toml) }
+  toml match { case TomlTable { entries } => entries.len() == 1 && entries.contains(name), case _ => false }
+}
+
+private fn read_member<M: FromToml + DataMember>(toml: TomlValue, name: String) -> !M {
+  toml match {
+    case table: TomlTable => if M.plain_kind() == nil { table.read<M>(name) } else { M.from_toml(toml) },
+    case _ => M.from_toml(toml)
+  }
+}
+
+private fn plain_kind_of(toml: TomlValue) -> String {
+  toml match {
+    case _: bool => "a bool",
+    case _: String => "a string",
+    case _: TomlArray => "an array",
+    case _: TomlTable => "a table",
+    case _: i64 => "a number",
+    case _: f64 => "a number",
+    case _ => "a date or time"
+  }
+}
+
+private fn unknown_member(toml: TomlValue, known: Array String) -> TomlError {
+  expected := alternatives(known)
+  toml match {
+    case text: String => value_error(`expected ${expected}, got ${quoted(text)}`),
+    case TomlTable { entries } => {
+      keys := entries.keys().map { key => `${key} = ...` }.to_array()
+      value_error(`expected ${expected}, got { ${keys.join(", ")} }`)
+    },
+    case _ => mismatch(expected, toml)
+  }
+}
+
+private fn quoted(text: String) -> String { `"${text.replace("\\", "\\\\").replace("\"", "\\\"")}"` }
 
 impl FromToml for ?T where T: FromToml {
   fn from_toml(toml: TomlValue) -> !(?T) { T.from_toml(toml) }

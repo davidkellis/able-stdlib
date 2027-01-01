@@ -46,7 +46,7 @@ A key that is missing or `null` is nil for a field of type `?T`, and an error
 for any other. Keys without a field are ignored.
 
 Write the two implementations by hand when the document looks different from
-the struct, for example because its keys have other names, or for a union:
+the struct, for example because its keys have other names:
 
 ```able
 import able.json
@@ -61,47 +61,86 @@ impl FromJson for Point {
   fn from_json(json: JsonValue) -> !Point { Point { x: json.number("lon")!, y: json.number("lat")! } }
 }
 
-struct Circle { center: Point, radius: f64 }
-struct Path { points: Array Point }
-derive ToJson, FromJson for Circle
-derive ToJson, FromJson for Path
-
-union Shape = Circle | Path
-
-impl ToJson for Shape {
-  fn to_json(self: Self) -> JsonValue {
-    self match {
-      case circle: Circle => JsonObject.new().with("kind", "circle").with("shape", circle),
-      case path: Path => JsonObject.new().with("kind", "path").with("shape", path)
-    }
-  }
-}
-impl FromJson for Shape {
-  fn from_json(json: JsonValue) -> !Shape {
-    json.string("kind")! match {
-      case "circle" => json.read<Circle>("shape")!,
-      case "path" => json.read<Path>("shape")!,
-      case _ => mismatch("a circle or a path", json)
-    }
-  }
-}
-
 fn main() -> !void {
-  shapes: Array Shape := [Circle { center: Point { x: 1.0, y: 2.0 }, radius: 0.5 }, Path { points: [] }]
-  text := json.encode(shapes)!
+  text := json.encode(Point { x: 1.0, y: 2.0 })!
   print(text)
-  print(json.decode<Array Shape>(text)!.len())
+  print(json.decode<Point>(text)!.y)
 }
 ```
 
 ```
-[{"kind":"circle","shape":{"center":{"lon":1.0,"lat":2.0},"radius":0.5}},{"kind":"path","shape":{"points":[]}}]
-2
+{"lon":1.0,"lat":2.0}
+2.0
 ```
 
 A `from_json` names only its own fields; the path in an error is completed on
 the way out. It may return errors of its own type as well, which become the
 `cause` of the JsonError. `json.encode_pretty` indents by two spaces.
+
+## Unions
+
+`derive` writes a union by what it holds. A struct with fields stands under its
+name, one without fields is its name, and numbers, `String`, `bool`, arrays and
+nil stand as they are:
+
+```able
+import able.json
+import able.json.{FromJson, ToJson}
+
+struct Circle { r: f64 }
+struct Path { points: Array i64 }
+struct Hidden
+union Shape = Circle | Path | Hidden | i64
+derive ToJson, FromJson for Circle
+derive ToJson, FromJson for Path
+derive ToJson, FromJson for Shape
+
+fn main() -> !void {
+  shapes: Array Shape := [Circle { r: 1.0 }, Path { points: [3, 4] }, Hidden, 7]
+  text := json.encode(shapes)!
+  print(text)
+  print(json.decode<Array Shape>(text)!.len())
+  print(json.decode<Array Shape>("[{\"Circel\": {\"r\": 1}}]") match { case error: Error => error.message(), case _ => "ok" })
+}
+```
+
+```
+[{"Circle":{"r":1.0}},{"Path":{"points":[3,4]}},"Hidden",7]
+4
+$[0]: expected "Hidden", {"Circle": ...}, {"Path": ...} or a number, got {"Circel": ...}
+```
+
+The structs with fields need the derive as well; those without do not. A union
+among the members counts as its members. Two members that would look the same,
+such as `i32 | i64` or two arrays, are an error at the derive: put one of them
+in a struct of its own.
+
+Many services have a field that says what an object is. Name it after `with
+field`; names for the members stand in braces, here and in the form above:
+
+```able
+import able.json
+import able.json.{FromJson, ToJson}
+
+struct Login { user: String, admin: bool }
+struct Logout
+union Event = Login | Logout
+derive ToJson, FromJson for Login
+derive ToJson, FromJson for Event with field "type" { Login: "login", Logout: "logout" }
+
+fn main() -> !void {
+  events: Array Event := [Login { user: "ada", admin: true }, Logout]
+  print(json.encode(events)!)
+  print(json.decode<Event>("{\"user\": \"ada\", \"admin\": false, \"type\": \"login\"}")! match { case Login { user } => user, case Logout => "" })
+  print(json.decode<Event>("{\"type\": \"logn\"}") match { case error: Error => error.message(), case _ => "ok" })
+}
+```
+
+```
+[{"type":"login","user":"ada","admin":true},{"type":"logout"}]
+ada
+$.type: expected "logout" or "login", got "logn"
+```
 
 ## Documents of any shape
 
