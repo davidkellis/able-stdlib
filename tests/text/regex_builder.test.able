@@ -1,0 +1,29 @@
+import able.std
+import able.spec.*
+import able.text.regex.{Regex, RegexBuilder, RegexOptions}
+
+fn named(text: String, name: String) -> RegexBuilder {
+  RegexBuilder.literal(text).named_capture(name)!!
+}
+
+fn outcome(result: !Regex) -> String {
+  result match { case e: Error => e.message(), case _: Regex => "built" }
+}
+
+describe("RegexBuilder") { suite =>
+  suite.it("gives the captures of joined parts their names") { _ =>
+    pattern := named("a", "first").concat(named("b", "second")).build()!!
+    found := pattern.match("ab")!!
+    expect(found.group("first") or { "-" }).to(eq("a"))
+    expect(found.group("second") or { "-" }).to(eq("b"))
+  }
+
+  suite.it("refuses a pattern in which a name stands twice") { _ =>
+    joined := named("a", "u").concat(named("b", "u"))
+    expect(outcome(joined.build())).to(eq("duplicate named capture \"u\""))
+    expect(outcome(joined.build_with_options(RegexOptions.default()))).to(eq("duplicate named capture \"u\""))
+    either := named("a", "u").alternate(named("b", "v")).alternate(named("c", "v"))
+    expect(outcome(either.build())).to(eq("duplicate named capture \"v\""))
+    expect(outcome(named("a", "u").concat(named("b", "v")).build())).to(eq("built"))
+  }
+}
