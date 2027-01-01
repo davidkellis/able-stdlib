@@ -2,7 +2,7 @@ package tasks_specs
 
 import able.spec.*
 import able.collections.array.{Array}
-import able.concurrency.{EmptyTaskList, first_finished, join_all, parallel_map, pause}
+import able.concurrency.{EmptyTaskList, first_finished, await_all, parallel_map, pause}
 import able.time.{Duration}
 
 struct Boom {
@@ -24,19 +24,19 @@ fn numbers(count: i32) -> Array i32 {
   values
 }
 
-describe("join_all") { suite =>
+describe("await_all") { suite =>
   suite.it("collects values in order") { _ctx =>
     tasks: Array (Future i32) := [spawn do { 1 }, spawn do { 2 }, spawn do { 3 }]
-    joined := join_all(tasks)
+    joined := await_all(tasks)
     joined match {
       case values: Array i32 => expect(values == [1, 2, 3]).to(be_truthy()),
-      case _: Error => { raise RaisedText { message: "join_all failed" } }
+      case _: Error => { raise RaisedText { message: "await_all failed" } }
     }
   }
 
   suite.it("returns an error after every task finishes") { _ctx =>
     tasks: Array (Future i32) := [spawn do { 1 }, spawn do { raise Boom { at: 2 } }]
-    failed := join_all(tasks) match {
+    failed := await_all(tasks) match {
       case _: Error => true,
       case _ => false
     }
@@ -45,7 +45,7 @@ describe("join_all") { suite =>
 
   suite.it("joins an empty list") { _ctx =>
     tasks: Array (Future i32) := []
-    count := join_all(tasks) match {
+    count := await_all(tasks) match {
       case values: Array i32 => values.len(),
       case _: Error => -1
     }

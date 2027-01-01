@@ -11,13 +11,9 @@ import able.spec.*
 ## Reads changes until `path` had one of this kind; false after ten seconds.
 fn comes(changes: Channel Change, path: Path, kind: ChangeKind) -> bool {
   loop {
-    seen := await [
-      changes.try_recv { change => change.path == path && change.kind == kind },
-      Await.sleep_ms(10000) { => nil }
-    ]
-    seen match {
+    await([changes, Await.sleep_ms(10000) { => nil }]) match {
       case nil => { return false },
-      case true => { return true },
+      case change: Change if change.path == path && change.kind == kind => { return true },
       case _ => {}
     }
   }

@@ -12,7 +12,10 @@ fn send_to_self(name: String) -> !void {
 }
 
 fn next(heard: Channel Signal) -> String {
-  await [heard.try_recv { signal => `${signal}` }, Await.sleep_ms(10000) { => "nothing" }]
+  await([heard, Await.sleep_ms(10000) { => "nothing" }]) match {
+    case nil => "closed",
+    case signal => `${signal}`
+  }
 }
 
 describe("able.os.signals") { suite =>

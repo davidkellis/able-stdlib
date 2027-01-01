@@ -37,14 +37,14 @@ fn describe_outcome(outcome: !String) -> String {
 describe("Await.sleep") { suite =>
   suite.it("accepts a Duration and keeps the millisecond form") { _ctx =>
     task := spawn do {
-      first := await [
+      first := await([
         Await.sleep(Duration.from_millis(10), fn() -> String { "duration" }),
         Await.sleep(2000, fn() -> String { "millis" })
-      ]
-      second := await [
+      ])
+      second := await([
         Await.sleep(Duration.from_secs(2), fn() -> String { "duration" }),
         Await.sleep(10, fn() -> String { "millis" })
-      ]
+      ])
       `${first} ${second}`
     }
     expect(finished(task)).to(eq("duration millis"))
@@ -52,9 +52,9 @@ describe("Await.sleep") { suite =>
 
   suite.it("fires zero, negative and sub-millisecond durations") { _ctx =>
     task := spawn do {
-      a := await [Await.sleep(Duration.zero(), fn() -> i32 { 1 })]
-      b := await [Await.sleep(Duration.from_millis(-5), fn() -> i32 { 2 })]
-      c := await [Await.sleep(Duration.from_nanos(1), fn() -> i32 { 3 })]
+      a := await(Await.sleep(Duration.zero(), fn() -> i32 { 1 }))
+      b := await(Await.sleep(Duration.from_millis(-5), fn() -> i32 { 2 }))
+      c := await(Await.sleep(Duration.from_nanos(1), fn() -> i32 { 3 }))
       a + b + c
     }
     expect(finished(task)).to(eq(6))

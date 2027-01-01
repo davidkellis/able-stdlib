@@ -18,10 +18,9 @@ impl Error for TimeoutError {
   fn cause(self: Self) -> ?Error { nil }
 }
 
-## Suspends the calling task for `duration`. Must run inside a spawned task
-## (an `await` context); other tasks keep running meanwhile.
+## Suspends the calling task for `duration`; other tasks keep running.
 fn pause(duration: Duration) -> void {
-  await [Await.sleep(duration, fn() { true })]
+  await(Await.sleep(duration) { => void })
 }
 
 ## A channel that receives the current Instant once, after `duration`, like
@@ -40,25 +39,9 @@ fn after(duration: Duration) -> KernelChannel Instant {
 ## Waits up to `timeout` for `future` to finish. Returns what `value()`
 ## would (the value, or the task's error), or a `TimeoutError` if the
 ## task is still running at the deadline. A timeout does not cancel the
-## task; call `cancel()` for that. Uses two helper tasks; the one watching
-## `future` lives until `future` finishes.
+## task; call `cancel()` for that.
 fn value_timeout<T>(future: Future T, timeout: Duration) -> !T {
-  finished: KernelChannel bool := KernelChannel.new(1)
-  spawn do {
-    future.value() or {}
-    finished.send(true)
-  }
-  race := spawn do {
-    await [
-      finished.await_receive(fn(signal: ?bool) { true }),
-      Await.sleep(timeout, fn() { false })
-    ]
-  }
-  in_time := race.value() match {
-    case done: bool => done,
-    case _ => false
-  }
-  if in_time { future.value() } else { TimeoutError { timeout } }
+  await([future, Await.sleep(timeout) { => TimeoutError { timeout } }])
 }
 
 ## Runs `work` in a task of its own and returns its result, or TimeoutError
@@ -74,21 +57,9 @@ fn with_timeout<T>(timeout: Duration, work: () -> !T) -> !T {
 }
 
 ## Receives from `channel`, waiting at most `timeout`. Returns the value,
-## `nil` once the channel is closed and drained, or `ChannelTimeout`. Must
-## run inside a spawned task (an `await` context).
+## `nil` once the channel is closed and drained, or `ChannelTimeout`.
 fn receive_timeout<T>(channel: KernelChannel T, timeout: Duration) -> ?T | ChannelTimeout {
-  ## The arms return bool rather than `?T | ChannelTimeout`: the
-  ## typechecker drops `T` from a lambda annotated with a union holding a
-  ## type parameter when one program is checked twice.
-  received: ?T := nil
-  arrived := await [
-    channel.await_receive(fn(value: ?T) -> bool {
-      received = value
-      true
-    }),
-    Await.sleep(timeout, fn() -> bool { false })
-  ]
-  if arrived { received } else { ChannelTimeout {} }
+  await([channel, Await.sleep(timeout) { => ChannelTimeout {} }])
 }
 
 ## Delivers the current Instant on `ticks` every `period`, like Go's
@@ -131,11 +102,8 @@ private fn run_ticker(ticker: Ticker) -> void {
   next := Instant.now() + ticker.period
   loop {
     remaining := next.duration_since(Instant.now())
-    stopping := await [
-      ticker.stop_signal.await_receive(fn(signal: ?bool) { true }),
-      Await.sleep(remaining, fn() { false })
-    ]
-    if stopping { break }
+    ## nil: `stop` has closed the channel.
+    if await([ticker.stop_signal, Await.sleep(remaining) { => true }]) == nil { break }
     now := Instant.now()
     ticker.ticks.try_send(now)
     next = next + ticker.period

@@ -3,7 +3,7 @@ package chat
 ## A chat room: members send lines, a room task passes them to everybody.
 
 import able.collections.array
-import able.concurrency.{Channel, join_all}
+import able.concurrency.{Channel, await_all}
 
 struct Message { from: String, text: String }
 
@@ -39,10 +39,10 @@ fn main() -> !void {
   }
   serving := spawn { room.run() }
   writers := names.map { name => spawn { room.messages.send(Message { from: name, text: `hi from ${name}` }) } }
-  join_all(writers)!
+  await_all(writers)!
   room.messages.close()
   serving.value()!
-  for line in join_all(readers)! { print(line) }
+  for line in await_all(readers)! { print(line) }
 }
 
 ## Prints:

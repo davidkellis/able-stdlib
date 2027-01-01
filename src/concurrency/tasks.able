@@ -6,7 +6,7 @@ import able.kernel.{Array, Channel::KernelChannel}
 
 ## Waits for every future and returns their values in order, or the first
 ## error by position once all have finished. O(n) plus the waiting.
-fn join_all<T>(futures: Array (Future T)) -> !Array T {
+fn await_all<T>(futures: Array (Future T)) -> !Array T {
   values: Array T := Array.with_capacity(futures.len())
   failure: ?Error := nil
   idx := 0

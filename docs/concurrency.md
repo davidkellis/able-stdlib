@@ -58,6 +58,46 @@ to its end.
 answer is enough. A task that may fail without ending the group handles its
 error itself: `tasks.run { => load(url) or { fallback } }`.
 
+## Waiting for the first of several things
+
+`await` takes a task, a channel, a timer, or a list of any of them, and gives
+what `value()` of the task or `receive()` of the channel would give: a task
+that failed gives its error, a channel that is closed and drained gives `nil`.
+Of a list it takes one value; the others stay in their channels.
+
+```able
+package main
+
+import able.concurrency.{Await, Channel}
+import able.time.{Duration}
+
+fn next(orders: Channel String, calls: Channel i64) -> String {
+  await([orders, calls, Await.sleep(Duration.from_millis(20)) { => "nothing came" }]) match {
+    case text: String => text,
+    case table: i64 => `table ${table} calls`,
+    case nil => "closed"
+  }
+}
+
+fn main() -> !void {
+  orders: Channel String := Channel.new(1)
+  calls: Channel i64 := Channel.new(1)
+  orders.send("green tea")
+  print(next(orders, calls))
+  calls.send(4)
+  print(next(orders, calls))
+  print(next(orders, calls))
+  print(await(spawn { 6 * 7 })!)
+}
+```
+
+```
+green tea
+table 4 calls
+nothing came
+42
+```
+
 ## The same work for many items
 
 `parallel_map(items, limit, f)` applies `f` in at most `limit` tasks at a
@@ -167,18 +207,18 @@ that its description names.
 | `Once` | `call(f)` | O(1) (one atomic load) after the first call | a raising `f` still counts as done |
 | `Lazy T` | `get` | O(1) after initialization | a raising init is retried by the next `get` |
 | `Barrier` | `wait` | O(1); the last arrival wakes O(parties) | cyclic; one leader per round |
-| `pause(d)` | | suspends the task for `d` | needs a task (`await` context) |
+| `pause(d)` | | suspends the task for `d` | |
 | `after(d)` | | one short-lived task | channel gets one `Instant`, then closes |
 | `Ticker` | `new`, `stop` | one task for the ticker's life | drops ticks for slow readers; `stop` closes `ticks` |
-| `value_timeout(f, d)` | | two helper tasks | `TimeoutError` does not cancel `f` |
-| `receive_timeout(ch, d)` | | one `await` | `ChannelTimeout`; needs a task |
-| `join_all(fs)` | | O(n) + waiting | first error by position, after all finish |
+| `value_timeout(f, d)` | | one `await` | `TimeoutError` does not cancel `f` |
+| `receive_timeout(ch, d)` | | one `await` | `ChannelTimeout` after `d` |
+| `await_all(fs)` | | O(n) + waiting | first error by position, after all finish |
 | `first_finished(fs)` | | O(n), one watcher task per future | raises `EmptyTaskList` on `[]` |
 | `parallel_map(xs, w, f)`, `try_parallel_map` | | O(n) calls, O(w) tasks, O(n / chunk) atomic claims | input order kept; the first error cancels the rest |
 | `with_tasks(f)` | | one task for the block, plus waiting | first error in time, after all have ended |
 | `TaskGroup` | `run(f)` | O(1) amortized + one task, one short lock | raises `TaskGroupEnded` after the end |
 | `TaskGroup` | `cancel` | O(tasks) | the block goes on |
-| `with_timeout(d, f)` | | three tasks | cancels `f`, does not wait for it |
+| `with_timeout(d, f)` | | one task | cancels `f`, does not wait for it |
 | `retry(f)`, `retry(options, f)` | | calls plus the waits between them | returned errors only; a raised one passes through |
 | `RateLimiter` | `acquire`, `try_acquire`, `reserve` | O(1), one short lock | turns in order of arrival |
 
