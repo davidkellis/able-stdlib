@@ -77,7 +77,7 @@ impl FromParam for ?T where T: FromParam {
 
 ## Everything that was sent under the name, such as several ticked boxes.
 impl FromParam for Array T where T: FromParam {
-  fn from_param(text: String) -> !Array T { [T.from_param(text)!] }
+  fn from_param(text: String) -> !Array T { [text].try_map { sent => T.from_param(sent) } }
   fn from_params(texts: Array String) -> !Array T { texts.try_map { text => T.from_param(text) } }
 }
 

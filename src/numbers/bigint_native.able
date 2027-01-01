@@ -500,8 +500,8 @@ methods BigIntRef {
   fn to_i64(self: Self) -> i64 {
     bigint_native_to_i64(self.id)
   }
+}
 
-  fn to_string(self: Self) -> String {
-    bigint_native_to_string(self.id)
-  }
+impl Display for BigIntRef {
+  fn to_string(self: Self) -> String { bigint_native_to_string(self.id) }
 }

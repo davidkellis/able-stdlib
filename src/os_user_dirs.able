@@ -1,6 +1,7 @@
 package os
 
 import able.io.path.{Path}
+import able.text.string
 
 ## Where the program called `app` keeps the user's settings: `~/.config/app` on
 ## Linux ($XDG_CONFIG_HOME), `~/Library/Application Support/app` on macOS,

@@ -49,6 +49,7 @@ describe("routes") { suite =>
     .get("/teas/:id") { request => Response.text(200, `tea ${request.param<i64>("id")! + 1}`) }
     .get("/teas/:id/notes/:note") { request => Response.text(200, `${request.param<String>("id")!} ${request.param<String>("note")!}`) }
     .get("/search") { request => Response.text(200, `${request.query_value<String>("q")!} ${request.query_or("page", 1_i64)!}`) }
+    .get("/scores") { request => Response.text(200, `${request.query_value<Array ?i64>("n")!}`) }
     .get("/files/*") { request => Response.text(200, request.param<String>("*")!) }
     .post("/names") { request => Response.json(201, request.body_json<Array String>()!) }
     .get("/fails") { _ => RangeError { message: "secret" } }
@@ -68,6 +69,8 @@ describe("routes") { suite =>
     expect(body_of(router.handle(Request.get("/search?q=a+b&page=3")))).to(eq("a b 3"))
     expect(body_of(router.handle(Request.get("/search?q=a")))).to(eq("a 1"))
     expect(body_of(router.handle(Request.get("/search")))).to(eq("\"q\" is missing in the query"))
+    expect(body_of(router.handle(Request.get("/scores?n=3")))).to(eq("[3]"))
+    expect(body_of(router.handle(Request.get("/scores?n=")))).to(eq("[nil]"))
   }
 
   suite.it("turn errors into responses") { _ =>
