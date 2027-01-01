@@ -4,6 +4,7 @@ import able.spec.*
 import able.encoding.hex
 import able.encoding.base64.{DecodeError}
 import able.kernel.{Array, __able_String_from_builtin}
+import able.text.string
 
 fn shown(result: !Array u8) -> String {
   result match {

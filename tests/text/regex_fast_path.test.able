@@ -4,6 +4,7 @@ import able.spec.*
 import able.kernel.{Array, __able_String_from_builtin}
 import able.core.interfaces.{Error}
 import able.text.regex.{Regex, RegexOptions, RegexNFAMatch, RegexCodePoint, regex_codepoints, regex_codepoints_of, regex_search_new, regex_search_find, regex_pike_find, regex_dfa_min_scalars}
+import able.text.string
 
 ## Every match from every start offset, as "start-end" or "-".
 ## `engine` 0 is the general (Pike VM) engine, 1 the fast path's thread

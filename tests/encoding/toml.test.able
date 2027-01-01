@@ -12,6 +12,7 @@ import able.encoding.toml.{
 }
 import able.kernel.{Array}
 import able.time.{DateTime}
+import able.text.string
 
 ## The examples come from the TOML 1.0.0 specification (toml.io/en/v1.0.0).
 ## The parser and the writer were also checked against the 415 files of

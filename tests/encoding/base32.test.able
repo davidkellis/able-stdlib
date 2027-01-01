@@ -8,6 +8,7 @@ import able.encoding.hex
 import able.io.{decode_utf8, string_to_bytes}
 import able.random.{Random}
 import able.spec.*
+import able.text.string
 
 struct Vector { plain: String, encoded: String, encoded_hex: String }
 

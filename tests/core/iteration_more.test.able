@@ -8,6 +8,7 @@ import able.collections.deque.{Deque}
 import able.collections.hash_set.{HashSet}
 import able.core.iteration.{Iterator, IteratorEnd, Pair, unzip}
 import able.core.interfaces.{Ordering}
+import able.text.string
 
 fn naturals() -> (Iterator i32) {
   Iterator i32 { gen =>

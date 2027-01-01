@@ -6,6 +6,7 @@ import able.crypto.cipher
 import able.crypto.cipher.{Cipher}
 import able.encoding.hex
 import able.spec.*
+import able.text.string
 
 fn bytes(text: String) -> Array u8 { hex.decode(text)!! }
 

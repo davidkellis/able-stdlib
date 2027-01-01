@@ -9,6 +9,7 @@ import able.spec.*
 import able.spec.gen
 import able.spec.gen.{Gen}
 import able.spec.property.{check_property}
+import able.text.string
 
 struct Sale { city: String, amount: i64 }
 

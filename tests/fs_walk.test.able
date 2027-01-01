@@ -9,6 +9,7 @@ import able.io.{IOError, Reader, Writer, NotFound, AlreadyExists, IsADirectory, 
 import able.io.path.{Path}
 import able.io.temp
 import able.kernel.{Array}
+import able.text.string
 
 fn joined(items: Array String) -> String { items.join("|") }
 

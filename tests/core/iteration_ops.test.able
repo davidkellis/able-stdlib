@@ -10,6 +10,7 @@ import able.collections.tree_map.{TreeMap}
 import able.collections.map.{MapEntry}
 import able.collections.persistent_queue.{PersistentQueue}
 import able.core.iteration.{Iterator, Indexed, Pair}
+import able.text.string
 
 fn naturals() -> (Iterator i32) {
   Iterator i32 { gen =>

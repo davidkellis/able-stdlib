@@ -9,6 +9,7 @@ import able.os
 import able.os.{EnvVar}
 import able.process
 import able.process.{Output, ProcessEnv, ProcessSpec}
+import able.text.string
 
 fn env_has(name: String) -> bool {
   found := false

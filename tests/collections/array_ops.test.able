@@ -4,6 +4,7 @@ import able.spec.*
 import able.collections.array.{Array}
 import able.core.errors.{IndexError}
 import able.core.interfaces.{Error, Ordering}
+import able.text.string
 
 struct Person { name: String, age: i32 }
 struct Rec { key: i32, id: i32 }

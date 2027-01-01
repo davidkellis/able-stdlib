@@ -3,6 +3,7 @@ package regex_replace_specs
 import able.spec.*
 import able.core.interfaces.{Error}
 import able.text.regex.{Match, Regex, ReplacementFunction, ReplacementLiteral}
+import able.text.string
 
 describe("Regex replacement") { suite =>
   suite.it("returns built-in strings for literal replacement") { _ctx =>
