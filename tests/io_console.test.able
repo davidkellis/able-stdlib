@@ -1,0 +1,78 @@
+package io_console_specs
+
+## Standard input, read by a program of its own that gets it through a pipe.
+
+import able.collections.array
+import able.fs
+import able.io
+import able.io.path.{Path}
+import able.os
+import able.process
+import able.process.{Output, ProcessSpec}
+import able.spec.*
+import able.text.string
+
+PROGRAM := `import able.io
+import able.os
+import able.collections.array
+import able.text.string
+
+fn main() {
+  os.args() match {
+    case ["ask"] => {
+      name := io.ask("Name? ") or { "stranger" }
+      age := io.ask("Age? ") or { "unknown" }
+      print(name + " is " + age)
+    },
+    case ["lines"] => {
+      count := 0
+      for line in io.stdin_lines() { count = count + 1; print("<" + line + ">") }
+      print(count)
+    },
+    case ["text"] => io.stdin_text() match {
+      case text: String => print(text.to_upper()),
+      case error: Error => print("error: " + error.message())
+    },
+    case ["gets"] => {
+      print(io.gets() or { "end" })
+      print(io.gets() or { "end" })
+      print(io.gets() or { "end" })
+    },
+    case _ => print("?")
+  }
+}
+`
+
+## The `able` beside the running compiler, else the one on PATH.
+fn able_command() -> String {
+  beside := Path.new(os.env("ABLEGRAAL") or { "" }).parent() / "able"
+  if fs.exists(beside) { `${beside}` } else { "able" }
+}
+
+fn fed(program: Path, mode: String, input: Array u8) -> String {
+  result := process.output(ProcessSpec.new(able_command(), ["run", `${program}`, mode]), input)!!
+  if !result.success() { return `exit ${result.status.code}\n${result.stderr_text()!!}` }
+  result.stdout_text()!!
+}
+
+describe("able.io console") { suite =>
+  suite.it("reads what a pipe sends") { ctx =>
+    program := ctx.temp_dir() / "console.able"
+    fs.write_text(program, PROGRAM)!
+    text := { mode: String, input: String => fed(program, mode, io.string_to_bytes(input)) }
+
+    expect(text("ask", "Ada\n36\n")).to(eq("Name? Age? Ada is 36\n"))
+    ## The last line needs no newline; then the input has ended.
+    expect(text("ask", "Ada")).to(eq("Name? Age? Ada is unknown\n"))
+    expect(text("ask", "")).to(eq("Name? Age? stranger is unknown\n"))
+    expect(text("ask", "\r\n\n")).to(eq("Name? Age?  is \n"))
+
+    expect(text("lines", "one\n\nthree")).to(eq("<one>\n<>\n<three>\n3\n"))
+    expect(text("lines", "")).to(eq("0\n"))
+
+    expect(text("text", "grün\nü")).to(eq("GRÜN\nÜ\n"))
+    expect(fed(program, "text", [0xff]).starts_with("error: ")).to(be_truthy())
+
+    expect(text("gets", "a\nb")).to(eq("a\nb\nend\n"))
+  }
+}
