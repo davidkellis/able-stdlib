@@ -1,5 +1,6 @@
 package list_tests
 
+import able.spec.*
 import able.collections.list.{List}
 import able.collections.array.{Array}
 import able.core.iteration.{IteratorEnd}
@@ -97,13 +98,11 @@ fn check_reverse_and_iteration() -> void {
   assert(counted == 6, "Enumerable.each should drive for-in loops")
 }
 
-fn main() -> void {
-  check_prepend_and_tail()
-  check_concat_and_append()
-  check_reverse_and_iteration()
+describe("list basics") { suite =>
+  suite.it("prepend and tail") { _ => check_prepend_and_tail() }
+  suite.it("concat and append") { _ => check_concat_and_append() }
+  suite.it("reverse and iteration") { _ => check_reverse_and_iteration() }
 }
-
-main()
 
 struct RaisedText { message: String }
 impl Error for RaisedText {

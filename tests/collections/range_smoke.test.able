@@ -1,5 +1,6 @@
 package range_tests
 
+import able.spec.*
 import able.kernel.{Range, RangeFactory}
 import able.collections.range
 import able.core.iteration.{IteratorEnd}
@@ -54,13 +55,11 @@ fn check_decreasing() -> void {
   }
 }
 
-fn main() -> void {
-  check_inclusive_increasing()
-  check_reversed_is_empty()
-  check_decreasing()
+describe("range basics") { suite =>
+  suite.it("inclusive increasing") { _ => check_inclusive_increasing() }
+  suite.it("reversed is empty") { _ => check_reversed_is_empty() }
+  suite.it("decreasing") { _ => check_decreasing() }
 }
-
-main()
 
 struct RaisedText { message: String }
 impl Error for RaisedText {

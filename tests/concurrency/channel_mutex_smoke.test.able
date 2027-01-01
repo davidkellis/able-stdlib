@@ -1,5 +1,6 @@
 package channel_mutex_tests
 
+import able.spec.*
 import able.kernel.{Channel, Mutex}
 import able.concurrency
 import able.concurrency.{with_lock}
@@ -37,12 +38,10 @@ fn check_mutex_helpers() -> void {
   mutex.unlock()
 }
 
-fn main() -> void {
-  check_channel_iteration()
-  check_mutex_helpers()
+describe("channel mutex basics") { suite =>
+  suite.it("channel iteration") { _ => check_channel_iteration() }
+  suite.it("mutex helpers") { _ => check_mutex_helpers() }
 }
-
-main()
 
 struct RaisedText { message: String }
 impl Error for RaisedText {

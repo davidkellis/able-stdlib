@@ -1,5 +1,6 @@
 package vector_tests
 
+import able.spec.*
 import able.collections.vector.{Vector}
 import able.core.iteration.{IteratorEnd}
 
@@ -97,14 +98,12 @@ fn check_iteration() -> void {
   assert(for_sum == 12, "Enumerable.each should power for-in loops")
 }
 
-fn main() -> void {
-  check_push_and_indexing()
-  check_set_and_persistence()
-  check_pop_and_tail_rebalancing()
-  check_iteration()
+describe("vector basics") { suite =>
+  suite.it("push and indexing") { _ => check_push_and_indexing() }
+  suite.it("set and persistence") { _ => check_set_and_persistence() }
+  suite.it("pop and tail rebalancing") { _ => check_pop_and_tail_rebalancing() }
+  suite.it("iteration") { _ => check_iteration() }
 }
-
-main()
 
 struct RaisedText { message: String }
 impl Error for RaisedText {

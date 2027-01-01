@@ -1,5 +1,6 @@
 package tree_set_tests
 
+import able.spec.*
 import able.collections.tree_set.{TreeSet}
 import able.kernel.{Array}
 import able.collections.array
@@ -58,12 +59,10 @@ fn check_removals() -> void {
   assert(set.is_empty(), "set should report empty after clearing")
 }
 
-fn main() -> void {
-  check_inserts_and_iteration()
-  check_removals()
+describe("tree set basics") { suite =>
+  suite.it("inserts and iteration") { _ => check_inserts_and_iteration() }
+  suite.it("removals") { _ => check_removals() }
 }
-
-main()
 
 struct RaisedText { message: String }
 impl Error for RaisedText {

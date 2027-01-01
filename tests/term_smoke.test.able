@@ -1,5 +1,6 @@
 package term_smoke_tests
 
+import able.spec.*
 import able.io
 import able.io.{IOError}
 import able.term
@@ -10,33 +11,33 @@ fn assert(condition: bool, message: String) -> void {
   raise RaisedText { message: message }
 }
 
-fn main() -> void {
-  handle := io.stdout()
-  tty := term.is_tty(handle)
-  assert(tty == true || tty == false, "is_tty should return a boolean")
+describe("term basics") { suite =>
+  suite.it("works as a whole") { _ =>
+    handle := io.stdout()
+    tty := term.is_tty(handle)
+    assert(tty == true || tty == false, "is_tty should return a boolean")
 
-  size_checked := false
-  term.size(handle) match {
-    case size: TermSize => {
-      size_checked = size.rows >= 0 && size.cols >= 0
-    },
-    case err: IOError => {
-      size_checked = err.message != ""
-    },
-    case other: Error => { raise other }
-  }
-  assert(size_checked, "size should return either size or IOError")
+    size_checked := false
+    term.size(handle) match {
+      case size: TermSize => {
+        size_checked = size.rows >= 0 && size.cols >= 0
+      },
+      case err: IOError => {
+        size_checked = err.message != ""
+      },
+      case other: Error => { raise other }
+    }
+    assert(size_checked, "size should return either size or IOError")
 
-  raw_checked := false
-  term.set_raw_mode(handle, false) match {
-    case _: void => { raw_checked = true },
-    case err: IOError => { raw_checked = err.message != "" },
-    case other: Error => { raise other }
+    raw_checked := false
+    term.set_raw_mode(handle, false) match {
+      case _: void => { raw_checked = true },
+      case err: IOError => { raw_checked = err.message != "" },
+      case other: Error => { raise other }
+    }
+    assert(raw_checked, "set_raw_mode should return either void or IOError")
   }
-  assert(raw_checked, "set_raw_mode should return either void or IOError")
 }
-
-main()
 
 struct RaisedText { message: String }
 impl Error for RaisedText {

@@ -1,5 +1,6 @@
 package hash_map_tests
 
+import able.spec.*
 import able.collections.hash_map.{HashMap}
 import able.core.errors.{IndexError}
 
@@ -184,17 +185,15 @@ fn check_iterators() -> void {
   assert(evens == 200, "keys compose with adapters")
 }
 
-fn main() -> void {
-  check_basic_set_and_get()
-  check_overwrite_and_remove()
-  check_resize_and_lookup()
-  check_index_operator_and_clear()
-  check_for_each()
-  check_map_values()
-  check_iterators()
+describe("hash map basics") { suite =>
+  suite.it("basic set and get") { _ => check_basic_set_and_get() }
+  suite.it("overwrite and remove") { _ => check_overwrite_and_remove() }
+  suite.it("resize and lookup") { _ => check_resize_and_lookup() }
+  suite.it("index operator and clear") { _ => check_index_operator_and_clear() }
+  suite.it("for each") { _ => check_for_each() }
+  suite.it("map values") { _ => check_map_values() }
+  suite.it("iterators") { _ => check_iterators() }
 }
-
-main()
 
 struct RaisedText { message: String }
 impl Error for RaisedText {

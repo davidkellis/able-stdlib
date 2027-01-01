@@ -1,5 +1,6 @@
 package linked_list_tests
 
+import able.spec.*
 import able.kernel.{Array}
 import able.collections.array
 import able.collections.linked_list.{LinkedList}
@@ -75,14 +76,12 @@ fn check_display() -> void {
   assert(`${list}` == "[1, 2]", "a list prints its values in order")
 }
 
-fn main() -> void {
-  check_push_and_pop()
-  check_insert_and_remove()
-  check_iteration()
-  check_display()
+describe("linked list basics") { suite =>
+  suite.it("push and pop") { _ => check_push_and_pop() }
+  suite.it("insert and remove") { _ => check_insert_and_remove() }
+  suite.it("iteration") { _ => check_iteration() }
+  suite.it("display") { _ => check_display() }
 }
-
-main()
 
 struct RaisedText { message: String }
 impl Error for RaisedText {

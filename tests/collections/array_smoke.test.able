@@ -1,5 +1,6 @@
 package array_tests
 
+import able.spec.*
 import able.kernel.{Array}
 import able.collections.array
 import able.core.errors.{IndexError}
@@ -195,16 +196,14 @@ fn check_completion_results() -> !void {
   void
 }
 
-fn main() -> void {
-  check_basic_ops()
-  check_first_last_and_empty()
-  check_push_all_and_iteration()
-  check_map_and_filter()
-  check_slice()
-  check_completion_results() or { err => raise err }
+describe("array basics") { suite =>
+  suite.it("basic ops") { _ => check_basic_ops() }
+  suite.it("first last and empty") { _ => check_first_last_and_empty() }
+  suite.it("push all and iteration") { _ => check_push_all_and_iteration() }
+  suite.it("map and filter") { _ => check_map_and_filter() }
+  suite.it("slice") { _ => check_slice() }
+  suite.it("completion results") { _ => check_completion_results() or { err => raise err } }
 }
-
-main()
 
 struct RaisedText { message: String }
 impl Error for RaisedText {

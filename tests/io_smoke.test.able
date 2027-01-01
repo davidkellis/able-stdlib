@@ -1,5 +1,6 @@
 package io_smoke_tests
 
+import able.spec.*
 import able.core.interfaces.{Error}
 import able.fs
 import able.io
@@ -12,38 +13,38 @@ fn assert(condition: bool, message: String) -> void {
   raise RaisedText { message: message }
 }
 
-fn main() -> void {
-  root := temp.dir("able-io-smoke-")!!
-  file := root / "data.txt"
+describe("io basics") { suite =>
+  suite.it("works as a whole") { _ =>
+    root := temp.dir("able-io-smoke-")!!
+    file := root / "data.txt"
 
-  do {
-    fs.create_dir_all(root)!!
-    writer := fs.open(file, fs.write_only())!!
-    io.write_all(writer, io.string_to_bytes("alpha"))!!
-    io.close(writer)!!
-    assert(fs.read_text(file)!! == "alpha", "write_all should persist bytes")
+    do {
+      fs.create_dir_all(root)!!
+      writer := fs.open(file, fs.write_only())!!
+      io.write_all(writer, io.string_to_bytes("alpha"))!!
+      io.close(writer)!!
+      assert(fs.read_text(file)!! == "alpha", "write_all should persist bytes")
 
-    reader := fs.open(file, fs.read_only())!!
-    all := io.read_all(reader, nil)!!
-    io.close(reader)!!
-    assert(io.decode_utf8(all)!! == "alpha", "read_all should return full file content")
+      reader := fs.open(file, fs.read_only())!!
+      all := io.read_all(reader, nil)!!
+      io.close(reader)!!
+      assert(io.decode_utf8(all)!! == "alpha", "read_all should return full file content")
 
-    writer = fs.open(file, fs.write_only())!!
-    io.write_all(writer, io.string_to_bytes("x\ny\n"))!!
-    io.close(writer)!!
-    assert(fs.read_text(file)!! == "x\ny\n", "write_all should persist line writes")
+      writer = fs.open(file, fs.write_only())!!
+      io.write_all(writer, io.string_to_bytes("x\ny\n"))!!
+      io.close(writer)!!
+      assert(fs.read_text(file)!! == "x\ny\n", "write_all should persist line writes")
 
-    tmpf := temp.file("able-io-smoke-file-")!!
-    io.write_all(tmpf.handle, io.string_to_bytes("tmp"))!!
-    io.close(tmpf.handle)!!
-    assert(fs.read_text(tmpf.path)!! == "tmp", "temp.file should create writable file")
-    fs.remove(tmpf.path)!!
-  } ensure {
-    fs.remove_all(root)!!
+      tmpf := temp.file("able-io-smoke-file-")!!
+      io.write_all(tmpf.handle, io.string_to_bytes("tmp"))!!
+      io.close(tmpf.handle)!!
+      assert(fs.read_text(tmpf.path)!! == "tmp", "temp.file should create writable file")
+      fs.remove(tmpf.path)!!
+    } ensure {
+      fs.remove_all(root)!!
+    }
   }
 }
-
-main()
 
 struct RaisedText { message: String }
 impl Error for RaisedText {

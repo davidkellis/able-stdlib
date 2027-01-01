@@ -1,5 +1,6 @@
 package hash_set_tests
 
+import able.spec.*
 import able.collections.hash_set.{HashSet}
 import able.core.iteration.{IteratorEnd}
 
@@ -107,14 +108,12 @@ fn check_set_ops() -> void {
   assert(!left.is_disjoint(disjoint), "disjoint returns false on overlap")
 }
 
-fn main() -> void {
-  check_add_contains()
-  check_remove_clear()
-  check_iteration()
-  check_set_ops()
+describe("hash set basics") { suite =>
+  suite.it("add contains") { _ => check_add_contains() }
+  suite.it("remove clear") { _ => check_remove_clear() }
+  suite.it("iteration") { _ => check_iteration() }
+  suite.it("set ops") { _ => check_set_ops() }
 }
-
-main()
 
 struct RaisedText { message: String }
 impl Error for RaisedText {

@@ -1,5 +1,6 @@
 package tree_map_tests
 
+import able.spec.*
 import able.collections.tree_map.{TreeMap}
 import able.collections.map.{MapEntry}
 import able.kernel.{Array}
@@ -63,13 +64,11 @@ fn check_sorted_iteration() -> void {
   expect_string(values.get(2), "e", "iteration should include all keys")
 }
 
-fn main() -> void {
-  check_insert_and_update()
-  check_remove_and_contains()
-  check_sorted_iteration()
+describe("tree map basics") { suite =>
+  suite.it("insert and update") { _ => check_insert_and_update() }
+  suite.it("remove and contains") { _ => check_remove_and_contains() }
+  suite.it("sorted iteration") { _ => check_sorted_iteration() }
 }
-
-main()
 
 struct RaisedText { message: String }
 impl Error for RaisedText {

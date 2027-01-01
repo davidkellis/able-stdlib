@@ -1,5 +1,6 @@
 package string_tests
 
+import able.spec.*
 import able.text.string
 import able.text.string.{StringBuilder}
 
@@ -27,11 +28,9 @@ fn check_roundtrip() -> void {
   }
 }
 
-fn main() -> void {
-  check_roundtrip()
+describe("string basics") { suite =>
+  suite.it("roundtrip") { _ => check_roundtrip() }
 }
-
-main()
 
 struct RaisedText { message: String }
 impl Error for RaisedText {

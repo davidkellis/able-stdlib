@@ -1,5 +1,6 @@
 package deque_tests
 
+import able.spec.*
 import able.collections.deque.{Deque}
 import able.core.iteration.{IteratorEnd}
 import able.collections.hash_map.{HashMap}
@@ -88,13 +89,11 @@ fn check_equality_and_hashing() -> void {
   assert(!counts.contains(wrapped), "a shorter deque should not find the entry")
 }
 
-fn main() -> void {
-  check_push_and_pop()
-  check_iteration_and_growth()
-  check_equality_and_hashing()
+describe("deque basics") { suite =>
+  suite.it("push and pop") { _ => check_push_and_pop() }
+  suite.it("iteration and growth") { _ => check_iteration_and_growth() }
+  suite.it("equality and hashing") { _ => check_equality_and_hashing() }
 }
-
-main()
 
 struct RaisedText { message: String }
 impl Error for RaisedText {

@@ -1,5 +1,6 @@
 package numeric_tests
 
+import able.spec.*
 import able.kernel.{Ratio}
 import able.core.numeric
 import able.core.numeric.{NumericConversionError}
@@ -46,14 +47,12 @@ fn check_ratio_result_conversions() -> void {
   )
 }
 
-fn main() -> void {
-  check_numeric_conversion_error()
-  check_ratio_normalization()
-  check_to_r_helpers()
-  check_ratio_result_conversions()
+describe("numeric basics") { suite =>
+  suite.it("numeric conversion error") { _ => check_numeric_conversion_error() }
+  suite.it("ratio normalization") { _ => check_ratio_normalization() }
+  suite.it("to r helpers") { _ => check_to_r_helpers() }
+  suite.it("ratio result conversions") { _ => check_ratio_result_conversions() }
 }
-
-main()
 
 struct RaisedText { message: String }
 impl Error for RaisedText {

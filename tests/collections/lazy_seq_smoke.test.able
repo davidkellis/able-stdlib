@@ -1,5 +1,6 @@
 package lazy_seq_tests
 
+import able.spec.*
 import able.kernel.{Array}
 import able.collections.array
 import able.collections.lazy_seq.{LazySeq}
@@ -80,12 +81,10 @@ fn check_iteration_and_arrays() -> void {
   assert(total == 60, "array preserves every value")
 }
 
-fn main() -> void {
-  check_lazy_pulls()
-  check_iteration_and_arrays()
+describe("lazy seq basics") { suite =>
+  suite.it("lazy pulls") { _ => check_lazy_pulls() }
+  suite.it("iteration and arrays") { _ => check_iteration_and_arrays() }
 }
-
-main()
 
 struct RaisedText { message: String }
 impl Error for RaisedText {

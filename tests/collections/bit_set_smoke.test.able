@@ -1,5 +1,6 @@
 package bit_set_tests
 
+import able.spec.*
 import able.kernel.{Array}
 import able.collections.array
 import able.collections.bit_set.{BitSet}
@@ -61,13 +62,11 @@ fn check_clear() -> void {
   assert(!bits.contains(1) && !bits.contains(10), "clear should remove every set bit")
 }
 
-fn main() -> void {
-  check_set_and_reset()
-  check_iteration_order()
-  check_clear()
+describe("bit set basics") { suite =>
+  suite.it("set and reset") { _ => check_set_and_reset() }
+  suite.it("iteration order") { _ => check_iteration_order() }
+  suite.it("clear") { _ => check_clear() }
 }
-
-main()
 
 struct RaisedText { message: String }
 impl Error for RaisedText {

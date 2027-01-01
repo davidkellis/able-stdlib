@@ -1,5 +1,6 @@
 package graphemes_tests
 
+import able.spec.*
 import able.text.string.*
 import able.collections.array.*
 import able.core.iteration.{Iterator, SizedIterator, IteratorEnd}
@@ -29,15 +30,13 @@ fn verify(text: String, expected: Array String) -> void {
   if ordinary_count(text.graphemes() as SizedIterator Grapheme) != expected.size() { raise RaisedText { message: "base conversion" } }
 }
 
-fn main() -> void {
-  verify("e\u{0301}x", ["e\u{0301}", "x"])
-  verify("👩🏽‍💻🇺🇸", ["👩🏽‍💻", "🇺🇸"])
-  verify("\u{1100}\u{1161}\u{11A8}", ["\u{1100}\u{1161}\u{11A8}"])
-  verify("\r\nx", ["\r\n", "x"])
-  verify("", [])
+describe("graphemes") { suite =>
+  suite.it("joins a letter and its accent") { _ => verify("e\u{0301}x", ["e\u{0301}", "x"]) }
+  suite.it("keeps emoji sequences and flags whole") { _ => verify("👩🏽‍💻🇺🇸", ["👩🏽‍💻", "🇺🇸"]) }
+  suite.it("joins Hangul parts") { _ => verify("\u{1100}\u{1161}\u{11A8}", ["\u{1100}\u{1161}\u{11A8}"]) }
+  suite.it("keeps a line end whole") { _ => verify("\r\nx", ["\r\n", "x"]) }
+  suite.it("finds none in an empty text") { _ => verify("", []) }
 }
-
-main()
 
 struct RaisedText { message: String }
 impl Error for RaisedText {

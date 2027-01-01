@@ -1,5 +1,6 @@
 package queue_tests
 
+import able.spec.*
 import able.collections.queue.{Queue}
 import able.core.iteration.{IteratorEnd}
 import able.collections.hash_map.{HashMap}
@@ -83,13 +84,11 @@ fn check_equality_and_hashing() -> void {
   assert(!counts.contains(queue), "a shorter queue should not find the entry")
 }
 
-fn main() -> void {
-  check_enqueue_dequeue()
-  check_iteration()
-  check_equality_and_hashing()
+describe("queue basics") { suite =>
+  suite.it("enqueue dequeue") { _ => check_enqueue_dequeue() }
+  suite.it("iteration") { _ => check_iteration() }
+  suite.it("equality and hashing") { _ => check_equality_and_hashing() }
 }
-
-main()
 
 struct RaisedText { message: String }
 impl Error for RaisedText {

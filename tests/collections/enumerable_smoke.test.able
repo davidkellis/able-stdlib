@@ -1,5 +1,6 @@
 package enumerable_tests
 
+import able.spec.*
 import able.kernel.{Array}
 import able.collections.array
 import able.core.iteration.{Indexed}
@@ -68,12 +69,10 @@ fn check_find_take_drop_zip() -> void {
   }
 }
 
-fn main() -> void {
-  check_count_and_predicates()
-  check_find_take_drop_zip()
+describe("enumerable basics") { suite =>
+  suite.it("count and predicates") { _ => check_count_and_predicates() }
+  suite.it("find take drop zip") { _ => check_find_take_drop_zip() }
 }
-
-main()
 
 struct RaisedText { message: String }
 impl Error for RaisedText {

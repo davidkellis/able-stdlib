@@ -1,5 +1,6 @@
 package heap_tests
 
+import able.spec.*
 import able.collections.heap.{Heap}
 
 fn assert(condition: bool, message: String) -> void {
@@ -47,12 +48,10 @@ fn check_peek_and_len() -> void {
   assert(!heap.is_empty(), "heap with values should not be empty")
 }
 
-fn main() -> void {
-  check_push_and_pop_ordering()
-  check_peek_and_len()
+describe("heap basics") { suite =>
+  suite.it("push and pop ordering") { _ => check_push_and_pop_ordering() }
+  suite.it("peek and len") { _ => check_peek_and_len() }
 }
-
-main()
 
 struct RaisedText { message: String }
 impl Error for RaisedText {
