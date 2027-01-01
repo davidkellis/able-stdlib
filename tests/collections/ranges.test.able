@@ -1,6 +1,5 @@
 import able.spec.*
 import able.collections.array
-import able.collections.ranges
 
 fn doubled(n: i64) -> i64 { n * 2 }
 fn up_to_two<T>(numbers: Range T) -> Array T where T: Numeric + Ord { numbers.filter { n => n <= T.one() + T.one() } }
