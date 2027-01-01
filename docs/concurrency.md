@@ -58,6 +58,35 @@ to its end.
 answer is enough. A task that may fail without ending the group handles its
 error itself: `tasks.run { => load(url) or { fallback } }`.
 
+## Failed tasks that nobody asks
+
+A task keeps its error for whoever calls `value()`. If nobody does, and nobody
+can any more, the error is printed on stderr with the place where it was
+raised and that of the `spawn`, and the program goes on (spec §12.2.5). A
+service may want such errors in its log instead:
+
+```able
+package main
+
+import able.concurrency.{on_task_failure}
+import able.core.errors.{Failure}
+
+fn refresh(cache: String) -> void { raise Failure { message: `${cache} is not reachable` } }
+
+fn main() -> void {
+  on_task_failure { failure => print(`background: ${failure.error.message()}`) }
+  spawn { refresh("prices") }
+  future_flush()
+}
+```
+
+```
+background: prices is not reachable
+```
+
+`failure.report` has the whole text that would be printed. The handler gets one
+failure after the other, and the program waits for it before it ends.
+
 ## Waiting for the first of several things
 
 `await` takes a task, a channel, a timer, or a list of any of them, and gives

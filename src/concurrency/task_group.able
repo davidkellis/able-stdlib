@@ -120,8 +120,11 @@ methods TaskGroup {
       outcome := do { work() } rescue { case error: Error => error }
       outcome match {
         ## What a cancelled task returns is no failure.
-        case error: Error => if !future_cancelled() && self.first_failure.try_send(error) {
-          self.cancel_members { member => !same(member.begun, begun) }
+        case error: Error => {
+          failure_taken()
+          if !future_cancelled() && self.first_failure.try_send(error) {
+            self.cancel_members { member => !same(member.begun, begun) }
+          }
         },
         case _ => {}
       }
@@ -184,6 +187,9 @@ methods TaskMember {
     if !self.has_ended() { self.ended.receive() }
   }
 }
+
+## The group passes on what this task fails with, so nobody has to ask it.
+private extern java fn failure_taken() -> void { able.prog.Futures.failureTaken(); }
 
 ## Runs `wait` to its end although the task is cancelled, and leaves the task
 ## cancelled: for cleaning up that has to wait for a lock or a server, in an

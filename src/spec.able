@@ -385,9 +385,13 @@ struct ExampleOutcome { failure: ?TestFailure, duration_ms: i64 }
 
 fn run_example_body(example: ExampleDefinition) -> ExampleOutcome {
   started := Instant.now()
-  failure := run_example_steps(example)
+  ## A failed task that nobody asks belongs to the example that started it.
+  scope := begin_task_scope(example.display_name)
+  failure := do { run_example_steps(example) } ensure { end_task_scope(scope) }
   ExampleOutcome { failure, duration_ms: started.elapsed().as_millis() }
 }
+private extern java fn begin_task_scope(name: String) -> IoHandle { return able.prog.TaskFailures.beginTest(name); }
+private extern java fn end_task_scope(scope: IoHandle) -> void { able.prog.TaskFailures.endTest(scope); }
 ## Runs one example's before_each hooks, body and after_each hooks.
 fn run_example_steps(example: ExampleDefinition) -> ?TestFailure {
   ctx := ExampleContext.of_file(example.file)
