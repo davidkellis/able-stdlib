@@ -8,9 +8,14 @@ import able.test.protocol.{
   DiscoveryRequest,
   RunOptions,
   TestDescriptor,
-  Failure
+  Failure,
+  Reporter,
+  TestEvent,
+  case_failed,
+  case_passed
 }
 import able.test.reporters.{DocReporter}
+import able.time.{Duration, sleep}
 import able.spec.*
 
 fn empty_filters() -> DiscoveryRequest {
@@ -31,6 +36,17 @@ fn default_options() -> RunOptions {
 
 fn make_emit_buffer(out: Array String) -> (String -> void) {
   fn(message: String) -> void { out.push(message) }
+}
+
+struct Durations { millis: Array i64 }
+impl Reporter for Durations {
+  fn emit(self: Self, event: TestEvent) -> void {
+    event match {
+      case passed: case_passed => self.millis.push(passed.duration_ms),
+      case failed: case_failed => self.millis.push(failed.duration_ms),
+      case _ => {}
+    }
+  }
 }
 
 describe("able.test harness") { suite =>
@@ -84,6 +100,25 @@ describe("able.test harness") { suite =>
         }
         expect(lines.len()).to(eq(1))
       }
+    }
+  }
+
+  suite.it("reports how long each example took") { _ctx =>
+    for parallelism in [1, 2] {
+      __clear_examples_for_tests()
+      describe("Timed suite") { timed =>
+        timed.it("sleeps") { _ctx => sleep(Duration.from_millis(20)) }
+        timed.it("fails late") { _ctx =>
+          sleep(Duration.from_millis(20))
+          expect(1).to(eq(2))
+        }
+      }
+      durations: Array i64 := []
+      options := default_options()
+      options.parallelism = parallelism
+      run_all(empty_filters(), options, Durations { millis: durations })
+      expect(durations.len()).to(eq(2))
+      expect(durations.all({ millis => millis >= 20 && millis < 20_000 })).to(be_truthy())
     }
   }
 

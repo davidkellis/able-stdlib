@@ -2,6 +2,7 @@ package spec
 import able.collections.array.{Array}
 import able.core.interfaces.{Error}
 import able.text.string.{String}
+import able.time.{Instant}
 import able.random.{Random}
 import able.fs
 import able.io.path.{Path}
@@ -379,8 +380,16 @@ fn run_after_all_for_suites(suites: Array SuiteState, reporter: Reporter) -> voi
     idx = idx - 1
   }
 }
+## The result of one example and how long it took with its hooks.
+struct ExampleOutcome { failure: ?Failure, duration_ms: i64 }
+
+fn run_example_body(example: ExampleDefinition) -> ExampleOutcome {
+  started := Instant.now()
+  failure := run_example_steps(example)
+  ExampleOutcome { failure, duration_ms: started.elapsed().as_millis() }
+}
 ## Runs one example's before_each hooks, body and after_each hooks.
-fn run_example_body(example: ExampleDefinition) -> ?Failure {
+fn run_example_steps(example: ExampleDefinition) -> ?Failure {
   ctx := ExampleContext.of_file(example.file)
   failure: ?Failure := run_hook_sequence(example.before_each, ctx)
   if failure == nil {
@@ -409,10 +418,11 @@ fn prepare_suites(suite: SuiteState, executed: Array SuiteState) -> ?Failure {
   executed.push(suite)
   nil
 }
-fn emit_example_result(reporter: Reporter, descriptor: TestDescriptor, failure: ?Failure) -> void {
-  failure match {
-    case nil => reporter.emit(case_passed { descriptor, duration_ms: 0 }),
-    case fail: Failure => reporter.emit(case_failed { descriptor, duration_ms: 0, failure: fail })
+fn emit_example_result(reporter: Reporter, descriptor: TestDescriptor, outcome: ExampleOutcome) -> void {
+  duration_ms := outcome.duration_ms
+  outcome.failure match {
+    case nil => reporter.emit(case_passed { descriptor, duration_ms }),
+    case failure: Failure => reporter.emit(case_failed { descriptor, duration_ms, failure })
   }
 }
 ## Outcome of one pass over the plan. `stop` ends all remaining passes;
@@ -430,7 +440,7 @@ struct PendingExample {
 ## Executes `pending` examples concurrently, then reports their results in
 ## plan order from the calling task. Returns true when any example failed.
 fn run_window(pending: Array PendingExample, reporter: Reporter) -> bool {
-  handles: Array (Future ?Failure) := Array.new()
+  handles: Array (Future ExampleOutcome) := Array.new()
   idx := 0
   loop {
     if idx >= pending.len() { break }
@@ -445,13 +455,12 @@ fn run_window(pending: Array PendingExample, reporter: Reporter) -> bool {
   loop {
     if idx >= handles.len() { break }
     handle := handles.read_slot(idx)
-    result: ?Failure := handle.value() match {
-      case err: Error => Failure { message: err.message(), details: nil, location: nil },
-      case nil => nil,
-      case fail: Failure => fail
+    outcome := handle.value() match {
+      case err: Error => ExampleOutcome { failure: Failure { message: err.message(), details: nil, location: nil }, duration_ms: 0 },
+      case outcome: ExampleOutcome => outcome
     }
-    if result != nil { any_failed = true }
-    emit_example_result(reporter, pending.read_slot(idx).descriptor, result)
+    if outcome.failure != nil { any_failed = true }
+    emit_example_result(reporter, pending.read_slot(idx).descriptor, outcome)
     idx = idx + 1
   }
   any_failed
@@ -501,9 +510,9 @@ fn run_pass(
         }
         if width <= 1 {
           reporter.emit(case_started { descriptor })
-          failure := run_example_body(example)
-          emit_example_result(reporter, descriptor, failure)
-          if fail_fast && failure != nil {
+          outcome := run_example_body(example)
+          emit_example_result(reporter, descriptor, outcome)
+          if fail_fast && outcome.failure != nil {
             run_after_all_for_suites(executed_suites, reporter)
             return pass_stop()
           }
