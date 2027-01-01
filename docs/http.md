@@ -269,5 +269,39 @@ with `kill` is missing, and Ctrl-C does it.
 
 `ClientOptions` has the time limits (30 s for a request with its redirects and
 the whole response), whether redirects are followed, and `keep_cookies` for
-servers that log you in with a cookie. Compressed responses arrive unpacked. The
-client reads a response into memory as a whole.
+servers that log you in with a cookie. Compressed responses arrive unpacked.
+
+A `Response` has its whole body in memory, so a body of more than
+`max_body_bytes` (256 MiB, counted after unpacking) is an `HttpError` of kind
+`TooLarge`. `stream` reads a body of any size while it arrives:
+
+```able
+import able.fs.{File}
+import able.io
+import able.io.temp
+import able.net.{SocketAddr}
+import able.net.http.{Client, Request, Response, Router, Server}
+
+fn main() -> !void {
+  router := Router.new().get("/teas.txt") { _ =>
+    Response.stream("text/plain") { out =>
+      for n in 1..100_000 { out.write_line(`tea ${n}`)! }
+      void
+    }
+  }
+  server := Server.bind(SocketAddr.localhost(0), router.handler())!
+  spawn { server.serve() }
+
+  temp.with_dir { dir =>
+    request := Request.get(`http://${server.local_addr()}/teas.txt`)
+    Client.new().stream(request) { response, body =>
+      file := File.create(dir / "teas.txt")!
+      size := do { io.copy(body, file)! } ensure { file.close() or {} }
+      print(`${response.status}, ${size} bytes`)
+      void
+    }
+  }
+}
+```
+
+prints `200, 988895 bytes`.

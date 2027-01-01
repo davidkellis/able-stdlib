@@ -1,0 +1,109 @@
+package http_client_stream_specs
+
+import able.collections.array
+import able.compress.gzip
+import able.io
+import able.io.{BytesWriter, Reader}
+import able.net.{SocketAddr}
+import able.net.http.{Client, ClientOptions, HttpError, Request, Response, Router, Server, TooLarge, compressed}
+import able.spec.*
+import able.text.string
+import able.time.{Duration, sleep}
+
+fn lines(count: i32) -> Router {
+  Router.new().get("/lines") { _ =>
+    Response.stream("text/plain") { out =>
+      for n in 1..count { out.write_line(`line ${n}`)! }
+      void
+    }
+  }
+}
+
+## Runs `body` with the URL of a server for `router`.
+fn serving<T>(router: Router, body: String -> !T) -> !T {
+  server := Server.bind(SocketAddr.localhost(0), router.handler())!
+  spawn { server.serve() }
+  do { body(`http://${server.local_addr()}`) } ensure { server.close() or {} }
+}
+
+fn with_limit(bytes: ?i64) -> Client { Client.with_options(ClientOptions { ...ClientOptions.default(), max_body_bytes: bytes }) }
+
+fn outcome(result: !Response) -> String {
+  result match {
+    case { kind: TooLarge, message }: HttpError => `too large: ${message}`,
+    case error: Error => `failed: ${error.message()}`,
+    case response: Response => `${response.status} ${response.body.len()}`
+  }
+}
+
+describe("able.net.http client streams") { suite =>
+  suite.it("hands over the head and then the body") { _ctx =>
+    for router in [lines(50_000), lines(50_000).use(compressed)] {
+      serving(router) { url =>
+        sink := BytesWriter.new()
+        status := Client.new().stream(Request.get(`${url}/lines`)) { response, body =>
+          expect(response.body.is_empty()).to(be_truthy())
+          expect(response.headers.contains("Content-Encoding")).to(be_false())
+          io.copy(body, sink)!
+          response.status
+        }!
+        expect(status).to(eq(200))
+        text := sink.text()!
+        expect(text.lines().len()).to(eq(50_000))
+        expect(text.ends_with("line 50000\n")).to(be_truthy())
+      }!
+    }
+  }
+
+  suite.it("reads while the server still sends") { _ctx =>
+    router := Router.new().get("/slow") { _ =>
+      Response.stream("text/plain") { out =>
+        out.write_string("first")!
+        out.flush()!
+        loop { sleep(Duration.from_millis(5)); out.write_string(".")!; out.flush()! }
+      }
+    }
+    serving(router) { url =>
+      first := Client.new().stream(Request.get(`${url}/slow`)) { _, body =>
+        bytes: Array u8 := []
+        while bytes.len() < 5 { body.read(bytes, 5 - bytes.len())! }
+        String.from_bytes(bytes)
+      }!
+      expect(first).to(eq("first"))
+    }!
+  }
+
+  suite.it("passes on what the block returns and reports a broken body") { _ctx =>
+    router := Router.new()
+      .get("/broken") { _ => Response.stream("text/plain") { out =>
+        out.write_string("part")!
+        out.flush()!
+        HttpError { kind: TooLarge, message: "stop" }
+      } }
+      .get("/none") { _ => Response.new(204) }
+    serving(router) { url =>
+      client := Client.new()
+      broken := client.stream(Request.get(`${url}/broken`)) { _, body => io.copy(body, BytesWriter.new()) }
+      expect(broken match { case error: Error => true, case _ => false }).to(be_truthy())
+      none := client.stream(Request.get(`${url}/none`)) { response, body => [response.status as i64, io.copy(body, BytesWriter.new())!] }!
+      expect(none).to(eq([204, 0]))
+      refused := client.stream(Request.get("nowhere")) { _, _ => 1 }
+      expect(refused match { case error: HttpError => error.message, case _ => "" }).to(eq("not an absolute http(s) URL: nowhere"))
+    }!
+  }
+
+  suite.it("limits what it reads into memory") { _ctx =>
+    plain := Array.filled(100_000, 65_u8)
+    router := Router.new()
+      .get("/plain") { _ => Response.bytes(200, plain, "text/plain") }
+      .get("/packed") { _ => Response.bytes(200, gzip.compress(plain), "text/plain").header("Content-Encoding", "gzip") }
+    message := "too large: the body of the response is larger than ClientOptions.max_body_bytes, 99999; read it with Client.stream"
+    serving(router) { url =>
+      for path in ["plain", "packed"] {
+        expect(outcome(with_limit(99_999).get(`${url}/${path}`))).to(eq(message))
+        expect(outcome(with_limit(100_000).get(`${url}/${path}`))).to(eq("200 100000"))
+        expect(outcome(with_limit(nil).get(`${url}/${path}`))).to(eq("200 100000"))
+      }
+    }!
+  }
+}
