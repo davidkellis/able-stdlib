@@ -7,12 +7,12 @@ import able.kernel.{__able_String_from_builtin}
 import able.numbers.parse.{NumberParseError, parse_f64}
 import able.text.string.{String, StringBuilder}
 
-BIGINT_BASE: i64 := 1000000000_i64
-BIGINT_BASE_U64: u64 := 1000000000_u64
+private BIGINT_BASE: i64 := 1000000000_i64
+private BIGINT_BASE_U64: u64 := 1000000000_u64
 
-I64_MIN: i64 := (-9223372036854775807_i64) - 1
-I64_MAX: i64 := 9223372036854775807_i64
-U64_MAX: u64 := 18446744073709551615_u64
+private I64_MIN: i64 := (-9223372036854775807_i64) - 1
+private I64_MAX: i64 := 9223372036854775807_i64
+private U64_MAX: u64 := 18446744073709551615_u64
 
 fn bigint_conversion_error(message: String) -> NumericConversionError {
   NumericConversionError { message }

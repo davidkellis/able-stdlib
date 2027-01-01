@@ -54,7 +54,7 @@ struct Floor;
 
 ## The largest exponent, of either sign, that `Decimal.parse` accepts: a few
 ## bytes of text should not become megabytes of digits.
-DECIMAL_MAX_EXPONENT := 10_000_i64
+private DECIMAL_MAX_EXPONENT := 10_000_i64
 
 methods Decimal {
   ## `coefficient / 10^scale`: `Decimal.new(19_99, 2)` is 19.99. A negative

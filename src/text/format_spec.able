@@ -42,7 +42,7 @@ private struct FormatSpec {
   verb: u8
 }
 
-private fn format_error(message: String) -> FormatError {
+private fn format_error(message: String) -> void {
   raise FormatError { message }
 }
 

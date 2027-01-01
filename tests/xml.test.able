@@ -85,7 +85,7 @@ describe("reading XML") { suite =>
 
   suite.it("ends after an error") { _ =>
     reader := XmlReader.new(BytesReader.from_string("<a></b></a>"))
-    reader.read()
+    reader.read() or {}
     expect(reader.read() match { case _: Error => true, case _ => false }).to(be_truthy())
     expect(reader.read() match { case nil => true, case _ => false }).to(be_truthy())
   }

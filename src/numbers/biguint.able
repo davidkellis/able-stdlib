@@ -8,12 +8,12 @@ import able.numbers.bigint.{BigInt}
 import able.numbers.parse.{NumberParseError, parse_f64}
 import able.text.string.{String, StringBuilder}
 
-BIGUINT_BASE: i64 := 1000000000_i64
-BIGUINT_BASE_U64: u64 := 1000000000_u64
-BIGUINT_GROUP_DIGITS: i32 := 9
+private BIGUINT_BASE: i64 := 1000000000_i64
+private BIGUINT_BASE_U64: u64 := 1000000000_u64
+private BIGUINT_GROUP_DIGITS: i32 := 9
 
-I64_MAX: i64 := 9223372036854775807_i64
-U64_MAX: u64 := 18446744073709551615_u64
+private I64_MAX: i64 := 9223372036854775807_i64
+private U64_MAX: u64 := 18446744073709551615_u64
 
 fn biguint_conversion_error(message: String) -> NumericConversionError {
   NumericConversionError { message }

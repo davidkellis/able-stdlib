@@ -164,11 +164,6 @@ union RegexError =
   RegexUnsupportedFeature |
   RegexCompileFailure
 
-## The names §14.2.1 gives these variants.
-type InvalidPattern = RegexInvalidPattern
-type UnsupportedFeature = RegexUnsupportedFeature
-type CompileFailure = RegexCompileFailure
-
 impl Error for RegexInvalidPattern {
   fn message(self: Self) -> String { self.message }
   fn cause(self: Self) -> ?Error { nil }

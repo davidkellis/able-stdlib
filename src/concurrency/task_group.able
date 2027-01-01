@@ -104,7 +104,8 @@ methods TaskGroup {
       begun,
       ended,
       is_pending: { => task.status() match { case Pending => true, case _ => false } },
-      wait: { => task.value(); void },
+      ## A failed task has already told the group (see `perform`).
+      wait: { => task.value() or {}; void },
       cancel: { => task.cancel(); void }
     })
     if self.cancelled { task.cancel() }
