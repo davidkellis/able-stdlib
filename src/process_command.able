@@ -1,7 +1,6 @@
 package process
 
 import able.collections.array
-import able.concurrency.{with_timeout}
 import able.core.interfaces.{Display, Error}
 import able.io
 import able.io.path.{Path}
@@ -14,6 +13,10 @@ import able.time.{Duration}
 ## `run`, `text`, `lines` or `run_attached` is called, and a command may run
 ## many times. Arguments reach the program as they are: no shell reads them.
 ##
+## The program belongs to the call that runs it. When the task is cancelled, the
+## program is ended first, and with it all that it has started; the same happens
+## after `with_timeout` and when this program ends.
+##
 ##     branch := Command.new("git", ["branch", "--show-current"]).in_dir(project).text()!
 struct Command {
   program: String,
@@ -21,13 +24,14 @@ struct Command {
   directory: ?Path,
   variables: Array ProcessEnv,
   input: ?Array u8,
-  timeout: ?Duration
+  timeout: ?Duration,
+  grace: Duration
 }
 
 methods Command {
   fn new(program: String) -> Command { Command.new(program, []) }
   fn new(program: String, args: Array String) -> Command {
-    Command { program, args, directory: nil, variables: [], input: nil, timeout: nil }
+    Command { program, args, directory: nil, variables: [], input: nil, timeout: nil, grace: GRACE }
   }
 
   ## Runs in `directory` instead of the current one.
@@ -42,25 +46,20 @@ methods Command {
   fn with_input(self: Self, text: String) -> Command { self.with_input(io.string_to_bytes(text)) }
   fn with_input(self: Self, bytes: Array u8) -> Command { Command { ...self, input: bytes } }
 
-  ## Kills the program and gives a TimeoutError when it takes longer.
+  ## Ends the program and gives a TimeoutError when it takes longer.
   fn with_timeout(self: Self, limit: Duration) -> Command { Command { ...self, timeout: limit } }
+
+  ## How long the program has to end by itself when it is to be ended, because
+  ## of `with_timeout` or because the task was cancelled. It is asked first
+  ## (SIGTERM) and killed after this time, 2 s unless told otherwise. Zero kills
+  ## it without asking.
+  fn with_grace(self: Self, limit: Duration) -> Command { Command { ...self, grace: limit } }
 
   ## Runs the program to its end and gives its status and everything it
   ## wrote. IOError when it cannot be started. A program that reports failure
   ## is a result like any other here: see `success()`.
   fn run(self: Self) -> !Output {
-    handle := process_spawn(self.spec())!
-    input := self.input or { [] }
-    self.timeout match {
-      case nil => collect(handle, input, true),
-      case limit: Duration => with_timeout(limit) { => collect(handle, input, true) } or { error =>
-        ## The timeout is the error to give, also when the program has ended by
-        ## itself in the meantime and cannot be killed.
-        process_kill(handle, sig_kill()) or {}
-        process_wait(handle) or {}
-        error
-      }
-    }
+    collect(process_spawn(self.spec())!, self.input or { [] }, true, self.timeout, self.grace)
   }
 
   ## What the program printed, without the last line end. CommandFailed when
@@ -77,7 +76,7 @@ methods Command {
   ## prints as it goes. CommandFailed when it reports failure.
   fn run_attached(self: Self) -> !void {
     spec := self.spec().with_stdio(io.stdin(), io.stdout(), io.stderr())
-    status := process_wait(process_spawn(spec)!)!
+    status := wait_attached(process_spawn(spec)!, self.timeout, self.grace)!
     if status.success() { void } else { CommandFailed { command: self, status, stderr: "" } }
   }
 

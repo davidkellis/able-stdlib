@@ -52,11 +52,49 @@ true
 - Without `with_input` the program reads an empty input, so it never waits
   for the keyboard. `run_attached` does read it: use that for an editor or a
   progress display.
-- `with_timeout` kills the program itself. Programs that it had started live on.
+
+### No program is left behind
+
+The program belongs to the call that runs it. It is ended when
+
+- it takes longer than `with_timeout` allows,
+- the task that waits for it is cancelled, also by a `with_tasks` or a
+  `with_timeout` around it,
+- this program ends, with `os.exit` or Ctrl-C as well.
+
+It is asked first (SIGTERM), together with all that it has started, and what
+still runs after 2 seconds is killed (SIGKILL). Only then does the call return
+and do `ensure` blocks run. `with_grace` changes the 2 seconds; zero kills
+without asking.
+
+```able
+import able.std
+import able.fs
+import able.io.temp
+import able.process.{Command}
+import able.time.{Duration}
+
+fn main() -> !void {
+  temp.with_dir { dir =>
+    script := "trap 'echo saved > note; exit' TERM; while :; do sleep 0.1; done"
+    server := Command.new("sh", ["-c", script]).in_dir(dir)
+    print(server.with_timeout(Duration.from_millis(300)).text() or { error => error.message() })
+    print(fs.read_text(dir / "note")!.trim())
+  }!
+}
+```
+
+```
+timed out after 300ms
+saved
+```
+
+A program that has detached itself, as a daemon does, is not touched.
 
 For output while the program still runs, start it with `process.spawn` and a
 `ProcessSpec`; `stdout(handle)` is then an `IoHandle` to read from, and `wait`
-gives the status.
+gives the status. Such a program is yours to end: `process.stop(handle)` does
+it in the same way.
 
 ## Being asked to end (`able.os.signals`)
 
