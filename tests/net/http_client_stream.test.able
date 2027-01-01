@@ -106,4 +106,9 @@ describe("able.net.http client streams") { suite =>
       }
     }!
   }
+
+  suite.it("refuses a limit below zero") { _ctx =>
+    expect({ => with_limit(-1) }).to(raise_error_with_message("ClientOptions.max_body_bytes is -1; the smallest limit is 0, and nil sets none"))
+    expect(with_limit(0).options.max_body_bytes).to(eq(0))
+  }
 }

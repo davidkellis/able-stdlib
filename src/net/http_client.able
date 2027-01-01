@@ -3,6 +3,7 @@ package http
 import able.kernel.{Array, __able_String_from_builtin}
 import able.collections.array
 import able.compress.gzip
+import able.core.errors.{RangeError}
 import able.core.interfaces.{Error}
 import able.io
 import able.io.{Reader}
@@ -67,6 +68,10 @@ methods Client {
 
   ## A client with `options`.
   fn with_options(options: ClientOptions) -> Client {
+    options.max_body_bytes match {
+      case limit: i64 => if limit < 0 { raise RangeError { message: `ClientOptions.max_body_bytes is ${limit}; the smallest limit is 0, and nil sets none` } },
+      case nil => {}
+    }
     context := client_context(options.extra_roots, options.usual_roots, options.identity, options.verification)
     Client { handle: http_host_client(duration_nanos(options.connect_timeout), options.follow_redirects, options.keep_cookies, context), options }
   }
