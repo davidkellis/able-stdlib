@@ -95,6 +95,7 @@ GET /admin/users 200
 ```able
 import able.io.temp
 import able.net.http.{Request, Response, Router, Upload}
+import able.text.string
 
 fn main() -> !void {
   temp.with_dir { photos =>
@@ -198,6 +199,7 @@ have checked who asks.
 import able.net.{SocketAddr}
 import able.net.http.{Client, Response, Router, Server}
 import able.time.{Duration}
+import able.text.string
 
 fn main() -> !void {
   router := Router.new()
@@ -266,6 +268,53 @@ what is left after the limit; it is then false. In a program of yours the line
 with `kill` is missing, and Ctrl-C does it.
 
 ## The client
+
+```able
+import able.std
+import able.json.{FromJson, ToJson}
+import able.net.{SocketAddr}
+import able.net.http.{Client, Response, Router, Server}
+
+struct Tea { name: String, grams: i64 }
+derive ToJson, FromJson for Tea
+
+fn main() -> !void {
+  stock: HashMap String i64 := HashMap.new()
+  router := Router.new()
+    .put("/teas") { request =>
+      tea := request.body_json<Tea>()!
+      is_new := !stock.contains(tea.name)
+      stock.set(tea.name, tea.grams)
+      Response.json(if is_new { 201 } else { 200 }, tea)
+    }
+    .delete("/teas/:name") { request =>
+      if stock.remove(request.param<String>("name")!) == nil { return Response.not_found() }
+      Response.new(204)
+    }
+  server := Server.bind(SocketAddr.localhost(0), router.handler())!
+  spawn { server.serve() }
+
+  teas := `http://${server.local_addr()}/teas`
+  client := Client.new()
+  kept := client.put_json(teas, Tea { name: "mint", grams: 50 })!
+  print(`${kept.status} ${kept.body_json<Tea>()!.grams}`)
+  gone := client.delete(`${teas}/mint`)!
+  print(`${gone.status}, ${gone.body.len()} bytes`)
+  print(client.delete(`${teas}/mint`)!.status)
+}
+```
+
+```
+201 50
+204, 0 bytes
+404
+```
+
+`get`, `post`, `post_json`, `put`, `put_json`, `patch_json` and `delete` take a
+String or a `Url`. Every status is a `Response`; only a failure to get one is an
+error. `Response.new(204)` is an answer without a body. For header fields and
+other methods, `send` a request:
+`client.send(Request.json("PUT", url, tea)!.header("If-Match", version))!`.
 
 `ClientOptions` has the time limits (30 s for a request with its redirects and
 the whole response), whether redirects are followed, and `keep_cookies` for

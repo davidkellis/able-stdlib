@@ -191,14 +191,25 @@ methods Request {
   }
 
   ## A GET request for `url`.
-  fn get(url: String) -> Request { Request.new("GET", url) }
+  fn get(url: Url | String) -> Request { Request.new("GET", `${url}`) }
 
   ## A POST request for `url` with `body`, labelled `content_type`.
-  fn post(url: String, body: Array u8, content_type: String) -> Request {
-    request := Request.new("POST", url)
-    request.body = body
-    request.headers.set("Content-Type", content_type)
-    request
+  fn post(url: Url | String, body: Array u8, content_type: String) -> Request {
+    with_body(Request.new("POST", `${url}`), body, content_type)
+  }
+
+  ## A PUT request for `url` with `body`, labelled `content_type`.
+  fn put(url: Url | String, body: Array u8, content_type: String) -> Request {
+    with_body(Request.new("PUT", `${url}`), body, content_type)
+  }
+
+  ## A DELETE request for `url`.
+  fn delete(url: Url | String) -> Request { Request.new("DELETE", `${url}`) }
+
+  ## A request with `value` as JSON in its body:
+  ## `Request.json("PUT", url, tea)!.header("If-Match", version)`.
+  fn json<T: ToJson>(method: String, url: Url | String, value: T) -> !Request {
+    with_body(Request.new(method, `${url}`), __able_String_from_builtin(json.encode(value)!), "application/json")
   }
 
   ## Adds a header field and returns this request.
@@ -255,6 +266,12 @@ methods Request {
       case value: T => value
     }
   }
+}
+
+private fn with_body(request: Request, body: Array u8, content_type: String) -> Request {
+  request.body = body
+  request.headers.set("Content-Type", content_type)
+  request
 }
 
 ## A connection that has left HTTP after the answer 101 Switching Protocols.

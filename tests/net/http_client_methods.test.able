@@ -1,0 +1,63 @@
+package http_client_methods_specs
+
+import able.json.{ToJson}
+import able.net.{SocketAddr}
+import able.net.http.{Client, HttpError, Request, Response, Server}
+import able.net.url.{Url}
+import able.spec.*
+import able.text.string
+
+struct Tea { name: String, grams: i64 }
+derive ToJson for Tea
+
+## Says what it was sent: method, path, kind and body.
+fn mirror(request: Request) -> Response {
+  if request.path() == "/empty" { return Response.new(204) }
+  kind := request.headers.get("Content-Type") or { "-" }
+  tag := request.headers.get("If-Match") or { "-" }
+  Response.text(200, `${request.method} ${request.path()} ${kind} ${tag} ${request.body_text()!!}`)
+}
+
+fn serving(body: String -> !void) -> !void {
+  server := Server.bind(SocketAddr.localhost(0), mirror)!
+  spawn { server.serve() }
+  do { body(`http://${server.local_addr()}`) } ensure { server.close() or {} }
+}
+
+describe("The methods of the HTTP client") { suite =>
+  suite.it("send their name, their body and its kind") { _ctx =>
+    serving { url =>
+      client := Client.new()
+      tea := Tea { name: "mint", grams: 50 }
+      said := { answer: Response => answer.body_text()!! }
+      raw := "a,b".bytes().to_array()
+      json := "{\"name\":\"mint\",\"grams\":50}"
+      expect(said(client.get(`${url}/a`)!)).to(eq("GET /a - - "))
+      expect(said(client.post(`${url}/a`, raw, "text/csv")!)).to(eq("POST /a text/csv - a,b"))
+      expect(said(client.post_json(`${url}/a`, tea)!)).to(eq(`POST /a application/json - ${json}`))
+      expect(said(client.put(`${url}/a`, raw, "text/csv")!)).to(eq("PUT /a text/csv - a,b"))
+      expect(said(client.put_json(`${url}/a`, tea)!)).to(eq(`PUT /a application/json - ${json}`))
+      expect(said(client.patch_json(`${url}/a`, tea)!)).to(eq(`PATCH /a application/json - ${json}`))
+      expect(said(client.delete(`${url}/a`)!)).to(eq("DELETE /a - - "))
+      tagged := Request.json("PUT", `${url}/a`, tea)!.header("If-Match", "7")
+      expect(said(client.send(tagged)!)).to(eq(`PUT /a application/json 7 ${json}`))
+    }!
+  }
+
+  suite.it("take a Url as well as its text") { _ctx =>
+    serving { url =>
+      expect(Client.new().delete(Url.parse(`${url}/a%20b`)!)!.body_text()!).to(eq("DELETE /a%20b - - "))
+    }!
+    expect(Client.new().put_json("/only/a/path", 1) match { case _: HttpError => "refused", case _ => "sent" }).to(eq("refused"))
+  }
+
+  suite.it("get an answer without a body") { _ctx =>
+    serving { url =>
+      answer := Client.new().delete(`${url}/empty`)!
+      expect(answer.status).to(eq(204))
+      expect(answer.is_success()).to(be_truthy())
+      expect(answer.body.is_empty()).to(be_truthy())
+      expect(answer.body_text()!).to(eq(""))
+    }!
+  }
+}
