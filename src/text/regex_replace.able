@@ -1,7 +1,6 @@
 package regex
 
 import able.kernel.{Array, __able_String_to_builtin}
-import able.core.options.{Result}
 import able.text.string.{StringBuilder}
 
 struct RegexReplacementChar { value: char }
@@ -185,54 +184,20 @@ fn append_regex_replacement_tokens(
   nil
 }
 
-fn regex_replace_literal(regex: Regex, haystack: String, replacement: String) -> Result String {
-  capture_infos := regex.program.capture_infos
-  parse_regex_replacement_tokens(replacement, capture_infos) match {
+fn regex_replace_literal(regex: Regex, haystack: String, replacement: String) -> !String {
+  parse_regex_replacement_tokens(replacement, regex.program.capture_infos) match {
     case err: RegexCompileFailure => err,
-    case tokens: Array RegexReplacementToken => {
-      nfa := regex.program.nfa
-      index := regex.program.transition_index
-      search := regex_search_new(nfa, regex.program.capture_count, haystack)
-      haystack_bytes := search.bytes
-      builder := StringBuilder.with_capacity_bytes(haystack_bytes.len())
-      offset := 0
-      loop {
-        regex_search_find(search, nfa, index, offset) match {
-          case nil => {
-            builder.push_bytes(slice_bytes(haystack_bytes, offset, haystack_bytes.len()))
-            break
-          },
-          case match_result: RegexNFAMatch => {
-            match_start := match_result.span.start
-            match_end := match_result.span.end
-            builder.push_bytes(slice_bytes(haystack_bytes, offset, match_start))
-            found := build_match(haystack_bytes, match_result, capture_infos)
-            append_regex_replacement_tokens(builder, tokens, found) match {
-              case err: RegexCompileFailure => { return err },
-              case nil => {}
-            }
-            if match_start == match_end {
-              if match_end >= haystack_bytes.len() { break }
-              next := regex_search_next_boundary(search, match_end)
-              builder.push_bytes(slice_bytes(haystack_bytes, match_end, next))
-              offset = next
-            } else {
-              offset = match_end
-            }
-          }
-        }
-      }
-      __able_String_to_builtin(builder.buffer)
-    }
+    case tokens: Array RegexReplacementToken =>
+      regex_replace_each(regex, haystack) { out, found => append_regex_replacement_tokens(out, tokens, found) }
   }
 }
 
-fn regex_replace_function(
+## `haystack` with what `append` writes for each match in its place.
+private fn regex_replace_each(
   regex: Regex,
   haystack: String,
-  callback: Match -> String
-) -> Result String {
-  capture_infos := regex.program.capture_infos
+  append: (StringBuilder, Match) -> ?RegexCompileFailure
+) -> !String {
   nfa := regex.program.nfa
   index := regex.program.transition_index
   search := regex_search_new(nfa, regex.program.capture_count, haystack)
@@ -249,8 +214,10 @@ fn regex_replace_function(
         match_start := match_result.span.start
         match_end := match_result.span.end
         builder.push_bytes(slice_bytes(haystack_bytes, offset, match_start))
-        found := build_match(haystack_bytes, match_result, capture_infos)
-        builder.push_string(callback(found))
+        append(builder, build_match(haystack_bytes, match_result, regex.program.capture_infos)) match {
+          case err: RegexCompileFailure => { return err },
+          case nil => {}
+        }
         if match_start == match_end {
           if match_end >= haystack_bytes.len() { break }
           next := regex_search_next_boundary(search, match_end)

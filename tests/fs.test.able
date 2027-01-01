@@ -36,7 +36,6 @@ describe("able.fs") { suite =>
       expect(meta.is_file).to(be_truthy())
       expect(meta.is_dir).to(be_false())
       expect(meta.size).to(eq(5_i64))
-      expect(meta.modified_ms != nil).to(be_truthy())
     } ensure {
       cleanup_path(root)
     }
@@ -231,15 +230,7 @@ describe("able.fs") { suite =>
       meta_before := fs.stat(file)!
       fs.touch(file)!
       meta_after := fs.stat(file)!
-      meta_before.modified_ms match {
-        case before: i64 => {
-          meta_after.modified_ms match {
-            case after: i64 => expect(after >= before).to(be_truthy()),
-            case nil => expect(false).to(be_truthy())
-          }
-        },
-        case nil => expect(false).to(be_truthy())
-      }
+      expect(meta_after.modified >= meta_before.modified).to(be_truthy())
 
       fs.create_dir_all(dir)!
       fs.write_text(dir / "nested/file.txt", "x", fs.WriteOptions { create_dirs: true })!

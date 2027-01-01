@@ -3,7 +3,7 @@ package regex_leftmost_first_specs
 import able.spec.*
 import able.kernel.{Array}
 import able.core.interfaces.{Error}
-import able.text.regex.{Match, Regex, ReplacementLiteral, Span}
+import able.text.regex.{Match, Regex, Span}
 
 ## Leftmost-first matching (spec 14.2.3), in the style of Go's regexp
 ## find_test.go: a pattern, a text, and the expected first match as
@@ -78,7 +78,7 @@ describe("Regex leftmost-first alternation") { suite =>
     expect(all("foo|foobar", "foobar foo")).to(eq("foo@0,foo@7"))
     Regex.compile("a|ab") match {
       case regex: Regex => {
-        regex.replace("abab", ReplacementLiteral { value: "X" }) match {
+        regex.replace("abab", "X") match {
           case text: String => expect(text).to(eq("XbXb")),
           case err: Error => { raise err }
         }

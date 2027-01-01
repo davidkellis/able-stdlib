@@ -1,37 +1,58 @@
 package regex_replace_specs
 
 import able.spec.*
-import able.core.interfaces.{Error}
-import able.text.regex.{Match, Regex, ReplacementFunction, ReplacementLiteral}
+import able.std
+import able.text.regex.{Match, MissingGroupError, Regex, RegexCompileFailure}
 import able.text.string
 
-describe("Regex replacement") { suite =>
-  suite.it("returns built-in strings for literal replacement") { _ctx =>
-    Regex.compile("[0-9]+") match {
-      case regex: Regex => regex.replace("a12b34", ReplacementLiteral { value: "#" }) match {
-        case value: String => {
-          expect(value).to(eq("a#b#"))
-          expect(value.len_bytes()).to(eq(4))
-        },
-        case err: Error => { raise err }
-      },
-      case err: Error => { raise err }
-    }
+DATE := Regex.compile("(?<year>\\d{4})-(\\d\\d)(?<day>-\\d\\d)?")!!
+
+describe("Regex.replace") { suite =>
+  suite.it("puts a text in the place of every match") { _ctx =>
+    expect(Regex.compile("[0-9]+")!.replace("a12b34", "#")!).to(eq("a#b#"))
+    expect(Regex.compile("[0-9]+")!.replace("none", "#")!).to(eq("none"))
+    expect(DATE.replace("due 2026-12, paid 2027-01-31.", "$2/$1")!).to(eq("due 12/2026, paid 01/2027."))
+    expect(DATE.replace("2026-12", "$0: \\k<year>$$\\k<day>")!).to(eq("2026-12: 2026$"))
   }
 
-  suite.it("returns built-in strings for callback replacement") { _ctx =>
-    Regex.compile("[a-z]+") match {
-      case regex: Regex => regex.replace(
-        "ab-xy",
-        ReplacementFunction { callback: fn(found: Match) -> String { `<${found.matched}>` } }
-      ) match {
-        case value: String => {
-          expect(value).to(eq("<ab>-<xy>"))
-          expect(value.len_bytes()).to(eq(9))
-        },
-        case err: Error => { raise err }
-      },
-      case err: Error => { raise err }
-    }
+  suite.it("puts what a function makes of the match") { _ctx =>
+    shout := Regex.compile("[a-zä]+")!
+    expect(shout.replace("ab-xä") { found => `<${found.matched.to_upper()}>` }).to(eq("<AB>-<XÄ>"))
+    expect(DATE.replace("2026-12 and 2027-01-31") { found => `${found[2]!!}${found.group("day") or { "" }}` }).to(eq("12 and 01-31"))
+    ## Between all letters; each stays where it is.
+    expect(Regex.compile("")!.replace("é!") { _ => "." }).to(eq(".é.!."))
+    seen: Array String := []
+    note := fn(found: Match) -> String { seen.push(found.matched); "" }
+    expect(shout.replace("a b c", note)).to(eq("  "))
+    expect(seen).to(eq(["a", "b", "c"]))
+    expect { => shout.replace("a") { _ => raise Failure { message: "no" } } }.to(raise_error())
+  }
+
+  suite.it("says which group a text names wrongly") { _ctx =>
+    wrong := DATE.replace("nothing to see", "$9") match { case error: RegexCompileFailure => error.message(), case _ => "" }
+    expect(wrong).to(eq("replacement capture index is out of range"))
+  }
+}
+
+describe("The groups of a match") { suite =>
+  suite.it("have names and numbers") { _ctx =>
+    found := DATE.match("due 2026-12.")!!
+    expect(found[0]!).to(eq("2026-12"))
+    expect(found[1]!).to(eq("2026"))
+    expect(found[2]!).to(eq("12"))
+    expect(found["year"]!).to(eq("2026"))
+    last := 2
+    expect(found[last]!).to(eq("12"))
+    expect(found.group(1)).to(eq<?String>("2026"))
+  }
+
+  suite.it("may be missing") { _ctx =>
+    found := DATE.match("2026-12")!!
+    expect(found.group(3)).to(be_nil())
+    expect(found.group(4)).to(be_nil())
+    expect(found.group(-1)).to(be_nil())
+    expect(found.group("month")).to(be_nil())
+    expect(found[3] match { case error: MissingGroupError => error.message(), case _ => "" }).to(eq("the match has no group 3"))
+    expect(found["day"] match { case error: MissingGroupError => error.message(), case _ => "" }).to(eq("the match has no group day"))
   }
 }

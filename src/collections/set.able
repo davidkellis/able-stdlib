@@ -1,5 +1,6 @@
 package set
 import able.core.iteration.{Iterable}
+import able.kernel.{Array}
 
 ## A mutable set that iterates its values. Implementations choose their
 ## element requirements and costs (HashSet: Hash + Eq, O(1) expected;
@@ -15,6 +16,20 @@ interface Set T for S : Iterable T {
   fn len(self: Self) -> i64;
   fn clear(self: Self) -> void;
   fn is_empty(self: Self) -> bool { self.len() == 0 }
+
+  ## Adds every value of `values`. One `add` per value.
+  fn add_all(self: Self, values: Iterable T) -> void { for value: T in values { self.add(value) } }
+
+  ## Removes every value of `values`. One `remove` per value.
+  fn remove_all(self: Self, values: Iterable T) -> void { for value: T in values.to_array() { self.remove(value) } }
+
+  ## Keeps only the values for which `predicate` is true. O(n) visits plus
+  ## one `remove` per dropped value.
+  fn retain(self: Self, predicate: T -> bool) -> void {
+    doomed: Array T := Array.new()
+    for value: T in self { if !predicate(value) { doomed.push(value) } }
+    for value in doomed { self.remove(value) }
+  }
 
   ## True when every value is also in `other`. O(n) lookups in `other`.
   fn is_subset(self: Self, other: Self) -> bool {

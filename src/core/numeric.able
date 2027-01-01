@@ -1,5 +1,5 @@
 package numeric
-import able.core.errors.{DivisionByZeroError, OverflowError}
+import able.core.errors.{DivisionByZeroError, OverflowError, RangeError}
 import able.core.interfaces.{Error, Add, Sub, Mul, Div, Neg, Eq, Ord, PartialOrd, Ordering, Less, Equal, Greater, Numeric::CoreNumeric}
 import able.kernel.{Ratio, ratio_from_float}
 
@@ -47,6 +47,23 @@ interface Number for T : Numeric + PartialOrd T {
 
   fn max(self: Self, other: Self) -> Self {
     if other > self { other } else { self }
+  }
+
+  ## The number multiplied by itself, `exponent` times in all: `2.pow(10)` is
+  ## 1024, and `x.pow(0)` is 1. Exact where the type is. Raises RangeError for a
+  ## negative `exponent`, and what the multiplication raises, OverflowError for
+  ## the integers. O(log exponent) multiplications.
+  fn pow(self: Self, exponent: i64) -> Self {
+    if exponent < 0 { raise RangeError { message: `pow needs an exponent of at least 0, got ${exponent}` } }
+    result := T.one()
+    base := self
+    left := exponent
+    while left > 0 {
+      if left % 2 == 1 { result = result * base }
+      left = left // 2
+      if left > 0 { base = base * base }
+    }
+    result
   }
 
   ## Raises when `min_value > max_value`.

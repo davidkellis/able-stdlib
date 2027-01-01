@@ -7,7 +7,7 @@ package compress
 import able.collections.array
 import able.core.errors.{RangeError}
 import able.core.interfaces.{Default, Error}
-import able.io.{Close, Closed, IOError, Reader, Writer}
+import able.io.{Close, Closed, IOError, Reader, Writer, with_open}
 import able.kernel.{Array}
 
 ## The data breaks the format or fails its checksum.
@@ -101,13 +101,6 @@ methods Compressor {
     if bytes.len() == 0 { return void }
     self.sink.write(bytes)
   }
-
-  ## Releases the codec without completing the data. A closed Compressor
-  ## stays as it is.
-  fn discard(self: Self) -> void {
-    self.open = false
-    codec_deflate_end(self.handle)
-  }
 }
 
 impl Writer for Compressor {
@@ -128,6 +121,13 @@ impl Writer for Compressor {
 }
 
 impl Close for Compressor {
+  ## Releases the codec without completing the data. A closed Compressor
+  ## stays as it is.
+  fn discard(self: Self) -> void {
+    self.open = false
+    codec_deflate_end(self.handle)
+  }
+
   ## Completes the data and flushes the sink, but does not close it. Closing
   ## again does nothing.
   fn close(self: Self) -> !void {
@@ -142,11 +142,7 @@ impl Close for Compressor {
 ## Runs `body` with `writer` and closes it. When `body` returns an error or
 ## raises, the data is left incomplete, so that it cannot pass for whole.
 fn with_compressor<T>(writer: Compressor, body: Compressor -> !T) -> !T {
-  do {
-    result := body(writer)!
-    writer.close()!
-    result
-  } ensure { writer.discard() }
+  with_open(writer, body)
 }
 
 ## A Reader of the data compressed in another Reader. It reads ahead, and
@@ -206,7 +202,7 @@ impl Close for Decompressor {
 
 ## Runs `body` with `reader` and closes it on every exit.
 fn with_decompressor<T>(reader: Decompressor, body: Decompressor -> !T) -> !T {
-  do { body(reader) } ensure { reader.close() or {} }
+  with_open(reader, body)
 }
 
 private fn closed_error() -> IOError {

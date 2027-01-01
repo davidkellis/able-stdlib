@@ -13,7 +13,7 @@ import able.random.{Random}
 import able.spec.assertions.{AssertionError}
 import able.spec.gen.{Choices, Gen, Part, Unsuitable}
 import able.spec.outcome.{failure_of}
-import able.test.protocol.{Failure}
+import able.test.protocol.{TestFailure}
 import able.text.string
 
 ## How many values are tried, and the seed they come from; nil takes a new one
@@ -63,7 +63,7 @@ private struct Passed {}
 ## The generator found nothing that its filter accepts.
 private struct NoValue {}
 
-private struct Counterexample { choices: Choices, failure: Failure }
+private struct Counterexample { choices: Choices, failure: TestFailure }
 
 private union Attempt = Passed | NoValue | Counterexample
 
@@ -71,7 +71,7 @@ private fn attempt<T>(inputs: Gen T, choices: Choices, holds: T -> !void) -> Att
   value := do { choices.draw(inputs) } rescue { case _: Unsuitable => { return NoValue } }
   failure_of { => holds(value) } match {
     case nil => Passed,
-    case failure: Failure => Counterexample { choices, failure }
+    case failure: TestFailure => Counterexample { choices, failure }
   }
 }
 

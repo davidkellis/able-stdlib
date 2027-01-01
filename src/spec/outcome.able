@@ -4,11 +4,11 @@ package outcome
 
 import able.core.interfaces.{Error}
 import able.spec.assertions.{AssertionError}
-import able.test.protocol.{Failure}
+import able.test.protocol.{TestFailure}
 
 ## Runs `block`. A returned Error fails it exactly as a raised one does (spec
 ## §17.3); an AssertionError keeps its details. nil when nothing went wrong.
-fn failure_of(block: () -> !void) -> ?Failure {
+fn failure_of(block: () -> !void) -> ?TestFailure {
   error: ?Error := do {
     block() match { case error: Error => error, case _ => nil }
   } rescue {
@@ -17,10 +17,10 @@ fn failure_of(block: () -> !void) -> ?Failure {
   error?.describe_failure()
 }
 
-private fn describe_failure(error: Error) -> Failure {
+private fn describe_failure(error: Error) -> TestFailure {
   assertion_in(error) match {
-    case { message, details, location } => Failure { message, details, location },
-    case nil => Failure { message: error.message(), details: nil, location: nil }
+    case { message, details, location } => TestFailure { message, details, location },
+    case nil => TestFailure { message: error.message(), details: nil, location: nil }
   }
 }
 

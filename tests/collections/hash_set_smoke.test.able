@@ -6,7 +6,7 @@ import able.core.iteration.{IteratorEnd}
 
 fn assert(condition: bool, message: String) -> void {
   if condition { return }
-  raise RaisedText { message: message }
+  raise Failure { message: message }
 }
 
 fn check_add_contains() -> void {
@@ -113,10 +113,4 @@ describe("hash set basics") { suite =>
   suite.it("remove clear") { _ => check_remove_clear() }
   suite.it("iteration") { _ => check_iteration() }
   suite.it("set ops") { _ => check_set_ops() }
-}
-
-struct RaisedText { message: String }
-impl Error for RaisedText {
-  fn message(self: Self) -> String { self.message }
-  fn cause(self: Self) -> ?Error { nil }
 }

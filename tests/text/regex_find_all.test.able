@@ -3,7 +3,7 @@ package regex_find_all_specs
 import able.spec.*
 import able.kernel.{Array}
 import able.core.interfaces.{Error}
-import able.text.regex.{Regex, ReplacementLiteral}
+import able.text.regex.{Regex}
 
 fn spans(pattern: String, haystack: String) -> String {
   Regex.compile(pattern) match {
@@ -49,7 +49,7 @@ describe("Regex.find_all") { suite =>
   suite.it("takes both ways to write a named group") { _ctx =>
     found := Regex.compile("(?<year>[0-9]+)-(?P<month>[0-9]+)(?<rest>.*)")!!.match("2026-12 x")!!
     expect([found["year"]!!, found["month"]!!, found["rest"]!!]).to(eq(["2026", "12", " x"]))
-    expect(Regex.compile("(?<word>ab)+")!!.replace("abab!", ReplacementLiteral { value: "[$1]" })!!).to(eq("[ab]!"))
+    expect(Regex.compile("(?<word>ab)+")!!.replace("abab!", "[$1]")!!).to(eq("[ab]!"))
     expect(Regex.compile("(?i:(?<Outer>a(?<_1>b)))")!!.match("AB")!!.group("_1")).to(eq("B"))
   }
 

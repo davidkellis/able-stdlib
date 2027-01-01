@@ -1,0 +1,42 @@
+package pow_specs
+
+## `pow` of every number. The values are those of Python's `**`.
+
+import able.numbers.bigint.{BigInt}
+import able.numbers.biguint.{BigUint}
+import able.numbers.int128.{Int128}
+import able.numbers.primitives
+import able.numbers.rational.{Rational}
+import able.core.numeric.{Number}
+import able.spec.*
+
+fn cube<T: Number>(value: T) -> T { value.pow(3) }
+
+describe("pow") { suite =>
+  suite.module_path("core/numeric")
+
+  suite.it("multiplies a number by itself") { _ =>
+    expect(2.pow(10)).to(eq(1024))
+    expect((-3_i64).pow(3)).to(eq(-27_i64))
+    expect(7_u8.pow(2)).to(eq(49_u8))
+    expect(1.5.pow(2)).to(eq(2.25))
+    expect(0.pow(0)).to(eq(1))
+    expect(3_i64.pow(39)).to(eq(4052555153018976267_i64))
+    expect(`${3_i128.pow(80)}`).to(eq("147808829414345923316083210206383297601"))
+    expect(`${Rational.new(2, 3).pow(4)}`).to(eq("16/81"))
+    expect(`${BigInt.from_i64(-7).pow(25)}`).to(eq("-1341068619663964900807"))
+    expect(`${BigUint.from_u64(7).pow(25)}`).to(eq("1341068619663964900807"))
+  }
+
+  suite.it("works where the type is not known") { _ =>
+    expect(cube(4)).to(eq(64))
+    expect(cube(0.5)).to(eq(0.125))
+    expect(`${cube(BigInt.from_i64(1000000))}`).to(eq("1000000000000000000"))
+  }
+
+  suite.it("raises for what the type cannot hold") { _ =>
+    expect({ => 3_i64.pow(40) }).to(raise_error())
+    expect({ => 16_u8.pow(2) }).to(raise_error())
+    expect({ => 2.pow(-1) }).to(raise_error_with_message("pow needs an exponent of at least 0, got -1"))
+  }
+}

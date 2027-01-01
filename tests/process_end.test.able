@@ -1,0 +1,149 @@
+package process_end_specs
+
+## A program that is not wanted any more ends, with all that it has started.
+
+import able.concurrency.{TimeoutError, with_tasks, with_timeout}
+import able.fs
+import able.io.path.{Path}
+import able.io.temp
+import able.process
+import able.process.{Command, ProcessSpec}
+import able.spec.*
+import able.std
+import able.time
+import able.time.{Duration, Instant}
+
+fn ms(count: i64) -> Duration { Duration.from_millis(count) }
+
+fn shell(script: String, dir: Path) -> Command { Command.new("sh", ["-c", script]).in_dir(dir) }
+
+## Two processes that write their ids, the second a child of the first.
+FAMILY := "sh -c 'echo $$ > inner; exec sleep 60' & echo $$ > outer; wait"
+## The same, but neither ends when it is asked.
+STUBBORN := "trap '' TERM; sh -c 'echo $$ > inner; while :; do sleep 0.1; done' & echo $$ > outer; while :; do sleep 0.1; done"
+
+## Waits for the two ids.
+fn started(dir: Path) -> !Array String {
+  for name in ["inner", "outer"] {
+    while (fs.read_text(dir / name) or { "" }).trim() == "" { time.sleep(ms(5)) }
+  }
+  ["inner", "outer"].try_map { name => fs.read_text(dir / name)!.trim() }
+}
+
+## Whether the process runs; one that has ended but is not yet reaped does not.
+fn runs(id: String) -> bool {
+  state := fs.read_text(`/proc/${id}/stat`) or { return false }
+  !state.contains(") Z ")
+}
+
+fn expect_ended(ids: Array String) -> void { expect(ids.filter(runs)).to(eq([])) }
+
+describe("A program that is to end") { suite =>
+  suite.it("ends with its task, whose ensure runs only then") { _ctx =>
+    temp.with_dir { dir =>
+      begun: Channel i64 := Channel.new(1)
+      start := Instant.now()
+      task := spawn {
+        do { shell(FAMILY, dir).text() or { "" } } ensure {
+          begun.send(start.elapsed().as_millis())
+        }
+      }
+      ids := started(dir)!
+      cancelled := start.elapsed().as_millis()
+      task.cancel()
+      expect(begun.receive()!! - cancelled).to(be_less_than(1000_i64))
+      expect_ended(ids)
+      void
+    }!
+  }
+
+  suite.it("is killed when it does not end by itself in time") { _ctx =>
+    temp.with_dir { dir =>
+      command := shell(STUBBORN, dir).with_grace(ms(200))
+      done: Channel Duration := Channel.new(1)
+      task := spawn {
+        do { command.run()! } ensure { done.send(Duration.zero()) }
+      }
+      ids := started(dir)!
+      start := Instant.now()
+      task.cancel()
+      done.receive()
+      expect(start.elapsed() >= ms(200)).to(be_truthy())
+      expect_ended(ids)
+      void
+    }!
+  }
+
+  suite.it("may finish its work when it is asked to end") { _ctx =>
+    temp.with_dir { dir =>
+      polite := shell("trap 'echo saved > note; exit 0' TERM; echo $$ > inner; echo $$ > outer; while :; do sleep 0.05; done", dir)
+      expect(polite.with_timeout(ms(300)).run()).to(fail_with("timed out after 300ms"))
+      expect(fs.read_text(dir / "note")!).to(eq("saved\n"))
+    }!
+  }
+
+  suite.it("is not asked when it has no time for it") { _ctx =>
+    temp.with_dir { dir =>
+      polite := shell("trap 'echo saved > note; exit 0' TERM; while :; do sleep 0.05; done", dir)
+      expect(polite.with_timeout(ms(300)).with_grace(Duration.zero()).run()).to(fail_with("timed out after 300ms"))
+      expect(fs.exists(dir / "note")).to(be_false())
+    }!
+  }
+
+  suite.it("ends after a timeout of its own or of the block around it") { _ctx =>
+    temp.with_dir { dir =>
+      expect(shell(FAMILY, dir).with_timeout(ms(300)).text() match { case _: TimeoutError => true, case _ => false }).to(eq(true))
+      expect_ended(started(dir)!)
+    }!
+    temp.with_dir { dir =>
+      expect(with_timeout(ms(300)) { => shell(FAMILY, dir).text() } match { case _: TimeoutError => true, case _ => false }).to(eq(true))
+      ids := started(dir)!
+      for _ in 1..200 { if ids.any(runs) { time.sleep(ms(10)) } }
+      expect_ended(ids)
+    }!
+  }
+
+  suite.it("leaves nothing in a group of tasks when one fails") { _ctx =>
+    temp.with_dir { dir =>
+      outcome := with_tasks { tasks =>
+        tasks.run { => shell(FAMILY, dir).run() }
+        tasks.run { => started(dir)!!; raise Failure { message: "enough" } }
+        void
+      }
+      expect(outcome).to(fail_with("enough"))
+      expect_ended(started(dir)!)
+    }!
+  }
+
+  suite.it("does not wait for what has detached itself and holds the output") { _ctx =>
+    temp.with_dir { dir =>
+      script := "setsid sh -c 'echo $$ > inner; exec sleep 3' & echo $$ > outer; sleep 0.2"
+      start := Instant.now()
+      expect(shell(`(${script}) ; sleep 60`, dir).with_timeout(ms(600)).run()).to(fail_with("timed out after 600ms"))
+      expect(start.elapsed() < Duration.from_secs(3)).to(be_truthy())
+    }!
+  }
+
+  suite.it("ends on the terminal as well") { _ctx =>
+    temp.with_dir { dir =>
+      expect(shell(FAMILY, dir).with_timeout(ms(300)).run_attached()).to(fail_with("timed out after 300ms"))
+      expect_ended(started(dir)!)
+    }!
+  }
+
+  suite.it("is stopped by hand when it was started with spawn") { _ctx =>
+    temp.with_dir { dir =>
+      handle := process.spawn(ProcessSpec.new("sh", ["-c", FAMILY]).with_cwd(dir))!
+      ids := started(dir)!
+      waiting := spawn process.wait(handle)
+      time.sleep(ms(20))
+      waiting.cancel()
+      time.sleep(ms(20))
+      expect(ids.all(runs)).to(be_truthy())
+      expect(process.stop(handle)!.signal?.name).to(eq("TERM"))
+      expect_ended(ids)
+      ## Stopping it again changes nothing.
+      expect(process.stop(handle)!.signal?.name).to(eq("TERM"))
+    }!
+  }
+}

@@ -20,7 +20,7 @@ fn price(shop: String) -> !i64 {
   shop match {
     case "north" => 12,
     case "south" => 9,
-    case _ => RangeError { message: `no shop called ${shop}` }
+    case _ => Failure { message: `no shop called ${shop}` }
   }
 }
 
@@ -102,7 +102,8 @@ nothing came
 
 `parallel_map(items, limit, f)` applies `f` in at most `limit` tasks at a
 time and keeps the order. `try_parallel_map` is for an `f` that can fail, and
-gives all results or the first error.
+gives all results or the first error. The items are an array, a range or anything
+else that can be iterated.
 
 ```able
 package main
@@ -111,7 +112,7 @@ import able.concurrency.{parallel_map, try_parallel_map}
 import able.numbers.parse
 
 fn main() -> !void {
-  print(parallel_map([1, 2, 3, 4], 2) { n => n * n })
+  print(parallel_map(1..4, 2) { n => n * n })
   print(try_parallel_map(["12", "34"], 8) { text => i64.parse(text) }!)
   print(try_parallel_map(["12", "x"], 8) { text => i64.parse(text) } match { case error: Error => error.message(), case _ => "fine" })
 }

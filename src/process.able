@@ -1,8 +1,10 @@
 package process
 
+import able.concurrency.{FutureError}
 import able.io.path.{Path}
 import able.kernel.{Array}
 import able.io.{IOError, io_error_from_host, io_java_error, io_java_decode_error}
+import able.time.{Duration}
 
 struct ProcessEnv {
   name: String,
@@ -87,6 +89,7 @@ fn spawn(spec: ProcessSpec) -> !ProcHandle {
 }
 
 ## Waits for the process to end and returns how it ended. Returns IOError.
+## Cancelling the task ends the waiting, not the process; see `stop`.
 fn wait(handle: ProcHandle) -> !ProcessStatus {
   process_wait(handle)
 }
@@ -101,6 +104,15 @@ fn terminate(handle: ProcHandle) -> !void {
   kill(handle, sig_term())
 }
 
+## Ends the process and all that it has started, and returns how it ended: asks
+## them to (SIGTERM), and kills (SIGKILL) what still runs after `grace`, 2 s
+## unless given. What has detached itself from the process, as a daemon does,
+## is not touched. Returns IOError.
+fn stop(handle: ProcHandle, grace: ?Duration) -> !ProcessStatus {
+  process_java_end(handle, (grace or { GRACE }).as_nanos())
+  process_wait(handle)
+}
+
 fn stdin(handle: ProcHandle) -> IoHandle { process_stdin(handle) }
 fn stdout(handle: ProcHandle) -> IoHandle { process_stdout(handle) }
 fn stderr(handle: ProcHandle) -> IoHandle { process_stderr(handle) }
@@ -113,6 +125,7 @@ extern java fn process_java_spawn(command: String, args: Array String, cwd: ?Str
 
 extern java fn process_java_wait(handle: ProcHandle) -> !Array i32 {
   try { return NativeProcess.handle(handle).waitStatus(); }
+  catch (InterruptedException cancelled) { Thread.currentThread().interrupt(); throw host_error("cancelled"); }
   catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
 }
 
@@ -120,6 +133,8 @@ extern java fn process_java_kill(handle: ProcHandle, name: String) -> !void {
   try { NativeProcess.handle(handle).signal(name); }
   catch (Exception error) { throw host_error(ProcessState.encodeFailure(error)); }
 }
+
+extern java fn process_java_end(handle: ProcHandle, grace: i64) -> void { NativeProcess.handle(handle).end(grace); }
 
 extern java fn process_java_signal_name(number: i32) -> String { return NativeProcess.signalName(number); }
 extern java fn process_stdin(handle: ProcHandle) -> IoHandle { return NativeProcess.handle(handle).stdin; }
@@ -150,6 +165,7 @@ fn process_spawn(spec: ProcessSpec) -> IOError | ProcHandle {
 
 fn process_wait(handle: ProcHandle) -> IOError | ProcessStatus {
   process_java_wait(handle) match {
+    case error: Error if error.message() == "cancelled" => { raise FutureError { details: "Future cancelled" } },
     case error: Error => io_java_error(error.message()),
     case raw: Array i32 => {
       terminated: ?ProcessSignal := if raw.read_slot(1) == 0 { nil } else {

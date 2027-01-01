@@ -127,7 +127,10 @@ struct CsvTable {
 }
 
 ## Parses CSV text. Returns CsvError for malformed text. O(n).
-fn parse(text: String, options: ?CsvOptions) -> !CsvTable {
+fn parse(text: String) -> !CsvTable { parse(text, CsvOptions.default()) }
+
+## The same with `options`.
+fn parse(text: String, options: CsvOptions) -> !CsvTable {
   reader := CsvReader.new(BytesReader.from_string(text), options)
   names := reader.names()!
   rows: Array CsvRow := Array.new()

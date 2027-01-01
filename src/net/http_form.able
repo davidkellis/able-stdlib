@@ -204,8 +204,7 @@ impl Reader for Part {
 }
 
 private fn save(part: Part, path: Path) -> !i64 {
-  file := File.create(path)!
-  do { io.copy(part, file)! } ensure { file.close()! }
+  io.with_open(File.create(path)!) { file => io.copy(part, file) }
 }
 
 private fn too_large(message: String) -> HttpError { HttpError { kind: TooLarge {}, message } }

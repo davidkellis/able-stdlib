@@ -128,6 +128,34 @@ methods Url {
     Url { scheme, username, password, host, port, path: slice_text(bytes, start, end), query, fragment }
   }
 
+  ## The URL that `link` means on the page at this URL, as a browser follows it
+  ## (RFC 3986 section 5): `https://a.example/docs/intro` joined with
+  ## "../img/x.png" is `https://a.example/img/x.png`. A link that is a whole URL
+  ## stays itself. This URL should be a whole one too, or begin with "/".
+  ## Returns `UrlError` when `link` is no URL.
+  fn join(self: Self, link: Url | String) -> !Url {
+    target := link match {
+      case url: Url => url,
+      case text: String => Url.parse(text)!
+    }
+    if target.scheme != "" { return Url { ...target, path: without_dots(target.path) } }
+    if target.host != "" { return Url { ...target, scheme: self.scheme, path: without_dots(target.path) } }
+    path := if target.path == "" {
+      self.path
+    } elsif target.path.starts_with("/") {
+      without_dots(target.path)
+    } elsif self.host != "" && self.path == "" {
+      without_dots(`/${target.path}`)
+    } else {
+      before := __able_String_from_builtin(self.path)
+      without_dots(`${slice_text(before, 0, last_index_of(before, 47_u8, 0, before.len()) + 1)}${target.path}`)
+    }
+    ## Without a host, "//" at the start would be read as one.
+    if self.host == "" && self.scheme != "file" && path.starts_with("//") { path = `/.${path}` }
+    query := if target.path == "" && target.query == nil { self.query } else { target.query }
+    Url { ...self, path, query, fragment: target.fragment }
+  }
+
   ## The explicit port, else 80 for http/ws, 443 for https/wss, 21 for ftp.
   fn port_or_default(self: Self) -> ?i32 {
     self.port match {
@@ -256,6 +284,27 @@ fn encode_query(params: Array QueryParam) -> String {
     parts.push(`${percent_encode_query(param.name)}=${percent_encode_query(param.value)}`)
   }
   parts.join("&")
+}
+
+## `path` with its "." and ".." taken out (RFC 3986 section 5.2.4). O(n).
+private fn without_dots(path: String) -> String {
+  if path == "" || (!path.contains("/.") && !path.starts_with(".")) { return path }
+  rooted := path.starts_with("/")
+  kept: Array String := []
+  parts := path.split("/")
+  ## A rooted path begins with an empty part, which stands for the "/".
+  for index in (if rooted { 1_i64 } else { 0_i64 })...parts.len() {
+    part := parts.read_slot(index)
+    is_last := index == parts.len() - 1
+    if part == "." || part == ".." {
+      if part == ".." { kept.pop() }
+      ## What is left is the directory itself.
+      if is_last { kept.push("") }
+      continue
+    }
+    kept.push(part)
+  }
+  `${if rooted { "/" } else { "" }}${kept.join("/")}`
 }
 
 private fn decode_part(text: String) -> !String {

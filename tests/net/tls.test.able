@@ -68,7 +68,7 @@ fn failure<T>(outcome: !T) -> String {
 fn echo(stream: NetStream) -> !void {
   do {
     loop {
-      chunk := stream.read(4096)!
+      chunk := stream.read_chunk(4096)!
       if chunk.is_empty() { break }
       stream.write(chunk)!
     }
@@ -296,13 +296,13 @@ describe("able.net.tls connections") { suite =>
     known.close()!
     ## With TLS 1.3 a client hears only after the handshake that it is refused.
     nobody := TlsStream.connect_with("localhost", port, trusting()!)!
-    expect(failure(nobody.read(10))).to(eq("handshake failed"))
+    expect(failure(nobody.read_chunk(10))).to(eq("handshake failed"))
     nobody.close()!
     stranger := TlsStream.connect_with("localhost", port, TlsOptions { ...trusting()!, identity: identity("alone")! }) match {
       case error: NetError => kind_name(error),
       case error: Error => error.message(),
       case stream: TlsStream => {
-        answer := failure(stream.read(10))
+        answer := failure(stream.read_chunk(10))
         stream.close()!
         answer
       }
@@ -352,12 +352,12 @@ describe("able.net.tls connections") { suite =>
     expect(buffer).to(eq([2_u8, 9_u8]))
     expect(failure(client.write_range(buffer, 1, 3))).to(eq("invalid"))
     client.write([5_u8, 6_u8, 7_u8])!
-    expect(server.read(2)!).to(eq([5_u8, 6_u8]))
-    expect(server.read(2)!).to(eq([7_u8]))
+    expect(server.read_chunk(2)!).to(eq([5_u8, 6_u8]))
+    expect(server.read_chunk(2)!).to(eq([7_u8]))
     server.shutdown(ShutdownRead {})!
-    expect(server.read(2)!.is_empty()).to(be_truthy())
+    expect(server.read_chunk(2)!.is_empty()).to(be_truthy())
     server.write([1_u8])!
-    expect(client.read(2)!).to(eq([1_u8]))
+    expect(client.read_chunk(2)!).to(eq([1_u8]))
     client.close()!
     server.close()!
     server.close()
@@ -376,7 +376,7 @@ describe("able.net.tls trouble") { suite =>
       far := TcpStream.connect(SocketAddr.localhost(port))!
       spawn { echo_to(near, far) }
       loop {
-        chunk := far.read(4096)!
+        chunk := far.read_chunk(4096)!
         if chunk.is_empty() { break }
         if !slow { near.write(chunk)!; continue }
         for byte in chunk { near.write([byte])!; sleep(Duration.from_millis(5)) }
@@ -385,16 +385,16 @@ describe("able.net.tls trouble") { suite =>
     }
     accepted := spawn { stream := listener.accept()!; stream.session()!; stream.write_string("ready")!; stream }
     client := TlsStream.connect_with("localhost", relay.local_addr().port, trusting()!)!
-    expect(client.read(10)!).to(eq(__able_String_from_builtin("ready")))
+    expect(client.read_chunk(10)!).to(eq(__able_String_from_builtin("ready")))
     server := accepted.value()!
     client.set_read_timeout(Duration.from_millis(2))!
-    expect(failure(client.read(10))).to(eq("timed out"))
+    expect(failure(client.read_chunk(10))).to(eq("timed out"))
     slow = true
     server.write_string("one after the other")!
     got: Array u8 := []
     timeouts := 0
     while got.len() < 19 && timeouts < 5000 {
-      client.read(100) match {
+      client.read_chunk(100) match {
         case error: NetError => { expect(kind_name(error)).to(eq("timed out")); timeouts = timeouts + 1 },
         case error: Error => { return error },
         case bytes: Array u8 => got.push_all(bytes)
@@ -419,7 +419,7 @@ describe("able.net.tls trouble") { suite =>
       ## Hands on what comes, but not the end that the server announces.
       sent := 0_i64
       loop {
-        chunk := far.read(4096)!
+        chunk := far.read_chunk(4096)!
         sent = sent + chunk.len()
         near.write(chunk)!
         if chunk.contains(0_u8) && sent > 100000 { break }
@@ -430,7 +430,7 @@ describe("able.net.tls trouble") { suite =>
     spawn { stream := listener.accept()!; stream.write(Array.filled(200000, 65_u8))!; stream.close() }
     client := TlsStream.connect_with("localhost", relay.local_addr().port, trusting()!)!
     expect(client.read_to_end()).to(fail_with("the connection broke off before the peer ended it: what arrived may be incomplete"))
-    expect(failure(client.read(1))).to(eq("aborted"))
+    expect(failure(client.read_chunk(1))).to(eq("aborted"))
     client.close()!
     cut.value()!
     relay.close()!
@@ -442,16 +442,16 @@ describe("able.net.tls trouble") { suite =>
     plain := TcpStream.connect(listener.local_addr())!
     plain.write_string("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")!
     stream := listener.accept()!
-    expect(failure(stream.read(10))).to(eq("handshake failed"))
+    expect(failure(stream.read_chunk(10))).to(eq("handshake failed"))
     ## It stays so.
     expect(failure(stream.write([1_u8]))).to(eq("handshake failed"))
     stream.close()!
     plain.close()!
 
     server := TcpListener.bind(SocketAddr.localhost(0))!
-    spawn { tcp := server.accept()!; tcp.write_string("220 mail.example ESMTP\r\n")!; tcp.read(1000)!; tcp.close() }
+    spawn { tcp := server.accept()!; tcp.write_string("220 mail.example ESMTP\r\n")!; tcp.read_chunk(1000)!; tcp.close() }
     expect(kind_of(TlsStream.connect_with("localhost", server.local_addr().port, trusting()!))).to(eq("handshake failed"))
-    spawn { tcp := server.accept()!; tcp.read(1000)!; tcp.close() }
+    spawn { tcp := server.accept()!; tcp.read_chunk(1000)!; tcp.close() }
     expect(TlsStream.connect_with("localhost", server.local_addr().port, trusting()!)).to(fail_with("the peer ended the connection during the TLS handshake"))
     ## One that never answers.
     hasty := TlsOptions { ...trusting()!, connect_timeout: Duration.from_millis(50) }
@@ -462,13 +462,13 @@ describe("able.net.tls trouble") { suite =>
 
   suite.it("ends a waiting read when the stream is closed") { _ =>
     { client, server } := ends()!
-    waiting := spawn { failure(client.read(10)) }
+    waiting := spawn { failure(client.read_chunk(10)) }
     sleep(Duration.from_millis(50))
     client.close()!
     expect(waiting.value()!).to(eq("closed"))
-    expect(failure(client.read(10))).to(eq("closed"))
+    expect(failure(client.read_chunk(10))).to(eq("closed"))
     expect(failure(client.write([1_u8]))).to(eq("closed"))
-    expect(server.read(10)!.is_empty()).to(be_truthy())
+    expect(server.read_chunk(10)!.is_empty()).to(be_truthy())
     server.close()
   }
 
@@ -477,7 +477,7 @@ describe("able.net.tls trouble") { suite =>
     outcome := "never ended"
     ended: Channel bool := Channel.new(1)
     waiting := spawn {
-      do { outcome = failure(client.read(10)) } ensure { ended.send(true) }
+      do { outcome = failure(client.read_chunk(10)) } ensure { ended.send(true) }
     }
     sleep(Duration.from_millis(50))
     waiting.cancel()
@@ -488,7 +488,7 @@ describe("able.net.tls trouble") { suite =>
     server.close()!
     slow := with_timeout(Duration.from_millis(50)) { =>
       { client::near, server::far } := ends()!
-      near.read(10)!
+      near.read_chunk(10)!
       far.close()
     }
     expect(slow match { case error: Error => error.message(), case _ => "" }).to(eq("timed out after 50ms"))
@@ -509,12 +509,12 @@ describe("able.net.tls trouble") { suite =>
     own := identity("ec")!
     spawn {
       tcp := listener.accept()!
-      if String.from_bytes(tcp.read(8)!)! == "STARTTLS" { tcp.write_string("OK")! }
+      if String.from_bytes(tcp.read_chunk(8)!)! == "STARTTLS" { tcp.write_string("OK")! }
       echo(TlsStream.upgrade_server(tcp, own, TlsListenerOptions.default())!)
     }
     tcp := TcpStream.connect(listener.local_addr())!
     tcp.write_string("STARTTLS")!
-    expect(tcp.read(2)!.len()).to(eq(2))
+    expect(tcp.read_chunk(2)!.len()).to(eq(2))
     stream := TlsStream.upgrade(tcp, "localhost", trusting()!)!
     expect(round_trip(stream, "secret")!).to(eq("secret"))
     listener.close()
@@ -523,7 +523,7 @@ describe("able.net.tls trouble") { suite =>
 
 fn echo_to(from: TcpStream, to: TcpStream) -> !void {
   loop {
-    chunk := from.read(4096)!
+    chunk := from.read_chunk(4096)!
     if chunk.is_empty() { break }
     to.write(chunk)!
   }

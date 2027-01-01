@@ -5,6 +5,7 @@ import able.collections.array
 import able.fs
 import able.fs.{DirEntry, File, FsMetadata, SeekCurrent, SeekEnd, SeekStart}
 import able.io
+import able.time.{Duration, SystemTime}
 import able.io.{IOError, Reader, Writer, NotFound, AlreadyExists, IsADirectory, NotADirectory, DirectoryNotEmpty, InvalidInput, PermissionDenied, Closed, Other}
 import able.io.path.{Path}
 import able.io.temp
@@ -125,8 +126,8 @@ describe("able.fs walk and metadata") { suite =>
       meta := fs.stat(`${root}/b.log`)!
       expect(meta.size).to(eq(2_i64))
       expect(meta.is_file && !meta.is_dir && !meta.is_symlink).to(be_truthy())
-      expect(meta.modified_nanos > 0_i64).to(be_truthy())
-      expect(meta.modified_ms == meta.modified_nanos // 1000000_i64).to(be_truthy())
+      age := SystemTime.now() - meta.modified
+      expect(age < Duration.from_mins(5) && age > Duration.from_mins(-5)).to(be_truthy())
       expect(fs.stat(`${root}/sub`)!.is_dir).to(be_truthy())
       fs.symlink("sub/c.txt", `${root}/link`)!
       expect(fs.read_link(`${root}/link`)!).to(eq(Path.new("sub/c.txt")))
@@ -197,7 +198,9 @@ describe("able.fs walk and metadata") { suite =>
       out.write_string("Z")!
       out.sync()!
       out.close()!
-      expect(kind_of(out.close())).to(eq("Closed"))
+      ## Closing again does nothing; what is written then fails.
+      out.close()!
+      expect(kind_of(out.write_string("late"))).to(eq("Closed"))
       data := fs.read_bytes(target)!
       expect(data.len()).to(eq(13))
       expect(data.read_slot(11)).to(eq(0_u8))

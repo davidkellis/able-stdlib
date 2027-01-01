@@ -11,6 +11,7 @@ for files, `zlib` or `deflate` when a format asks for them.
 ```able
 import able.compress.gzip
 import able.io.{decode_utf8, string_to_bytes}
+import able.text.string
 
 fn main() -> !void {
   packed := gzip.compress(string_to_bytes("a line of text\n".repeat(1000)))
@@ -30,7 +31,7 @@ reads the contents of compressed data from any `io.Reader`:
 ```able
 import able.compress.{CompressOptions}
 import able.compress.gzip
-import able.fs.{File}
+import able.fs
 import able.io.{BufferedReader}
 import able.io.temp
 
@@ -38,19 +39,19 @@ fn main() -> !void {
   temp.with_dir { dir =>
     path := dir / "log.gz"
 
-    file := File.create(path)!
-    gzip.with_writer(file, CompressOptions { level: 9 }) { out =>
-      for n in 1..3 { out.write_string(`event ${n}\n`)! }
-      void
+    fs.with_file(path, fs.write_only()) { file =>
+      gzip.with_writer(file, CompressOptions { level: 9 }) { out =>
+        for n in 1..3 { out.write_line(`event ${n}`)! }
+        void
+      }
     }!
-    file.close()!
 
-    packed := File.open(path)!
-    gzip.with_reader(packed) { input =>
-      for line in BufferedReader.wrap(input).lines() { print(line) }
-      void
-    }!
-    packed.close()!
+    fs.with_file(path) { file =>
+      gzip.with_reader(file) { input =>
+        for line in BufferedReader.wrap(input).lines() { print(line) }
+        void
+      }
+    }
   }
 }
 ```

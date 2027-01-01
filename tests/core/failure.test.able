@@ -1,0 +1,33 @@
+package failure_specs
+
+import able.core.errors
+import able.spec.*
+
+fn find(name: String) -> !String {
+  if name == "ann" { "Ann" } else { Failure { message: `no such user: ${name}` } }
+}
+
+fn kind(work: () -> i64) -> String {
+  do { work(); "fine" } rescue {
+    case Failure { message } => `failure: ${message}`,
+    case _: Error => "another"
+  }
+}
+
+describe("Failure") { suite =>
+  suite.it("is an error with a text, in scope without an import") { _ctx =>
+    expect(find("ann")!).to(eq("Ann"))
+    expect(find("bob")).to(fail_with("no such user: bob"))
+  }
+
+  suite.it("can be raised, and told from other errors") { _ctx =>
+    expect(kind { => raise Failure { message: "no luck" } }).to(eq("failure: no luck"))
+    expect(kind { => raise RangeError { message: "no luck" } }).to(eq("another"))
+  }
+
+  suite.it("has no cause, and is the type that able.core.errors names") { _ctx =>
+    error: Error := errors.Failure { message: "x" }
+    expect(error.cause() == nil).to(be_truthy())
+    expect(error match { case _: Failure => true, case _ => false }).to(be_truthy())
+  }
+}

@@ -3,7 +3,7 @@ package testing_specs
 import able.kernel.{Array}
 import able.collections.array
 import able.test.protocol.{
-  Failure,
+  TestFailure,
   TestDescriptor,
   TestPlan,
   TestEvent,
@@ -46,8 +46,8 @@ describe("able.test reporters") { suite =>
     lines: Array String := Array.new()
     reporter := DocReporter(fn(line: String) -> void { lines.push(line) })
     descriptor := make_descriptor("example fails")
-    reporter.emit(case_failed { descriptor, duration_ms: 0, failure: Failure { message: "boom", details: nil, location: nil } })
-    reporter.emit(case_failed { descriptor, duration_ms: 0, failure: Failure { message: "boom", details: "why", location: nil } })
+    reporter.emit(case_failed { descriptor, duration_ms: 0, failure: TestFailure { message: "boom", details: nil, location: nil } })
+    reporter.emit(case_failed { descriptor, duration_ms: 0, failure: TestFailure { message: "boom", details: "why", location: nil } })
     expect(lines).to(eq(["example fails … FAIL: boom", "example fails … FAIL: boom (why)"]))
   }
 
@@ -58,7 +58,7 @@ describe("able.test reporters") { suite =>
     descriptor := make_descriptor("sample")
 
     reporter.emit(case_passed { descriptor, duration_ms: 0 })
-    reporter.emit(case_failed { descriptor, duration_ms: 0, failure: Failure {
+    reporter.emit(case_failed { descriptor, duration_ms: 0, failure: TestFailure {
       message: "boom",
       details: nil,
       location: nil

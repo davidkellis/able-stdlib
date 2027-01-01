@@ -8,7 +8,7 @@ package halve_test
 
 import able.spec.*
 
-fn halve(n: i64) -> !i64 { if n % 2 == 0 { n // 2 } else { RangeError { message: `${n} is odd` } } }
+fn halve(n: i64) -> !i64 { if n % 2 == 0 { n // 2 } else { Failure { message: `${n} is odd` } } }
 
 describe("halve") { suite =>
   suite.it("halves even numbers") { _ => expect(halve(4)!).to(eq(2_i64)) }

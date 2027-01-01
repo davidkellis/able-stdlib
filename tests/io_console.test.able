@@ -38,6 +38,12 @@ fn main() {
       print(io.gets() or { "end" })
       print(io.gets() or { "end" })
     },
+    case ["warn"] => {
+      io.eprint("tea ")
+      io.eprintln(7)
+      print("done")
+      io.eprintln(3.5)
+    },
     case _ => print("?")
   }
 }
@@ -74,5 +80,13 @@ describe("able.io console") { suite =>
     expect(fed(program, "text", [0xff]).starts_with("error: ")).to(be_truthy())
 
     expect(text("gets", "a\nb")).to(eq("a\nb\nend\n"))
+  }
+
+  suite.it("writes messages to the standard error") { ctx =>
+    program := ctx.temp_dir() / "console.able"
+    fs.write_text(program, PROGRAM)!
+    result := process.output(ProcessSpec.new(able_command(), ["run", `${program}`, "warn"]), [])!!
+    expect(result.stderr_text()!!).to(eq("tea 7\n3.5\n"))
+    expect(result.stdout_text()!!).to(eq("done\n"))
   }
 }

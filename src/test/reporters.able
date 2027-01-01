@@ -4,7 +4,7 @@ import able.kernel.{Array}
 import able.collections.array
 import able.text.string
 import able.test.protocol.{
-  Failure,
+  TestFailure,
   Reporter,
   TestDescriptor,
   TestEvent,
@@ -33,7 +33,7 @@ fn ReporterOutput(write_line: String -> void) -> ReporterOutputState {
   ReporterOutputState { write_line }
 }
 
-fn render_failure_line(descriptor: TestDescriptor, failure: Failure) -> String {
+fn render_failure_line(descriptor: TestDescriptor, failure: TestFailure) -> String {
   line := `${descriptor.display_name} … FAIL`
   if failure.message != "" { line = `${line}: ${failure.message}` }
   failure.details match {

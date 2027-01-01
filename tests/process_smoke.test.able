@@ -10,7 +10,7 @@ import able.process.{with_cwd, with_env}
 
 fn assert(condition: bool, message: String) -> void {
   if condition { return }
-  raise RaisedText { message: message }
+  raise Failure { message: message }
 }
 
 describe("process basics") { suite =>
@@ -51,10 +51,4 @@ describe("process basics") { suite =>
     }
     assert(saw_not_found, "spawn should return NotFound for missing command")
   }
-}
-
-struct RaisedText { message: String }
-impl Error for RaisedText {
-  fn message(self: Self) -> String { self.message }
-  fn cause(self: Self) -> ?Error { nil }
 }

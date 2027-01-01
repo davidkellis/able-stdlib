@@ -7,7 +7,7 @@ import able.core.numeric.{NumericConversionError}
 
 fn assert(condition: bool, message: String) -> void {
   if condition { return }
-  raise RaisedText { message: message }
+  raise Failure { message: message }
 }
 
 fn assert_raises(thunk: () -> void, message: String) -> void {
@@ -52,10 +52,4 @@ describe("numeric basics") { suite =>
   suite.it("ratio normalization") { _ => check_ratio_normalization() }
   suite.it("to r helpers") { _ => check_to_r_helpers() }
   suite.it("ratio result conversions") { _ => check_ratio_result_conversions() }
-}
-
-struct RaisedText { message: String }
-impl Error for RaisedText {
-  fn message(self: Self) -> String { self.message }
-  fn cause(self: Self) -> ?Error { nil }
 }

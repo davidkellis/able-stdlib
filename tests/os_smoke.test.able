@@ -10,7 +10,7 @@ import able.os
 
 fn assert(condition: bool, message: String) -> void {
   if condition { return }
-  raise RaisedText { message: message }
+  raise Failure { message: message }
 }
 
 fn cleanup_path(path_value: String) -> void {
@@ -56,10 +56,4 @@ describe("os basics") { suite =>
     }
     assert(saw_not_found, "chdir should report NotFound for missing directory")
   }
-}
-
-struct RaisedText { message: String }
-impl Error for RaisedText {
-  fn message(self: Self) -> String { self.message }
-  fn cause(self: Self) -> ?Error { nil }
 }
