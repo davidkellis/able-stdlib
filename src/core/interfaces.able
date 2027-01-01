@@ -83,7 +83,8 @@ type Neg Output = KernelNeg Output;
 type Not Output = KernelNot Output;
 type Numeric = KernelNumeric;
 
-## Callable values implement Apply (function call operator).
+## What is called with one value: functions, and types that implement it.
+## A call `x(args)` itself needs only a method `apply` (spec 7.4.4).
 interface Apply Args Result for T {
   fn apply(self: Self, args: Args) -> Result;
 }

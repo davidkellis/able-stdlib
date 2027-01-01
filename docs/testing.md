@@ -241,3 +241,6 @@ itself.
 and their opposites `--exclude-...` choose; `--fail-fast` stops at the first
 failure; `--shuffle` finds tests that depend on each other; `--parallel N` runs
 several at once. `able test --help` lists the rest.
+
+A run without any test fails (exit status 3), so a misspelled folder or filter
+does not look like success. `--allow-empty` is for projects that have no tests yet.
