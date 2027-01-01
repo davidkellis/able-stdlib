@@ -139,7 +139,7 @@ methods PgStream {
 
   private fn read(self: Self, limit: i64) -> !Array u8 {
     most := if limit > 65536 { 65536_i64 } else { limit }
-    bytes := self.guard { => self.network.read(most) }!
+    bytes := self.guard { => self.network.read_chunk(most) }!
     if bytes.is_empty() { return self.lost() }
     bytes
   }

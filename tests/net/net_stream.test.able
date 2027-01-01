@@ -1,0 +1,147 @@
+package net_stream_specs
+
+## What reads and writes bytes works over a connection, encrypted or not.
+
+import able.compress.gzip
+import able.fs
+import able.io
+import able.io.{BufferedReader, BufferedWriter, BytesWriter, Reader, Writer}
+import able.json
+import able.json.{FromJson, JsonReader, ToJson}
+import able.net.{Closed, NetError, NetStream, ShutdownWrite, SocketAddr, TcpListener, TcpStream, TimedOut}
+import able.net.tls.{Certificate, Identity, TlsListener, TlsOptions, TlsStream}
+import able.spec.*
+import able.std
+import able.time.{Duration}
+
+struct Question { id: i64, text: String }
+derive FromJson, ToJson for Question
+
+## Runs `serve` at one end of a connection and `ask` at the other, twice: over
+## plain TCP and over TLS.
+fn over_both(serve: NetStream -> !void, ask: NetStream -> !void) -> !void {
+  plain := TcpListener.bind(SocketAddr.localhost(0))!
+  do { converse({ => plain.accept() }, { => TcpStream.connect(plain.local_addr()) }, serve, ask)! } ensure { plain.close() or {} }
+
+  root := if fs.is_dir("tests/net/keys") { "tests/net/keys" } else { "keys" }
+  key := { name: String => fs.read_text(`${root}/${name}`) }
+  secret := TlsListener.bind(SocketAddr.localhost(0), Identity.from_pem(key("rsa.pem")!, key("rsa.key")!)!)!
+  options := TlsOptions { ...TlsOptions.default(), extra_roots: Certificate.parse_pem(key("root.pem")!)! }
+  do {
+    converse({ => secret.accept() }, { => TlsStream.connect_with("localhost", secret.local_addr().port, options) }, serve, ask)
+  } ensure { secret.close() or {} }
+}
+
+fn converse(accept: () -> !NetStream, connect: () -> !NetStream, serve: NetStream -> !void, ask: NetStream -> !void) -> !void {
+  server := spawn {
+    stream := accept()!
+    do { serve(stream) } ensure { stream.close() or {} }
+  }
+  stream := connect()!
+  do { ask(stream)! } ensure { stream.close() or {} }
+  server.value()!
+}
+
+## Takes any Reader and any Writer.
+fn shout(from: Reader, to: Writer) -> !void {
+  for line in BufferedReader.wrap(from).lines() { to.write_line(`${line}!`)! }
+  to.flush()
+}
+
+fn next_line(from: BufferedReader) -> ?String {
+  from.read_line() match {
+    case error: Error => { raise error },
+    case line: ?String => line
+  }
+}
+
+describe("A connection is a Reader and a Writer") { suite =>
+  suite.it("answers line by line while it is open") { _ctx =>
+    over_both({ stream => shout(stream, stream) }) { stream =>
+      answers := BufferedReader.wrap(stream)
+      for word in ["one", "two", "drei Äpfel"] {
+        stream.write_line(word)!
+        expect(next_line(answers)).to(eq<?String>(`${word}!`))
+      }
+      stream.shutdown(ShutdownWrite)!
+      expect(next_line(answers)).to(be_nil())
+    }!
+  }
+
+  suite.it("collects small writes in a BufferedWriter") { _ctx =>
+    over_both({ stream => stream.write(stream.read_to_end()!) }) { stream =>
+      out := BufferedWriter.wrap(stream)
+      for number in 1..1000 { out.write_line(number.to_string())! }
+      out.flush()!
+      stream.shutdown(ShutdownWrite)!
+      back := stream.read_to_string()!
+      expect(back.lines().len()).to(eq(1000))
+      expect(back.ends_with("\n999\n1000\n")).to(be_truthy())
+    }!
+  }
+
+  suite.it("carries compressed bytes") { _ctx =>
+    text := "the same again and again. ".repeat(4000)
+    over_both({ stream =>
+      got := gzip.with_reader(stream) { plain => plain.read_to_string() }!
+      gzip.with_writer(stream, nil) { packed => packed.write_string(got.reverse()) }
+    }) { stream =>
+      gzip.with_writer(stream, nil) { packed => packed.write_string(text) }!
+      stream.shutdown(ShutdownWrite)!
+      expect(gzip.with_reader(stream) { plain => plain.read_to_string() }! == text.reverse()).to(be_truthy())
+    }!
+  }
+
+  suite.it("carries one JSON value after the other") { _ctx =>
+    over_both({ stream =>
+      for question in JsonReader.of_lines(stream).values<Question>() {
+        json.write_lines(stream, [Question { ...question, text: "yes" }])!
+      }
+    }) { stream =>
+      answers := JsonReader.of_lines(stream).values<Question>()
+      for id in 1..3_i64 {
+        json.write_lines(stream, [Question { id, text: "really?" }])!
+        expect(answers.next() match { case answer: Question => `${answer.id} ${answer.text}`, case _ => "" }).to(eq(`${id} yes`))
+      }
+    }!
+  }
+
+  suite.it("is copied like a file") { _ctx =>
+    over_both({ stream => io.copy(stream, stream)!; void }) { stream =>
+      stream.write_string("through")!
+      stream.shutdown(ShutdownWrite)!
+      kept := BytesWriter.new()
+      expect(io.copy(stream, kept)!).to(eq(7))
+      expect(kept.text()!).to(eq("through"))
+    }!
+  }
+
+  suite.it("gives the next bytes, appended or by themselves") { _ctx =>
+    over_both({ stream => stream.write_string("abcdef") }) { stream =>
+      into := [1_u8]
+      expect(stream.read(into, 0)!).to(eq(0))
+      expect(stream.read(into, 2)!).to(eq(2))
+      expect(into).to(eq([1_u8, 97, 98]))
+      rest: Array u8 := []
+      loop {
+        chunk := stream.read_chunk(3)!
+        expect(chunk.len()).to(be_less_than(4_i64))
+        if chunk.is_empty() { break }
+        rest.push_all(chunk)
+      }
+      expect(rest).to(eq([99_u8, 100, 101, 102]))
+    }!
+  }
+
+  suite.it("fails as a connection does, also through a buffer") { _ctx =>
+    over_both({ stream => stream.read_to_end()!; void }) { stream =>
+      stream.set_read_timeout(Duration.from_millis(50))!
+      lines := BufferedReader.wrap(stream)
+      late := lines.read_line() match { case NetError { kind: TimedOut } => true, case _ => false }
+      expect(late).to(be_truthy())
+      stream.close()!
+      gone := lines.read_line() match { case NetError { kind: Closed } => true, case _ => false }
+      expect(gone).to(be_truthy())
+    }!
+  }
+}

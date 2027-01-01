@@ -3,6 +3,7 @@ package net
 import able.kernel.{Array}
 import able.collections.array
 import able.core.interfaces.{Error}
+import able.io.{Close, Reader, Writer}
 import able.time.{Duration}
 
 ## A TCP socket listening for connections. Mutable resource: close it with
@@ -79,16 +80,32 @@ methods TcpStream {
   }
 }
 
-impl NetStream for TcpStream {
-  fn read(self: Self, max_bytes: i64) -> !Array u8 { net_tcp_read(self.handle, max_bytes) }
+impl Reader for TcpStream {
+  fn read(self: Self, into: Array u8, max: i64) -> !i64 {
+    if max <= 0 { return 0 }
+    bytes := net_tcp_read(self.handle, max)!
+    into.push_all(bytes)
+    bytes.len()
+  }
+}
 
+impl Writer for TcpStream {
+  ## Waits while the send buffer is full.
+  fn write(self: Self, bytes: Array u8) -> !void { net_tcp_write(self.handle, bytes) }
+  fn flush(self: Self) -> !void { void }
+}
+
+impl Close for TcpStream {
+  ## A task blocked reading the connection fails with `Closed`.
+  fn close(self: Self) -> !void { net_close(self.handle) }
+}
+
+impl NetStream for TcpStream {
   ## Use a full array for direct JVM borrowing.
   fn read_into(self: Self, buffer: Array u8) -> !i64 {
     if buffer.is_empty() { return invalid_input("read buffer must not be empty") }
     net_tcp_read_into(self.handle, buffer)
   }
-
-  fn write(self: Self, bytes: Array u8) -> !void { net_tcp_write(self.handle, bytes) }
 
   fn write_range(self: Self, bytes: Array u8, start: i64, end: i64) -> !void {
     if start < 0 || end < start || end > bytes.len() { return invalid_input("invalid write range") }
@@ -119,5 +136,4 @@ impl NetStream for TcpStream {
 
   fn local_addr(self: Self) -> SocketAddr { host_socket_addr(net_local_addr(self.handle)) }
   fn peer_addr(self: Self) -> SocketAddr { host_socket_addr(net_peer_addr(self.handle)) }
-  fn close(self: Self) -> !void { net_close(self.handle) }
 }

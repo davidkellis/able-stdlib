@@ -223,7 +223,7 @@ private struct ConnReader {
 methods ConnReader {
   ## Reads more bytes; false at end of stream or on an error.
   fn fill(self: Self) -> bool {
-    chunk := self.stream.read(16384) or { return false }
+    chunk := self.stream.read_chunk(16384) or { return false }
     if chunk.is_empty() { return false }
     self.busy.store(true)
     if self.start >= self.buffer.len() {
@@ -383,7 +383,7 @@ private fn linger(stream: NetStream) -> void {
   stream.set_read_timeout(Duration.from_millis(500)) or { return }
   start := Instant.now()
   while start.elapsed() < Duration.from_secs(2) {
-    if (stream.read(65536) or { return }).is_empty() { return }
+    if (stream.read_chunk(65536) or { return }).is_empty() { return }
   }
 }
 

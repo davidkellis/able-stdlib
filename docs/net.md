@@ -11,6 +11,7 @@ connections are `NetError`s with a `kind` to branch on, such as `TimedOut`,
 
 ```able
 import able.net.{SocketAddr, TcpListener, TcpStream}
+import able.text.string
 
 fn main() -> !void {
   listener := TcpListener.bind(SocketAddr.localhost(0))!
@@ -34,14 +35,48 @@ fn main() -> !void {
 hello from the server
 ```
 
-Port 0 takes a free one. `read(max)` gives what has arrived, at most `max`
-bytes, and an empty array at the end. `shutdown(ShutdownWrite)` tells the peer
+Port 0 takes a free one. `read_chunk(max)` gives what has arrived, at most
+`max` bytes, and an empty array at the end. `shutdown(ShutdownWrite)` tells the peer
 that nothing more comes, while reading goes on. After
 `set_read_timeout(Duration.from_secs(5))!` a read that waits longer fails with
 `TimedOut`.
 
 One task may read while another writes. A read that waits ends when the stream is
 closed or its task is cancelled.
+
+A connection is an `io.Reader` and an `io.Writer`, as a file is, so everything
+that works on bytes works on it. This server answers line by line:
+
+```able
+import able.io.{BufferedReader}
+import able.net.{SocketAddr, TcpListener, TcpStream}
+
+fn main() -> !void {
+  listener := TcpListener.bind(SocketAddr.localhost(0))!
+  spawn {
+    stream := listener.accept()!
+    for line in BufferedReader.wrap(stream).lines() { stream.write_line(`you said ${line}`)! }
+    stream.close()
+  }
+
+  stream := TcpStream.connect(listener.local_addr())!
+  answers := BufferedReader.wrap(stream)
+  for word in ["hello", "bye"] {
+    stream.write_line(word)!
+    print(answers.read_line()!!)
+  }
+  stream.close()!
+}
+```
+
+```
+you said hello
+you said bye
+```
+
+In the same way `gzip.reader(stream)` unpacks what comes in,
+`JsonReader.of_lines(stream)` reads one JSON value after the other, and
+`BufferedWriter.wrap(stream)` collects many small writes; `flush` sends them.
 
 ## TLS
 
@@ -57,6 +92,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -keyout server.key -out server.pem \
 import able.fs
 import able.net.{NetError, NetStream, CertificateNotTrusted, SocketAddr}
 import able.net.tls.{Certificate, Identity, TlsListener, TlsOptions, TlsStream}
+import able.text.string
 
 fn greet(stream: NetStream) -> !void {
   stream.write_string("hello, encrypted\n")!

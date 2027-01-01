@@ -15,6 +15,7 @@ package tls
 import able.collections.array
 import able.core.interfaces.{Error}
 import able.kernel.{Array}
+import able.io.{Close, Reader, Writer}
 import able.net.{NetError, NetStream, Shutdown, SocketAddr, TcpListener, TcpStream, net_java_error}
 import able.text.string.{String}
 import able.time.{Duration}
@@ -150,10 +151,22 @@ private fn tls_over(tcp: TcpStream, context: IoHandle, host: ?String, protocols:
   }
 }
 
-impl NetStream for TlsStream {
-  fn read(self: Self, max_bytes: i64) -> !Array u8 { self.plain.read(max_bytes) }
-  fn read_into(self: Self, buffer: Array u8) -> !i64 { self.plain.read_into(buffer) }
+impl Reader for TlsStream {
+  fn read(self: Self, into: Array u8, max: i64) -> !i64 { self.plain.read(into, max) }
+}
+
+impl Writer for TlsStream {
   fn write(self: Self, bytes: Array u8) -> !void { self.plain.write(bytes) }
+  fn flush(self: Self) -> !void { void }
+}
+
+impl Close for TlsStream {
+  ## Tells the peer that this is the end, then closes the connection.
+  fn close(self: Self) -> !void { self.plain.close() }
+}
+
+impl NetStream for TlsStream {
+  fn read_into(self: Self, buffer: Array u8) -> !i64 { self.plain.read_into(buffer) }
   fn write_range(self: Self, bytes: Array u8, start: i64, end: i64) -> !void { self.plain.write_range(bytes, start, end) }
 
   ## Closing the write half tells the peer that nothing more comes. With TLS
@@ -165,9 +178,6 @@ impl NetStream for TlsStream {
   fn set_read_timeout(self: Self, timeout: ?Duration) -> !void { self.plain.set_read_timeout(timeout) }
   fn local_addr(self: Self) -> SocketAddr { self.plain.local_addr() }
   fn peer_addr(self: Self) -> SocketAddr { self.plain.peer_addr() }
-
-  ## Tells the peer that this is the end, then closes the connection.
-  fn close(self: Self) -> !void { self.plain.close() }
 }
 
 ## Settings for a server. By default anybody may connect.

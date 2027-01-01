@@ -126,7 +126,7 @@ REQUEST := "GET /socket HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nCon
 fn head_of(tcp: TcpStream) -> !String {
   text := ""
   while !text.ends_with("\r\n\r\n") {
-    byte := tcp.read(1)!
+    byte := tcp.read_chunk(1)!
     if byte.is_empty() { return text }
     text = `${text}${String.from_bytes(byte)!}`
   }
@@ -169,7 +169,7 @@ fn good_answer(key: String) -> String {
 fn got(tcp: TcpStream, count: i64) -> !String {
   bytes: Array u8 := []
   while bytes.len() < count {
-    more := tcp.read(count - bytes.len())!
+    more := tcp.read_chunk(count - bytes.len())!
     if more.is_empty() { break }
     bytes.push_all(more)
   }

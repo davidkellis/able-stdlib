@@ -90,14 +90,22 @@ fn io_error_from_host(kind: String, message: String, path: ?String) -> IOError {
   IOError { kind: decoded, message: message, path: path }
 }
 
-## A source of bytes: a file, a pipe, a standard stream, memory, or a
-## BufferedReader over any of these.
+## A source of bytes: a file, a pipe, a connection, a standard stream, memory,
+## or a BufferedReader over any of these.
 interface Reader for Self {
   ## Appends at most `max` bytes to `into` and returns how many it appended.
   ## Returns 0 at end of stream, or when `max` <= 0. A short count is not an
   ## end of stream. Cost: O(count), plus one host call for host-backed
   ## readers.
   fn read(self: Self, into: Array u8, max: i64) -> !i64
+
+  ## The next bytes, at most `max`; an empty array at end of stream. Cost: as
+  ## `read`.
+  fn read_chunk(self: Self, max: i64) -> !Array u8 {
+    chunk: Array u8 := Array.new()
+    self.read(chunk, max)!
+    chunk
+  }
 
   ## Every remaining byte. O(n) time and space.
   fn read_to_end(self: Self) -> !Array u8 {
@@ -115,8 +123,8 @@ interface Reader for Self {
   }
 }
 
-## A sink for bytes: a file, a pipe, a standard stream, memory, or a
-## BufferedWriter over any of these.
+## A sink for bytes: a file, a pipe, a connection, a standard stream, memory,
+## or a BufferedWriter over any of these.
 interface Writer for Self {
   ## Writes all of `bytes` or returns the error. O(bytes.len()), plus host
   ## calls for host-backed writers.
