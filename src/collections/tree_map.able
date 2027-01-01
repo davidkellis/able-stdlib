@@ -128,6 +128,21 @@ methods TreeMap K V where K: Ord {
   ## The values in ascending key order, lazily. O(1) per value.
   fn values(self: Self) -> (Iterator V) { SortedValues { cursor: sorted_cursor(self.root) } }
 
+  ## A new map with the same keys and `f` applied to each value. O(n log n).
+  fn map_values<B>(self: Self, f: V -> B) -> TreeMap K B {
+    result: TreeMap K B := TreeMap.new()
+    for entry: MapEntry K V in self { result.set(entry.key, f(entry.value)) }
+    result
+  }
+
+  ## A new map of the entries for which `predicate` is true. O(n log n).
+  ## `retain` filters in place.
+  fn filter(self: Self, predicate: MapEntry K V -> bool) -> TreeMap K V {
+    result: TreeMap K V := TreeMap.new()
+    for entry: MapEntry K V in self { if predicate(entry) { result.set(entry.key, entry.value) } }
+    result
+  }
+
   ## Removes every entry. O(1).
   fn clear(self: Self) -> void {
     self.root = sorted_empty()

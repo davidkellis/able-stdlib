@@ -123,6 +123,21 @@ methods OrderedMap K V where K: Hash + Eq {
   ## The entries from the last to the first, lazily. O(1) per entry.
   fn reversed(self: Self) -> (Iterator (MapEntry K V)) { OrderedEntries { next_node: self.back, backwards: true } }
 
+  ## A new map with the same keys and `f` applied to each value. O(n) expected.
+  fn map_values<B>(self: Self, f: V -> B) -> OrderedMap K B {
+    result: OrderedMap K B := OrderedMap.new()
+    for entry: MapEntry K V in self { result.set(entry.key, f(entry.value)) }
+    result
+  }
+
+  ## A new map of the entries for which `predicate` is true. O(n) expected.
+  ## `retain` filters in place.
+  fn filter(self: Self, predicate: MapEntry K V -> bool) -> OrderedMap K V {
+    result: OrderedMap K V := OrderedMap.new()
+    for entry: MapEntry K V in self { if predicate(entry) { result.set(entry.key, entry.value) } }
+    result
+  }
+
   private fn append(self: Self, key: K, value: V) -> void {
     node: OrderedNode K V := OrderedNode { key, value, before: nil, after: nil }
     self.nodes.set(key, node)

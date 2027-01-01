@@ -82,6 +82,7 @@ The names a program writes itself are imported by name:
 | Terminal | `fold reduce count sum product min max min_by max_by min_with max_with join to_array collect` | O(n) |
 | Searches (stop early) | `find any all position` | O(index of the first match) |
 | Sorting into a new Array | `sorted` (`T: Ord`), `sorted_by(key)`, `sorted_with(compare)` | O(n log n), stable |
+| The other way round, in a new Array | `reversed` | O(n) |
 | Terminal, last element | `last` | O(n); Array, Vector and Deque answer it in O(1) |
 | Grouping | `group_by(key) -> HashMap K (Array T)`, `count_by(key) -> HashMap K i64`, `partition(pred) -> Partition T` | O(n) expected / O(n) |
 | Free function | `unzip(pairs) -> Pair (Array A) (Array B)` | O(n) |
@@ -204,6 +205,40 @@ Array also has, all in place unless noted:
 | `clone()` (`T: Clone`) | O(n), items cloned too; one copy of the memory for numbers, strings and the like |
 | `clone_shallow()` | O(n), the same items; one copy of the memory |
 
+What changes the array and what gives a new one come in pairs:
+
+| in place | a new array |
+|---|---|
+| `sort`, `sort_by`, `sort_with` | `sorted`, `sorted_by`, `sorted_with` |
+| `reverse` | `reversed` |
+| `random.shuffle(xs)` | `random.shuffled(xs)` |
+| `retain(pred)` | `filter(pred)` |
+| `push_all(items)` | `concat(items)` |
+| `truncate(n)` | `take(n)` |
+| `dedup` | `distinct`, which also drops repeats that are apart |
+
+The ones that give a new array work on every sequence:
+
+```able
+import able.std.*
+
+fn main() {
+  words := ["pear", "fig", "apple"]
+  print(words.sorted())
+  print(words.reversed())
+  print((1..3).reversed())
+  words.reverse()
+  print(words)
+}
+```
+
+```
+[apple, fig, pear]
+[apple, fig, pear]
+[3, 2, 1]
+[apple, fig, pear]
+```
+
 Out-of-range indexes give `IndexError` (`set`, `insert`, `remove_at`,
 `swap`, `slice`, `split_at`) or `nil` (`get`).
 
@@ -241,6 +276,7 @@ survive reuse of old versions.
 | `update(k, f: ?V -> V)` | O(1) expected | O(log32 n), new map |
 | `get_or_insert_with(k, make)` | O(1) expected | - |
 | `merge(other: Iterable, combine)` | O(m) expected | O(m log32 n), built in place |
+| `set_all(entries)` | O(m) expected | `concat(other)` |
 | `merge_with(other, combine)`, `concat(other)` | - | O(n + m) worst case, shared subtrees O(1) |
 | `intersection(other)`, `difference(other)` (by key) | - | O(n + m) worst case, shared subtrees O(1) |
 | `retain(pred)` (in place) / `filter(pred)` (new map) | O(n) expected / O(n) expected | - / O(n), unchanged subtrees shared |
@@ -259,7 +295,7 @@ later insertions, including a removed key added back. The same rules
 apply to `each` from the start of the call.
 
 The `Map` interface (`able.collections.map`) defines `get_or`, `get_or_insert_with`,
-`update`, `retain` and `merge` once, in terms of `get`, `set`, `remove` and
+`update`, `retain`, `set_all` and `merge` once, in terms of `get`, `set`, `remove` and
 iteration, so every mutable map has them; generic code can take
 `M: Map K V` (and iterate its entries for keys or values). The usual
 counting idiom:
@@ -436,7 +472,8 @@ is all that [Kruskal's algorithm](../examples/cabling.able) needs.
 and leave both operands unchanged. The `Set` interface
 (`able.collections.set`) supplies `is_subset`, `is_superset` and
 `is_disjoint` for any set in terms of `contains`; the concrete sets above
-answer them faster.
+answer them faster. In place a mutable set changes with `add_all(items)`,
+`remove_all(items)` and `retain(pred)`, one `add` or `remove` per value.
 
 `PersistentSetBuilder` (or `set.builder()`) adds values in place, like
 `PersistentMapBuilder`. PersistentSet's set operations share subtrees as

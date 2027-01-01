@@ -47,6 +47,16 @@ methods Deque T {
     }
   }
 
+  ## Keeps only the elements for which `predicate` is true, in order, in
+  ## place. O(n). `filter` gives a new deque.
+  fn retain(self: Self, predicate: T -> bool) -> void {
+    for _ in 0...self.count {
+      value := self.data.read_slot(self.head)
+      self.pop_front()
+      if predicate(value) { self.push_back(value) }
+    }
+  }
+
   ## O(1).
   fn len(self: Self) -> i64 { self.count }
   ## O(1).
