@@ -2,7 +2,8 @@ package tasks_specs
 
 import able.spec.*
 import able.collections.array.{Array}
-import able.concurrency.{EmptyTaskList, first_finished, await_all, parallel_map, pause}
+import able.concurrency.{Channel, EmptyTaskList, first_finished, await_all, parallel_map, pause, try_parallel_map}
+import able.collections.hash_set.{HashSet}
 import able.time.{Duration}
 
 struct Boom {
@@ -112,5 +113,18 @@ describe("parallel_map") { suite =>
       case error: Boom => error.message()
     }
     expect(message).to(eq("boom at 120"))
+  }
+  suite.it("takes whatever can be iterated") { _ctx =>
+    expect(parallel_map(1..5, 3) { n => n * n }).to(eq([1, 4, 9, 16, 25]))
+    expect(parallel_map(HashSet.from(["a"]), 3) { name => `<${name}>` }).to(eq(["<a>"]))
+    expect(parallel_map((1..10).lazy().filter { n => n % 5 == 0 }, 2) { n => n + 1 }).to(eq([6, 11]))
+    queue: Channel i64 := Channel.new(3)
+    for n in 1..3_i64 { queue.send(n) }
+    queue.close()
+    expect(try_parallel_map(queue, 2) { n => if n == 4 { Boom { at: 4 } } else { n * 2 } }!).to(eq([2_i64, 4, 6]))
+    squares := (1..3).lazy().map { n => spawn { n * n } }
+    expect(await_all(squares)!).to(eq([1, 4, 9]))
+    one: Array (Future i64) := [spawn { 7_i64 }]
+    expect(first_finished(one.iterator()).outcome!).to(eq(7_i64))
   }
 }

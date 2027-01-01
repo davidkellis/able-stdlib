@@ -178,7 +178,7 @@ if ADDRESS != "" {
     suite.it("share a few connections") { _ =>
       with_db { db =>
         db.execute_script("drop table if exists able_counter; create table able_counter (n int); insert into able_counter values (0)")!
-        parallel_map((1..200).to_array(), 20) { _ => db.execute("update able_counter set n = n + 1")!! }
+        parallel_map(1..200, 20) { _ => db.execute("update able_counter set n = n + 1")!! }
         expect(db.query_one("select n from able_counter")!.integer(0)!).to(eq(200_i64))
         sessions := db.query_one("select count(*) from pg_stat_activity where usename = 'able' and backend_type = 'client backend'")!.integer(0)!
         expect(sessions <= 10).to(eq(true))

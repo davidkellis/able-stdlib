@@ -2,20 +2,19 @@
 
 import able.collections.array
 import able.core.interfaces.{Error}
+import able.core.iteration.{Iterable}
 import able.kernel.{Array, Channel::KernelChannel}
 
 ## Waits for every future and returns their values in order, or the first
 ## error by position once all have finished. O(n) plus the waiting.
-fn await_all<T>(futures: Array (Future T)) -> !Array T {
-  values: Array T := Array.with_capacity(futures.len())
+fn await_all<T>(futures: Iterable (Future T)) -> !Array T {
+  values: Array T := Array.new()
   failure: ?Error := nil
-  idx := 0
-  while idx < futures.len() {
-    futures.read_slot(idx).value() match {
+  for future: Future T in futures {
+    future.value() match {
       case error: Error => { if failure == nil { failure = error } },
       case value: T => values.push(value)
     }
-    idx = idx + 1
   }
   failure match {
     case error: Error => error,
@@ -23,10 +22,11 @@ fn await_all<T>(futures: Array (Future T)) -> !Array T {
   }
 }
 
-## Waits until the first of `futures` finishes and returns its position and
-## outcome. Raises if `futures` is empty. Costs one watcher task per future;
+## Waits until the first of `tasks` finishes and returns its position and
+## outcome. Raises if there are none. Costs one watcher task per future;
 ## watchers of the losers live until their futures finish. O(n).
-fn first_finished<T>(futures: Array (Future T)) -> FirstFinished T {
+fn first_finished<T>(tasks: Iterable (Future T)) -> FirstFinished T {
+  futures := tasks.to_array()
   if futures.len() == 0 { raise EmptyTaskList {} }
   finished: KernelChannel i64 := KernelChannel.new(futures.len())
   idx := 0
@@ -65,12 +65,14 @@ impl Error for EmptyTaskList {
 ##
 ##     sizes := parallel_map(paths, 4) { path => fs.metadata(path)!!.size }
 ##
+## The items are any Iterable, such as a range, which is read to its end first.
 ## Tasks claim fixed-size chunks of the items, and write each result once
 ## (no locks, no channels), so it costs O(n) calls plus O(limit) tasks and
 ## O(n / chunk) atomic claims. The first error that `transform` raises
 ## cancels the other tasks, which begin no further chunk, and is raised once
 ## they have ended. A limit below 1 counts as 1.
-fn parallel_map<T, U>(items: Array T, limit: i64, transform: T -> U) -> Array U {
+fn parallel_map<T, U>(source: Iterable T, limit: i64, transform: T -> U) -> Array U {
+  items := source.to_array()
   count := items.len()
   if count == 0 { return [] }
   task_count := if limit < 1 { 1 } elsif limit > count { count } else { limit }
@@ -98,7 +100,7 @@ fn parallel_map<T, U>(items: Array T, limit: i64, transform: T -> U) -> Array U 
 ## `parallel_map` for a `transform` that can fail: the results, or the first
 ## error:
 ## `pages := try_parallel_map(urls, 4) { url => client.get(url) }!`.
-fn try_parallel_map<T, U>(items: Array T, limit: i64, transform: T -> !U) -> !Array U {
+fn try_parallel_map<T, U>(items: Iterable T, limit: i64, transform: T -> !U) -> !Array U {
   do { parallel_map(items, limit) { item => transform(item)!! } } rescue { case error: Error => error }
 }
 
