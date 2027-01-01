@@ -275,3 +275,33 @@ hello!
 - `WebSocketOptions` has headers for the request, subprotocols, and the `tls` settings
   for `wss` URLs.
 - Messages are not compressed (`permessage-deflate` is not supported).
+
+## URLs
+
+`Url.parse` takes a URL apart, and `join` follows a link from the page on which
+it stands, as a browser does:
+
+```able
+import able.net.url.{QueryParam, Url}
+
+fn main() -> !void {
+  page := Url.parse("https://tea.example/shop/list?page=2")!
+  print(`${page.host} ${page.path} ${page.query_param("page")}`)
+  for link in ["mint", "../img/cup.png", "?page=3", "//cdn.example/a.css", "https://able.example"] {
+    print(page.join(link)!)
+  }
+  print(page.with_query_params([QueryParam { name: "find", value: "a & b" }]))
+}
+```
+
+```
+tea.example /shop/list 2
+https://tea.example/shop/mint
+https://tea.example/img/cup.png
+https://tea.example/shop/list?page=3
+https://cdn.example/a.css
+https://able.example
+https://tea.example/shop/list?find=a+%26+b
+```
+
+The client takes a `Url` as well as a String: `client.get(page.join(link)!)`.

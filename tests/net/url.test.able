@@ -36,6 +36,47 @@ describe("able.net.url") { suite =>
     expect(parts("")).to(eq("|nil|nil||nil||nil|nil"))
   }
 
+  suite.it("follows a link as RFC 3986 section 5.4 says") { _ctx =>
+    base := Url.parse("http://a/b/c/d;p?q")!!
+    cases := [
+      ## 5.4.1, normal
+      ["g:h", "g:h"], ["g", "http://a/b/c/g"], ["./g", "http://a/b/c/g"], ["g/", "http://a/b/c/g/"],
+      ["/g", "http://a/g"], ["//g", "http://g"], ["?y", "http://a/b/c/d;p?y"], ["g?y", "http://a/b/c/g?y"],
+      ["#s", "http://a/b/c/d;p?q#s"], ["g#s", "http://a/b/c/g#s"], ["g?y#s", "http://a/b/c/g?y#s"],
+      [";x", "http://a/b/c/;x"], ["g;x", "http://a/b/c/g;x"], ["g;x?y#s", "http://a/b/c/g;x?y#s"],
+      ["", "http://a/b/c/d;p?q"], [".", "http://a/b/c/"], ["./", "http://a/b/c/"], ["..", "http://a/b/"],
+      ["../", "http://a/b/"], ["../g", "http://a/b/g"], ["../..", "http://a/"], ["../../", "http://a/"],
+      ["../../g", "http://a/g"],
+      ## 5.4.2, abnormal
+      ["../../../g", "http://a/g"], ["../../../../g", "http://a/g"], ["/./g", "http://a/g"], ["/../g", "http://a/g"],
+      ["g.", "http://a/b/c/g."], [".g", "http://a/b/c/.g"], ["g..", "http://a/b/c/g.."], ["..g", "http://a/b/c/..g"],
+      ["./../g", "http://a/b/g"], ["./g/.", "http://a/b/c/g/"], ["g/./h", "http://a/b/c/g/h"], ["g/../h", "http://a/b/c/h"],
+      ["g;x=1/./y", "http://a/b/c/g;x=1/y"], ["g;x=1/../y", "http://a/b/c/y"],
+      ["g?y/./x", "http://a/b/c/g?y/./x"], ["g?y/../x", "http://a/b/c/g?y/../x"],
+      ["g#s/./x", "http://a/b/c/g#s/./x"], ["g#s/../x", "http://a/b/c/g#s/../x"], ["http:g", "http:g"]
+    ]
+    for pair in cases {
+      link := pair[0]!!
+      whole := pair[1]!!
+      expect(`${link} ${base.join(link)!!}`).to(eq(`${link} ${whole}`))
+    }
+  }
+
+  suite.it("follows links from other kinds of pages") { _ctx =>
+    joined := { page: String, link: String => Url.parse(page)!!.join(link)!!.to_string() }
+    expect(joined("http://a.example", "g?x")).to(eq("http://a.example/g?x"))
+    expect(joined("https://me:pw@a.example:8443/x/y#top", "z")).to(eq("https://me:pw@a.example:8443/x/z"))
+    expect(joined("https://me@a.example/x", "//b.example/y")).to(eq("https://b.example/y"))
+    expect(joined("file:///etc/app/main.conf", "../hosts")).to(eq("file:///etc/hosts"))
+    expect(joined("/shop/teas?page=2", "mint")).to(eq("/shop/mint"))
+    expect(joined("http://a/b//c/d", "../e")).to(eq("http://a/b//e"))
+    expect(joined("http://a/b", "/..//c")).to(eq("http://a//c"))
+    expect(joined("urn:/a/b", "..//c")).to(eq("urn:/.//c"))
+    expect(Url.parse("http://a/b")!!.join(Url.parse("c")!!)!!.to_string()).to(eq("http://a/c"))
+    expect(Url.parse("http://a/b")!!.join("c d") match { case error: UrlError => error.message(), case _ => "" })
+      .to(eq("invalid character in URL: c d"))
+  }
+
   suite.it("rejects malformed URLs") { _ctx =>
     expect(parts("http://host:99999/")).to(eq("error: invalid port in URL: http://host:99999/"))
     expect(parts("http://host:8x/")).to(eq("error: invalid port in URL: http://host:8x/"))
