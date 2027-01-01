@@ -115,6 +115,9 @@ among the members counts as its members. Two members that would look the same,
 such as `i32 | i64` or two arrays, are an error at the derive: put one of them
 in a struct of its own.
 
+A member that implements `Error` can be written but not read back: `from_json`
+returns `!T`, where such a value means that the reading failed.
+
 Many services have a field that says what an object is. Name it after `with
 field`; names for the members stand in braces, here and in the form above:
 
