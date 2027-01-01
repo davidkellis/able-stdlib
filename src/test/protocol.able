@@ -51,8 +51,8 @@ struct TestPlan {
   descriptors: Array TestDescriptor
 }
 
-## Failure payload shared across discovery and execution.
-struct Failure {
+## The failure of a test, shared across discovery and execution.
+struct TestFailure {
   message: String,
   details: ?String,
   location: ?SourceLocation
@@ -60,7 +60,7 @@ struct Failure {
 
 struct case_started { descriptor: TestDescriptor }
 struct case_passed { descriptor: TestDescriptor, duration_ms: i64 }
-struct case_failed { descriptor: TestDescriptor, duration_ms: i64, failure: Failure }
+struct case_failed { descriptor: TestDescriptor, duration_ms: i64, failure: TestFailure }
 struct case_skipped { descriptor: TestDescriptor, reason: ?String }
 struct framework_error { message: String }
 
@@ -76,11 +76,11 @@ interface Framework {
     self: Self,
     request: DiscoveryRequest,
     register: TestDescriptor -> void
-  ) -> ?Failure
+  ) -> ?TestFailure
   fn run(
     self: Self,
     plan: TestPlan,
     options: RunOptions,
     reporter: Reporter
-  ) -> ?Failure
+  ) -> ?TestFailure
 }

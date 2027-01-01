@@ -12,7 +12,8 @@ import able.kernel.{
   ParseError,
   UnwrapError,
   MatchError,
-  IndexError
+  IndexError,
+  Failure
 }
 
 export DivisionByZeroError
@@ -24,3 +25,4 @@ export ParseError
 export UnwrapError
 export MatchError
 export IndexError
+export Failure

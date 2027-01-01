@@ -8,7 +8,7 @@ import able.term.{TermSize}
 
 fn assert(condition: bool, message: String) -> void {
   if condition { return }
-  raise RaisedText { message: message }
+  raise Failure { message: message }
 }
 
 describe("term basics") { suite =>
@@ -37,10 +37,4 @@ describe("term basics") { suite =>
     }
     assert(raw_checked, "set_raw_mode should return either void or IOError")
   }
-}
-
-struct RaisedText { message: String }
-impl Error for RaisedText {
-  fn message(self: Self) -> String { self.message }
-  fn cause(self: Self) -> ?Error { nil }
 }

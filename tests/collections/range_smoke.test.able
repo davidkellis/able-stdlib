@@ -7,26 +7,26 @@ import able.core.iteration.{IteratorEnd}
 
 fn assert(condition: bool, message: String) -> void {
   if condition { return }
-  raise RaisedText { message: message }
+  raise Failure { message: message }
 }
 
 fn check_inclusive_increasing() -> void {
   iter := RangeFactory.inclusive_range(1, 3).iterator()
   iter.next() match {
     case value: i32 => assert(value == 1, "inclusive range should start at the lower bound"),
-    case IteratorEnd {} => { raise RaisedText { message: "unexpected end of iterator" } }
+    case IteratorEnd {} => { raise Failure { message: "unexpected end of iterator" } }
   }
   iter.next() match {
     case value: i32 => assert(value == 2, "inclusive range should include interior values"),
-    case IteratorEnd {} => { raise RaisedText { message: "unexpected end of iterator" } }
+    case IteratorEnd {} => { raise Failure { message: "unexpected end of iterator" } }
   }
   iter.next() match {
     case value: i32 => assert(value == 3, "inclusive range should include the upper bound"),
-    case IteratorEnd {} => { raise RaisedText { message: "unexpected end of iterator" } }
+    case IteratorEnd {} => { raise Failure { message: "unexpected end of iterator" } }
   }
   iter.next() match {
     case IteratorEnd {} => {},
-    case _ => { raise RaisedText { message: "expected iterator to be exhausted" } }
+    case _ => { raise Failure { message: "expected iterator to be exhausted" } }
   }
 }
 
@@ -39,19 +39,19 @@ fn check_decreasing() -> void {
   iter := 3.down_to(1).iterator()
   iter.next() match {
     case value: i32 => assert(value == 3, "a descending range should start at the first value"),
-    case IteratorEnd {} => { raise RaisedText { message: "unexpected end of iterator" } }
+    case IteratorEnd {} => { raise Failure { message: "unexpected end of iterator" } }
   }
   iter.next() match {
     case value: i32 => assert(value == 2, "a descending range steps backward"),
-    case IteratorEnd {} => { raise RaisedText { message: "unexpected end of iterator" } }
+    case IteratorEnd {} => { raise Failure { message: "unexpected end of iterator" } }
   }
   iter.next() match {
     case value: i32 => assert(value == 1, "a descending range includes the end bound"),
-    case IteratorEnd {} => { raise RaisedText { message: "unexpected end of iterator" } }
+    case IteratorEnd {} => { raise Failure { message: "unexpected end of iterator" } }
   }
   iter.next() match {
     case IteratorEnd {} => {},
-    case _ => { raise RaisedText { message: "expected iterator to be exhausted" } }
+    case _ => { raise Failure { message: "expected iterator to be exhausted" } }
   }
 }
 
@@ -59,10 +59,4 @@ describe("range basics") { suite =>
   suite.it("inclusive increasing") { _ => check_inclusive_increasing() }
   suite.it("reversed is empty") { _ => check_reversed_is_empty() }
   suite.it("decreasing") { _ => check_decreasing() }
-}
-
-struct RaisedText { message: String }
-impl Error for RaisedText {
-  fn message(self: Self) -> String { self.message }
-  fn cause(self: Self) -> ?Error { nil }
 }

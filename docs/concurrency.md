@@ -20,7 +20,7 @@ fn price(shop: String) -> !i64 {
   shop match {
     case "north" => 12,
     case "south" => 9,
-    case _ => RangeError { message: `no shop called ${shop}` }
+    case _ => Failure { message: `no shop called ${shop}` }
   }
 }
 

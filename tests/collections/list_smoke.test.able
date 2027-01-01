@@ -7,20 +7,20 @@ import able.core.iteration.{IteratorEnd}
 
 fn assert(condition: bool, message: String) -> void {
   if condition { return }
-  raise RaisedText { message: message }
+  raise Failure { message: message }
 }
 
 fn expect_i32(value: ?i32, expected: i32, message: String) -> void {
   value match {
     case actual: i32 => assert(actual == expected, message),
-    case nil => { raise RaisedText { message: message } }
+    case nil => { raise Failure { message: message } }
   }
 }
 
 fn expect_string(value: ?String, expected: String, message: String) -> void {
   value match {
     case actual: String => assert(actual == expected, message),
-    case nil => { raise RaisedText { message: message } }
+    case nil => { raise Failure { message: message } }
   }
 }
 
@@ -102,10 +102,4 @@ describe("list basics") { suite =>
   suite.it("prepend and tail") { _ => check_prepend_and_tail() }
   suite.it("concat and append") { _ => check_concat_and_append() }
   suite.it("reverse and iteration") { _ => check_reverse_and_iteration() }
-}
-
-struct RaisedText { message: String }
-impl Error for RaisedText {
-  fn message(self: Self) -> String { self.message }
-  fn cause(self: Self) -> ?Error { nil }
 }

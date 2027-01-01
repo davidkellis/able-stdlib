@@ -5,20 +5,20 @@ import able.collections.heap.{Heap}
 
 fn assert(condition: bool, message: String) -> void {
   if condition { return }
-  raise RaisedText { message: message }
+  raise Failure { message: message }
 }
 
 fn expect_i32(value: ?i32, expected: i32, message: String) -> void {
   value match {
     case actual: i32 => assert(actual == expected, message),
-    case nil => { raise RaisedText { message: message } }
+    case nil => { raise Failure { message: message } }
   }
 }
 
 fn expect_string(value: ?String, expected: String, message: String) -> void {
   value match {
     case actual: String => assert(actual == expected, message),
-    case nil => { raise RaisedText { message: message } }
+    case nil => { raise Failure { message: message } }
   }
 }
 
@@ -51,10 +51,4 @@ fn check_peek_and_len() -> void {
 describe("heap basics") { suite =>
   suite.it("push and pop ordering") { _ => check_push_and_pop_ordering() }
   suite.it("peek and len") { _ => check_peek_and_len() }
-}
-
-struct RaisedText { message: String }
-impl Error for RaisedText {
-  fn message(self: Self) -> String { self.message }
-  fn cause(self: Self) -> ?Error { nil }
 }

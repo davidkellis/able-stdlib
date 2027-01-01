@@ -8,13 +8,13 @@ import able.core.iteration.{Iterator, IteratorEnd}
 
 fn assert(condition: bool, message: String) -> void {
   if condition { return }
-  raise RaisedText { message: message }
+  raise Failure { message: message }
 }
 
 fn expect_i32(value: ?i32, expected: i32, message: String) -> void {
   value match {
     case actual: i32 => assert(actual == expected, message),
-    case nil => { raise RaisedText { message: message } }
+    case nil => { raise Failure { message: message } }
   }
 }
 
@@ -84,10 +84,4 @@ fn check_iteration_and_arrays() -> void {
 describe("lazy seq basics") { suite =>
   suite.it("lazy pulls") { _ => check_lazy_pulls() }
   suite.it("iteration and arrays") { _ => check_iteration_and_arrays() }
-}
-
-struct RaisedText { message: String }
-impl Error for RaisedText {
-  fn message(self: Self) -> String { self.message }
-  fn cause(self: Self) -> ?Error { nil }
 }

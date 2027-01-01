@@ -7,13 +7,13 @@ import able.collections.bit_set.{BitSet}
 
 fn assert(condition: bool, message: String) -> void {
   if condition { return }
-  raise RaisedText { message: message }
+  raise Failure { message: message }
 }
 
 fn expect_bit(value: ?i64, expected: i64, message: String) -> void {
   value match {
     case actual: i64 => assert(actual == expected, message),
-    case nil => { raise RaisedText { message: message } }
+    case nil => { raise Failure { message: message } }
   }
 }
 
@@ -66,10 +66,4 @@ describe("bit set basics") { suite =>
   suite.it("set and reset") { _ => check_set_and_reset() }
   suite.it("iteration order") { _ => check_iteration_order() }
   suite.it("clear") { _ => check_clear() }
-}
-
-struct RaisedText { message: String }
-impl Error for RaisedText {
-  fn message(self: Self) -> String { self.message }
-  fn cause(self: Self) -> ?Error { nil }
 }

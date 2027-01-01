@@ -140,6 +140,7 @@ directory.
 import able.fs
 import able.io.path.{Path}
 import able.os
+import able.text.string
 
 fn main() -> void {
   place := os.config_dir("tea") or { fail_without_home() }
@@ -147,7 +148,7 @@ fn main() -> void {
   print(settings.len_bytes())
 }
 
-fn fail_without_home() -> Path { raise RangeError { message: "there is no home directory" } }
+fn fail_without_home() -> Path { raise Failure { message: "there is no home directory" } }
 ```
 
 ## Errors

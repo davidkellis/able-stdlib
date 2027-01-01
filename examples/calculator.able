@@ -13,12 +13,6 @@ struct Variable { name: String }
 struct Binary { operator: String, left: Expr, right: Expr }
 union Expr = Number | Variable | Binary
 
-struct ParseError { message: String }
-impl Error for ParseError {
-  fn message(self: Self) -> String { self.message }
-  fn cause(self: Self) -> ?Error { nil }
-}
-
 struct Parser { tokens: Array String, position: i64 }
 
 methods Parser {
@@ -50,16 +44,16 @@ methods Parser {
 
   fn #atom() -> !Expr {
     self.next() match {
-      case nil => ParseError { message: "unexpected end" },
+      case nil => Failure { message: "unexpected end" },
       case "(" => {
         inner := self.sum()!
-        if self.next() != ")" { return ParseError { message: "missing )" } }
+        if self.next() != ")" { return Failure { message: "missing )" } }
         inner
       },
       case token: String => {
         f64.parse(token) match {
           case value: f64 => Number { value },
-          case _: Error => if token.chars().all { c => c.is_alphabetic() } { Variable { name: token } } else { ParseError { message: `unexpected ${token}` } }
+          case _: Error => if token.chars().all { c => c.is_alphabetic() } { Variable { name: token } } else { Failure { message: `unexpected ${token}` } }
         }
       }
     }
@@ -69,7 +63,7 @@ methods Parser {
 fn evaluate(expr: Expr, variables: HashMap String f64) -> !f64 {
   expr match {
     case Number { value } => value,
-    case Variable { name } => variables.get(name) or { return ParseError { message: `${name} has no value` } },
+    case Variable { name } => variables.get(name) or { return Failure { message: `${name} has no value` } },
     case Binary { operator, left, right } => {
       a := evaluate(left, variables)!
       b := evaluate(right, variables)!
@@ -86,7 +80,7 @@ fn evaluate(expr: Expr, variables: HashMap String f64) -> !f64 {
 fn calculate(text: String) -> !f64 {
   parser := Parser.new(text)
   tree := parser.sum()!
-  if parser.peek() != nil { return ParseError { message: `unexpected ${parser.peek()}` } }
+  if parser.peek() != nil { return Failure { message: `unexpected ${parser.peek()}` } }
   evaluate(tree, #{ "x": 10.0 })
 }
 

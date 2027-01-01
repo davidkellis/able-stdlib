@@ -8,20 +8,20 @@ import able.collections.array
 
 fn assert(condition: bool, message: String) -> void {
   if condition { return }
-  raise RaisedText { message: message }
+  raise Failure { message: message }
 }
 
 fn expect_i32(value: ?i32, expected: i32, message: String) -> void {
   value match {
     case actual: i32 => assert(actual == expected, message),
-    case nil => { raise(RaisedText { message: message }) }
+    case nil => { raise(Failure { message: message }) }
   }
 }
 
 fn expect_string(value: ?String, expected: String, message: String) -> void {
   value match {
     case actual: String => assert(actual == expected, message),
-    case nil => { raise(RaisedText { message: message }) }
+    case nil => { raise(Failure { message: message }) }
   }
 }
 
@@ -68,10 +68,4 @@ describe("tree map basics") { suite =>
   suite.it("insert and update") { _ => check_insert_and_update() }
   suite.it("remove and contains") { _ => check_remove_and_contains() }
   suite.it("sorted iteration") { _ => check_sorted_iteration() }
-}
-
-struct RaisedText { message: String }
-impl Error for RaisedText {
-  fn message(self: Self) -> String { self.message }
-  fn cause(self: Self) -> ?Error { nil }
 }

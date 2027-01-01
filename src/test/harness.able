@@ -4,7 +4,7 @@ import able.kernel.{Array}
 import able.collections.array
 import able.test.protocol.{
   DiscoveryRequest,
-  Failure,
+  TestFailure,
   Framework,
   Reporter,
   RunOptions,
@@ -13,16 +13,16 @@ import able.test.protocol.{
 }
 import able.test.registry.{each_framework}
 
-fn discover_all(request: DiscoveryRequest) -> Array TestDescriptor | Failure {
+fn discover_all(request: DiscoveryRequest) -> Array TestDescriptor | TestFailure {
   descriptors: Array TestDescriptor := Array.new()
-  failure: ?Failure := nil
+  failure: ?TestFailure := nil
 
   each_framework({ framework => {
     failure match {
       case nil => {
         framework.discover(request, { descriptor => descriptors.push(descriptor) }) match {
           case nil => {},
-          case err: Failure => { failure = err }
+          case err: TestFailure => { failure = err }
         }
       },
       case _ => {}
@@ -31,7 +31,7 @@ fn discover_all(request: DiscoveryRequest) -> Array TestDescriptor | Failure {
 
   failure match {
     case nil => descriptors,
-    case err: Failure => err
+    case err: TestFailure => err
   }
 }
 
@@ -53,8 +53,8 @@ fn descriptors_for_framework(descriptors: Array TestDescriptor, id: String) -> A
   filtered
 }
 
-fn run_plan(plan: TestPlan, options: RunOptions, reporter: Reporter) -> ?Failure {
-  failure: ?Failure := nil
+fn run_plan(plan: TestPlan, options: RunOptions, reporter: Reporter) -> ?TestFailure {
+  failure: ?TestFailure := nil
   focus_filtered := filter_focus(plan.descriptors)
 
   each_framework({ framework => {
@@ -65,7 +65,7 @@ fn run_plan(plan: TestPlan, options: RunOptions, reporter: Reporter) -> ?Failure
           sub_plan := TestPlan { descriptors }
           framework.run(sub_plan, options, reporter) match {
             case nil => {},
-            case err: Failure => { failure = err }
+            case err: TestFailure => { failure = err }
           }
         }
       },
@@ -127,9 +127,9 @@ fn tag_contains(tags: Array String, needle: String) -> bool {
   false
 }
 
-fn run_all(request: DiscoveryRequest, options: RunOptions, reporter: Reporter) -> ?Failure {
+fn run_all(request: DiscoveryRequest, options: RunOptions, reporter: Reporter) -> ?TestFailure {
   discover_all(request) match {
-    case failure: Failure => failure,
+    case failure: TestFailure => failure,
     case descriptors: Array TestDescriptor => {
       plan := TestPlan { descriptors }
       run_plan(plan, options, reporter)
