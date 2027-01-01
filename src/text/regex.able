@@ -391,6 +391,9 @@ methods Regex {
   }
 
   fn from_builder(builder: RegexBuilder, options: RegexOptions) -> !Regex {
+    if name := regex_builder_repeated_name(builder.capture_infos) {
+      return regex_builder_repeat_error(`duplicate named capture "${name}"`)
+    }
     validate_options(options) match {
       case err: RegexUnsupportedFeature => err,
       case nil => {

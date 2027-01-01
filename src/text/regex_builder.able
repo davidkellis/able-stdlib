@@ -197,6 +197,19 @@ fn regex_builder_repeat_error(message: String) -> RegexCompileFailure {
   RegexCompileFailure { message }
 }
 
+## The first capture name that stands twice in a builder, for instance because
+## `concat` joined two parts that each have it.
+fn regex_builder_repeated_name(captures: Array RegexCaptureInfo) -> ?String {
+  seen: Array RegexCaptureInfo := Array.with_capacity(captures.len())
+  for capture in captures {
+    if name := capture.name {
+      if regex_capture_name_seen(seen, name) { return name }
+    }
+    seen.push(capture)
+  }
+  nil
+}
+
 methods RegexBuilder {
   fn empty() -> RegexBuilder {
     regex_builder_new(regex_builder_empty_expression(), Array.new())
