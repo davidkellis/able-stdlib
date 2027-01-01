@@ -199,6 +199,8 @@ describe("remind") { suite =>
   above: `replace price with { n => price(n) + 1 }`.
 - A task keeps the replacements that held at its `spawn`. Examples that run at
   the same time (`--parallel`) do not see each other's.
+- Code that a test loads while it runs (`dyn`, `dynimport`) has its own copies of
+  functions, which a replacement does not reach; a warning says so.
 - `replace` exists only in test files. The implementations of the language for
   numbers, Strings and arrays, and functions the compiler provides, such as
   `print`, cannot be replaced.
