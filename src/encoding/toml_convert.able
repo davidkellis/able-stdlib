@@ -17,8 +17,8 @@ import able.text.string.{String}
 import able.time.{DateTime}
 
 ## What has a TOML form. For a struct of your own this is usually a table with
-## a key for each field: `derive ToToml for Point`. Write it by hand when the
-## keys have other names:
+## a key for each field: `derive ToToml for Point`, and with other keys
+## `derive ToToml for Point { x: "X" }`. By hand:
 ##
 ##     impl ToToml for Point {
 ##       fn to_toml(self: Self) -> TomlValue { TomlTable.new().with("X", #x).with("Y", #y) }
