@@ -90,4 +90,9 @@ describe("String methods") { suite =>
     filtered := value.filter(fn(ch: char) -> bool { ch != 'b' })
     expect(filtered).to(eq("aC"))
   }
+
+  suite.it("filter_map and flat_map go over the chars") { _ctx =>
+    expect("a1b2".filter_map { c => if c.is_digit() { c.to_string() } else { nil } }).to(eq(["1", "2"]))
+    expect("ab".flat_map { c => [c, c] }).to(eq(['a', 'a', 'b', 'b']))
+  }
 }
