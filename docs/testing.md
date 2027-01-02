@@ -208,6 +208,36 @@ describe("remind") { suite =>
 A function that receives its clock or its mailer as a parameter needs none of
 this; prefer that in new code.
 
+## Tasks
+
+A test fails when a task that it started fails and nobody asks for the failure:
+
+```able
+package mail_test
+
+import able.spec.*
+
+fn send(address: String) -> !void {
+  if !address.contains("@") { Failure { message: `bad address: ${address}` } }
+}
+fn order(address: String) -> String { spawn send(address); "ordered" }
+
+describe("an order") { suite =>
+  suite.it("is confirmed") { _ => expect(order("ann@example.org")).to(eq("ordered")) }
+
+  suite.it("needs an address") { _ =>
+    sent := spawn send("ann")
+    expect(sent.value() match { case e: Error => e.message(), case _ => "sent" }).to(eq("bad address: ann"))
+  }
+}
+```
+
+With `order("ann")`, the first test would fail with `Unhandled error in a task: bad
+address: ann` and the place of the `spawn`. When a test ends, `able test` waits for
+the tasks that it started, for at most one second; stop what runs forever, such as
+a server, at the end of the test or in `after_each`. A test that expects a failure
+asks the task for it, as above, or takes it with `on_task_failure`.
+
 ## Before, after, and choosing tests
 
 ```able

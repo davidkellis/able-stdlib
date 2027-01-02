@@ -21,8 +21,8 @@ import able.time.{Date, DateTime, parse_iso8601}
 import able.uuid.{Uuid}
 
 ## What has a JSON form. For a struct of your own this is usually an object with
-## a key for each field: `derive ToJson for Point`. Write it by hand when the
-## keys have other names:
+## a key for each field: `derive ToJson for Point`, and with other keys
+## `derive ToJson for Point { x: "X" }`. By hand:
 ##
 ##     impl ToJson for Point {
 ##       fn to_json(self: Self) -> JsonValue { JsonObject.new().with("X", #x).with("Y", #y) }

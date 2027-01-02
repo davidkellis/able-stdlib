@@ -4,7 +4,7 @@ package net_tls_specs
 ## says how.
 
 import able.collections.array
-import able.concurrency.{Channel, with_timeout}
+import able.concurrency.{Channel, on_task_failure, with_timeout}
 import able.core.interfaces.{Error}
 import able.crypto.sha256
 import able.fs
@@ -82,7 +82,8 @@ fn with_echo<T>(name: String, options: TlsListenerOptions, body: i32 -> !T) -> !
   spawn {
     loop {
       stream := listener.accept() or { break }
-      spawn { echo(stream) }
+      ## A client that refuses the server, or goes, is no failure here.
+      spawn { echo(stream) or {} }
     }
   }
   do { body(listener.local_addr().port) } ensure { listener.close() or {} }
@@ -366,6 +367,8 @@ describe("able.net.tls connections") { suite =>
 
 describe("able.net.tls trouble") { suite =>
   suite.it("goes on after a read timeout, also inside a record") { _ =>
+    ## The relay between the two may find either end gone.
+    on_task_failure { _ => void }
     listener := TlsListener.bind(SocketAddr.localhost(0), identity("ec")!)!
     port := listener.local_addr().port
     ## A slow network: hands bytes on one by one when `slow` is set.
@@ -409,6 +412,8 @@ describe("able.net.tls trouble") { suite =>
   }
 
   suite.it("notices a connection that is cut off") { _ =>
+    ## The relay between the two may find either end gone.
+    on_task_failure { _ => void }
     listener := TlsListener.bind(SocketAddr.localhost(0), identity("ec")!)!
     port := listener.local_addr().port
     relay := TcpListener.bind(SocketAddr.localhost(0))!
@@ -486,13 +491,11 @@ describe("able.net.tls trouble") { suite =>
     expect(failure(client.write([1_u8]))).to(eq("closed"))
     client.close()!
     server.close()!
-    slow := with_timeout(Duration.from_millis(50)) { =>
-      { client::near, server::far } := ends()!
-      near.read_chunk(10)!
-      far.close()
-    }
+    { client::near, server::far } := ends()!
+    slow := with_timeout(Duration.from_millis(50)) { => near.read_chunk(10) }
     expect(slow match { case error: Error => error.message(), case _ => "" }).to(eq("timed out after 50ms"))
-    void
+    near.close()!
+    far.close()
   }
 
   suite.it("closes although the peer does not read") { _ =>

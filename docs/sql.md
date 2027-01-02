@@ -61,7 +61,8 @@ an error for it that names the column; `row.optional<T>(column)!.value` gives ni
 `string`, `integer`, `number` and `bool` are short for the common types.
 
 A struct with `FromRow` can be read as a whole. A derived one reads each field
-from the column of its name; NULL needs a `?T`, and other columns do not matter:
+from the column of its name, or of another that the derive gives (`derive FromRow
+for User { id: "user_id" }`); NULL needs a `?T`, and other columns do not matter:
 
 ```able
 import able.collections.array
