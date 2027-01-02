@@ -277,7 +277,7 @@ survive reuse of old versions.
 | `set` | O(1) expected, amortized | O(log32 n), new map |
 | `remove` | O(1) expected | O(log32 n), new map |
 | `update(k, f: ?V -> V)` | O(1) expected | O(log32 n), new map |
-| `get_or_insert_with(k, make)` | O(1) expected | - |
+| `get_or_default(k)`, `get_or_insert_with(k, make)` | O(1) expected | - |
 | `merge(other: Iterable, combine)` | O(m) expected | O(m log32 n), built in place |
 | `set_all(entries)` | O(m) expected | `concat(other)` |
 | `merge_with(other, combine)`, `concat(other)` | - | O(n + m) worst case, shared subtrees O(1) |
@@ -297,8 +297,8 @@ before their turn, sees updates when it reaches an entry, and ignores
 later insertions, including a removed key added back. The same rules
 apply to `each` from the start of the call.
 
-The `Map` interface (`able.collections.map`) defines `get_or`, `get_or_insert_with`,
-`update`, `retain`, `set_all` and `merge` once, in terms of `get`, `set`, `remove` and
+The `Map` interface (`able.collections.map`) defines `get_or`, `get_or_default`,
+`get_or_insert_with`, `update`, `retain`, `set_all` and `merge` once, in terms of `get`, `set`, `remove` and
 iteration, so every mutable map has them; generic code can take
 `M: Map K V` (and iterate its entries for keys or values). The usual
 counting idiom:
@@ -316,12 +316,17 @@ import able.collections.hash_map.{HashMap}
 fn main() -> void {
   tags: HashMap String (Array String) := HashMap.new()
   for { first::tag, second::post } in ["able", "jvm", "able"].zip(["Intro", "Speed", "Types"]) {
-    tags.get_or_insert_with(tag) { => [] }.push(post)
+    tags.get_or_default(tag).push(post)
   }
   print(tags.get_or("able", []))
   print(tags.get_or("go", []))
 }
 ```
+
+`get_or_default(key)` gives the value of the key. If there is none yet, it first
+stores the default of the value's type: an empty array, map or set, 0, `""`, or
+what `impl Default` says for a type of your own. `get_or_insert_with(key) { => ... }`
+stores what the function gives; `get` and `get_or` store nothing.
 
 ```
 [Intro, Types]

@@ -47,6 +47,14 @@ interface Map K V for M : Iterable (MapEntry K V) {
     made
   }
 
+  ## The value for `key`; when the key is absent, stores the default value of
+  ## its type first and returns it, such as an empty array or 0
+  ## (`groups.get_or_default(word.len_chars()).push(word)`). One lookup, plus
+  ## one store when absent.
+  fn get_or_default(self: Self, key: K) -> V where V: Default {
+    self.get_or_insert_with(key, { => V.default() })
+  }
+
   ## Stores `f(current)` for `key`, where `current` is nil when the key is
   ## absent, and returns the stored value
   ## (`counts.update(word) { n => (n or { 0 }) + 1 }`). One lookup and one store.
