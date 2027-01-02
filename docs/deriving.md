@@ -6,8 +6,8 @@ each field". The language brings `PartialEq`, `Eq`, `Hash`, `Clone`, `Default`,
 
 | Interface | A derived struct | More |
 | --- | --- | --- |
-| `able.json.ToJson`, `FromJson` | an object with a key for each field | [json](json.md) |
-| `able.encoding.toml.ToToml`, `FromToml` | a table with a key for each field | [encoding](encoding.md) |
+| `able.json.ToJson`, `FromJson` | an object with a key for each field; unions too | [json](json.md) |
+| `able.encoding.toml.ToToml`, `FromToml` | a table with a key for each field; unions too | [encoding](encoding.md) |
 | `able.sql.FromRow` | a row with a column for each field | [sql](sql.md) |
 | `able.net.http.FromForm` | a form or a query with these fields | [http](http.md) |
 
@@ -104,6 +104,47 @@ the interface of the rule. Take the value of a `!field.Type` with `match` as
 above. `!` returns nil as well as errors, and for a field of type `?T` nil is a
 value like any other: such a rule would fail at the derives with a `?T` in them.
 
+## Unions
+
+A rule `for union T` is written once for each member. `each empty member` stands
+for the structs without fields, `each member` for the others, and `case` makes
+each a clause of a `match`:
+
+```able
+interface ToLog for T { fn to_log(self: Self) -> String }
+impl ToLog for i64 { fn to_log(self: Self) -> String { `${self}` } }
+
+derive rule ToLog for union T {
+  fn to_log(self: Self) -> String {
+    self match {
+      case each empty member => member.name,
+      case each member => `${member.name} ${member.value.to_log()}`
+    }
+  }
+}
+
+struct Stopped
+union State = Stopped | i64
+derive ToLog for State { Stopped: "stopped" }
+
+fn main() {
+  state: State := 3
+  print(state.to_log())
+  state = Stopped
+  print(state.to_log())
+}
+```
+
+```
+i64 3
+stopped
+```
+
+`where one member: Bound` allows one member only with that interface. That is
+for rules that read a value back: a second number among the members of a union
+in JSON is an error at the derive. A second rule, `for union T with field kind`,
+serves `derive ... for State with field "type"`; `kind` is that text in it.
+
 ## What a user sees
 
 A field that does not fit is an error at the `derive`, which names it:
@@ -111,6 +152,6 @@ A field that does not fit is an error at the `derive`, which names it:
     cannot derive ToLog for Session: field 'socket' of type Socket does not implement ToLog
 
 A mistake in the rule itself is an error at the rule, also when nobody derives
-it. A rule is for structs; for a union the user writes the implementation. A
+it. A rule is for structs or for unions, and an interface can have both. A
 rule that uses `field.name` is not for structs without names
 (`struct Pair { i64, i64 }`). The specification has all of it, in §10.2.7.

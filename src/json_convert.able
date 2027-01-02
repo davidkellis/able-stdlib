@@ -8,6 +8,8 @@ import able.collections.map.{MapEntry}
 import able.collections.tree_map.{TreeMap}
 import able.core.interfaces.{Eq, Error, Hash, Ord}
 import able.core.iteration.{Iterable, Pair}
+import able.core.errors.{Failure}
+import able.encoding.data_member.{DataArray, DataMember, DataNumber, DataText, alternatives, member_text}
 import able.encoding.data_path.{DataKey}
 import able.kernel.{Array, HashMap}
 import able.numbers.bigint.{BigInt}
@@ -35,6 +37,46 @@ derive rule ToJson for struct T {
     object := JsonObject.new()
     each field in T { object.set(field.name, field.value) }
     object
+  }
+}
+
+## A value of a union by what it holds: a struct with fields under its name,
+## `{"Circle": {"r": 1.0}}`, one without fields as its name, `"Red"`, and
+## numbers, String, bool, arrays and nil as they are.
+derive rule ToJson for union T
+  where each member: ToJson, empty member: DataText, one member: DataText, one member: DataNumber, one member: DataArray {
+  fn to_json(self: Self) -> JsonValue {
+    self match {
+      case each empty member => member.name,
+      case each member => member_to_json(member.name, member.value)
+    }
+  }
+}
+
+## With `with field "type"` every value is an object that has the name in that
+## field: `{"type": "Circle", "r": 1.0}`.
+derive rule ToJson for union T with field kind where each member: ToJson {
+  fn to_json(self: Self) -> JsonValue {
+    self match {
+      case each empty member => JsonObject.new().with(kind, member.name),
+      case each member => object_with_kind(kind, member.name, member.value.to_json())
+    }
+  }
+}
+
+private fn member_to_json<M: ToJson + DataMember>(name: String, value: M) -> JsonValue {
+  if M.plain_kind() == nil { JsonObject.new().with(name, value) } else { value.to_json() }
+}
+
+private fn object_with_kind(kind: String, name: String, json: JsonValue) -> JsonValue {
+  json match {
+    case JsonObject { entries } => {
+      if entries.contains(kind) { raise Failure { message: `the JSON of ${name} has a field "${kind}" itself` } }
+      object := JsonObject.new().with(kind, name)
+      for entry in entries { object.entries.set(entry.key, entry.value) }
+      object
+    },
+    case _ => { raise Failure { message: `the JSON of ${name} is no object, so it cannot have the field "${kind}"` } }
   }
 }
 
@@ -69,6 +111,83 @@ derive rule FromJson for struct T {
         case value: field.Type => value
       }
     }
+  }
+}
+
+## What `derive ToJson` writes for the same union.
+derive rule FromJson for union T
+  where each member: FromJson, empty member: DataText, one member: DataText, one member: DataNumber, one member: DataArray {
+  fn from_json(json: JsonValue) -> !T {
+    each empty member in T { if is_text(json, member.name) { return member.value } }
+    each member in T {
+      if holds_member<member.Type>(json, member.name) {
+        return read_member<member.Type>(json, member.name) match { case value: member.Type => value, case error: Error => error }
+      }
+    }
+    known: Array String := []
+    each empty member in T { known.push(string_text(member.name)) }
+    each member in T { known.push(member_text<member.Type>(`{${string_text(member.name)}: ...}`)) }
+    unknown_member(json, known)
+  }
+
+  fn from_missing_json() -> !T {
+    each member in T {
+      member.Type.from_missing_json() match { case value: member.Type => { return value }, case _ => {} }
+    }
+    value_error("missing")
+  }
+}
+
+derive rule FromJson for union T with field kind where each member: FromJson {
+  fn from_json(json: JsonValue) -> !T {
+    name := JsonObject.from_json(json)!.read<String>(kind)!
+    each empty member in T { if name == member.name { return member.value } }
+    each member in T {
+      if name == member.name {
+        return member.Type.from_json(json) match { case value: member.Type => value, case error: Error => error }
+      }
+    }
+    known: Array String := []
+    each empty member in T { known.push(string_text(member.name)) }
+    each member in T { known.push(string_text(member.name)) }
+    inside([kind], value_error(`expected ${alternatives(known)}, got ${string_text(name)}`))
+  }
+}
+
+private fn is_text(json: JsonValue, name: String) -> bool { json match { case text: String => text == name, case _ => false } }
+
+private fn holds_member<M: DataMember>(json: JsonValue, name: String) -> bool {
+  if kind := M.plain_kind() { return kind == plain_kind_of(json) }
+  json match { case JsonObject { entries } => entries.len() == 1 && entries.contains(name), case _ => false }
+}
+
+private fn read_member<M: FromJson + DataMember>(json: JsonValue, name: String) -> !M {
+  json match {
+    case object: JsonObject => if M.plain_kind() == nil { object.read<M>(name) } else { M.from_json(json) },
+    case _ => M.from_json(json)
+  }
+}
+
+private fn plain_kind_of(json: JsonValue) -> String {
+  json match {
+    case JsonNull => "null",
+    case _: bool => "a bool",
+    case _: String => "a string",
+    case _: JsonArray => "an array",
+    case _: JsonObject => "an object",
+    case _ => "a number"
+  }
+}
+
+private fn unknown_member(json: JsonValue, known: Array String) -> JsonError {
+  expected := alternatives(known)
+  json match {
+    case text: String => value_error(`expected ${expected}, got ${string_text(text)}`),
+    case JsonObject { entries } => {
+      keys := entries.keys().map { key => `${string_text(key)}: ...` }.to_array()
+      value_error(`expected ${expected}, got {${keys.join(", ")}}`)
+    },
+    case _ => mismatch(expected, json)
   }
 }
 
@@ -202,6 +321,12 @@ private fn integer_between(json: JsonValue, low: i64, high: i64) -> !i64 {
 private fn integer_text(json: JsonValue) -> !String { `${whole_number(json)!}` }
 
 ## ---- What may be absent, and collections ----
+
+impl ToJson for nil { fn to_json(self: Self) -> JsonValue { JsonNull } }
+impl FromJson for nil {
+  fn from_json(json: JsonValue) -> !nil { json match { case JsonNull => nil, case _ => mismatch("null", json) } }
+  fn from_missing_json() -> !nil { nil }
+}
 
 impl ToJson for ?T where T: ToJson {
   fn to_json(self: Self) -> JsonValue { self match { case nil => JsonNull, case value: T => value.to_json() } }

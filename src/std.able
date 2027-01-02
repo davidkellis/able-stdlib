@@ -20,7 +20,6 @@ package std
 export * from able.collections.array
 export * from able.collections.hash_map
 export * from able.collections.hash_set
-export * from able.collections.ranges
 export * from able.core.numeric
 export * from able.numbers.float
 export * from able.numbers.parse

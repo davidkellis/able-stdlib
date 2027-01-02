@@ -1,0 +1,47 @@
+package toml_union_specs
+
+## `derive ToToml, FromToml` for unions (spec §10.2.7).
+
+import able.spec.*
+import able.collections.array
+import able.core.interfaces.{Error}
+import able.encoding.toml
+import able.encoding.toml.{FromToml, ToToml}
+
+struct File { path: String }
+struct Mail { to: Array String }
+struct Quiet;
+union Target = File | Mail
+union Output = Target | Quiet | i64
+derive ToToml, FromToml for File
+derive ToToml, FromToml for Mail
+derive ToToml, FromToml for Target
+derive ToToml, FromToml for Output { Quiet: "quiet" }
+
+union Step = Target | Quiet
+derive ToToml, FromToml for Step with field "kind" { File: "file", Mail: "mail", Quiet: "quiet" }
+
+struct Config { main: ?Target, outputs: Array Output, steps: Array Step }
+derive ToToml, FromToml for Config
+
+fn again(text: String) -> String {
+  toml.decode<Config>(text) match { case error: Error => error.message(), case config: Config => toml.encode(config)!! }
+}
+
+describe("unions in TOML") { suite =>
+  suite.it("reads what it writes") { _ =>
+    config := Config { main: File { path: "a" }, outputs: [Mail { to: ["x"] }, Quiet, 3], steps: [File { path: "b" }, Quiet] }
+    text := toml.encode(config)!!
+    expect(again(text)).to(eq(text))
+    read := toml.decode<Config>(text)!!
+    expect(read.outputs[1]!! match { case Quiet => "quiet", case _ => "other" }).to(eq("quiet"))
+    expect(read.steps[0]!! match { case File { path } => path, case _ => "other" }).to(eq("b"))
+  }
+
+  suite.it("says what a value can be") { _ =>
+    expect(again("outputs = [1, \"quite\"]\nsteps = []")).to(eq("$.outputs[1]: expected \"quiet\", { File = ... }, { Mail = ... } or a number, got \"quite\""))
+    expect(again("outputs = []\nsteps = []\nmain = { Fil = 1 }")).to(eq("$.main: expected { File = ... } or { Mail = ... }, got { Fil = ... }"))
+    expect(again("outputs = []\nsteps = [{ kind = \"fil\" }]")).to(eq("$.steps[0].kind: expected \"quiet\", \"file\" or \"mail\", got \"fil\""))
+    expect(again("outputs = []\nsteps = [{ kind = \"file\" }]")).to(eq("$.steps[0].path: missing"))
+  }
+}

@@ -1,8 +1,7 @@
 package range
 import able.kernel.{Range::KernelRange, RangeFactory::KernelRangeFactory}
 
-## Re-export kernel Range types under the stdlib namespace. The methods that the
-## library adds to ranges are in `able.collections.ranges`.
+## Re-export kernel Range types under the stdlib namespace.
 type Range = KernelRange;
 type RangeFactory = KernelRangeFactory;
 Range := KernelRange

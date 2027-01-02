@@ -1,0 +1,45 @@
+## What becomes of a failed task that nobody asked for its result.
+
+import able.core.interfaces.{Error}
+
+## A task that failed while nobody asked for its `value()`, its `status()` or
+## waited for it with `await`, and nobody can any more.
+struct TaskFailure {
+  ## What the task raised or returned with `!`.
+  error: Error,
+  ## The message that is printed without a handler: the error, where it was
+  ## raised, and where the task was started.
+  report: String
+}
+
+## Calls `handler` for every failed task that nobody asked, from now on and
+## instead of the message on stderr:
+##
+##     on_task_failure { failure => log.error(failure.report) }
+##
+## The handler runs in a task of its own, one failure after the other, and is
+## the only one: a later call takes its place. The program waits for it before
+## it ends. When the handler fails itself, both errors are printed.
+fn on_task_failure(handler: TaskFailure -> void) -> void {
+  failures := failures_handle()
+  spawn {
+    while failures_next(failures) {
+      do {
+        error := do { failures_raise(failures); nil } rescue { case error: Error => error }
+        if error != nil { handler(TaskFailure { error, report: failures_report(failures) }) }
+      } rescue { case problem: Error => failures_refused(failures, problem.message()) }
+    }
+  }
+}
+
+private extern java fn failures_handle() -> IoHandle { return able.prog.TaskFailures.handle(); }
+
+private extern java fn failures_next(failures: IoHandle) -> bool { return able.prog.TaskFailures.next(failures); }
+
+private extern java fn failures_report(failures: IoHandle) -> String { return able.prog.TaskFailures.text(failures); }
+
+private extern java fn failures_raise(failures: IoHandle) -> void { able.prog.TaskFailures.raise(failures); }
+
+private extern java fn failures_refused(failures: IoHandle, problem: String) -> void {
+  able.prog.TaskFailures.refused(failures, problem);
+}

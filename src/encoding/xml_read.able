@@ -251,7 +251,7 @@ methods XmlReader {
     written := self.name()!
     given := self.attributes(">")!
     outer_scope := self.scope.len()
-    namespaces := given.lazy().filter_map { attribute => attribute.declared_prefix() }.to_array()
+    namespaces := given.filter_map { attribute => attribute.declared_prefix() }
     for { prefix, uri } in namespaces { check_prefix(prefix, uri, place)! }
     self.scope.push_all(namespaces)
     name := self.resolve(written, true, place)!

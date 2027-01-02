@@ -103,6 +103,9 @@ Your own types take part with `ToToml` and `FromToml`. A derived one is a table
 with a key for each field. TOML has no null, so the key of a `?T` that is nil is
 left out, and may be missing. [JSON](json.md) shows when to write them by hand.
 
+A union is derived by the rule that [JSON](json.md#unions) has: `{ Circle = { r = 1.0 } }`,
+`"Hidden"`, or `{ type = "circle", r = 1.0 }` with `with field "type"`.
+
 ```able
 import able.encoding.toml
 import able.encoding.toml.{FromToml, ToToml, TomlLocalDate, TomlTable}

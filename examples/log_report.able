@@ -33,7 +33,7 @@ fn parse_hit(pattern: Regex, line: String) -> ?Hit {
 fn main() -> !void {
   pattern := Regex.compile("^\\S+ [A-Z]+ (?P<path>\\S+) (?P<status>\\d{3}) (?P<millis>\\d+)ms$")!
   lines := LOG.lines()
-  hits := lines.lazy().filter_map { line => parse_hit(pattern, line) }.to_array()
+  hits := lines.filter_map { line => parse_hit(pattern, line) }
   print(`${hits.len()} requests, ${lines.len() - hits.len()} other lines`)
 
   for { key::path, value::visits } in hits.group_by { hit => hit.path }.sorted_by { entry => entry.key } {

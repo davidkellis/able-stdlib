@@ -76,14 +76,13 @@ import it to call them:
 | To call methods of | import |
 |---|---|
 | an array (`map`, `sort`, `zip`, ...) | `able.collections.array` |
-| a range (`map`, `filter`, `filter_map`, `flat_map`) | `able.collections.ranges` |
 | a `HashMap` or `#{...}` (`get`, `update`, ...) | `able.collections.hash_map` |
 | a `String` or `char` (`split`, `trim`, `is_digit`, ...) | `able.text.string` |
 | a number: `i64.parse`, `f64.parse` | `able.numbers.parse` |
 | a number: `format("%,.2f")`, `format_fixed` | `able.text.format` |
 
-What every iterable has (`fold`, `sum`, `max_by`, `sorted_by`, `lazy`, ...)
-needs no import. [docs/collections.md](docs/collections.md) says which is which.
+What every iterable has (`map`, `filter`, `fold`, `sum`, `max_by`, `sorted_by`,
+`lazy`, ...) needs no import. [docs/collections.md](docs/collections.md) says which is which.
 
 `xs.clone()` gives you your own copy, items included; `xs.clone_shallow()` a new
 collection with the same items.
@@ -95,7 +94,7 @@ collection with the same items.
 | `core.interfaces`, `core.errors` | `Display`, `Eq`, `Ord`, `Hash`, `Clone`, `Default`, the operators, `Error`; the standard errors | |
 | `core.iteration` | `Iterator`, `Iterable`, `Enumerable`, `Pair` | [collections](docs/collections.md) |
 | `core.options` | methods on `?T` and `!T` | |
-| `collections.*` | `array`, `ranges`, `hash_map`, `hash_set`, `deque`, `queue`, `heap`, `linked_list`, `bit_set`, `tree_map`, `tree_set`, `ordered_map`, `lru_cache`, `counter`, `union_find`, `lazy_seq`; persistent `vector`, `list`, `persistent_map` (and `PersistentSet`), `persistent_queue`, `persistent_sorted_map`, `persistent_sorted_set` | [collections](docs/collections.md) |
+| `collections.*` | `array`, `hash_map`, `hash_set`, `deque`, `queue`, `heap`, `linked_list`, `bit_set`, `tree_map`, `tree_set`, `ordered_map`, `lru_cache`, `counter`, `union_find`, `lazy_seq`; persistent `vector`, `list`, `persistent_map` (and `PersistentSet`), `persistent_queue`, `persistent_sorted_map`, `persistent_sorted_set` | [collections](docs/collections.md) |
 | `text.string` | search, trim, case, split, wrap, pad; chars and graphemes are named | [strings](docs/strings.md) |
 | `text.format` | numbers as text: digits, padding, bases, `1,234.50` | |
 | `text.html`, `text.template` | escaping; templates that write each value as its place in the page needs | [html](docs/html.md) |

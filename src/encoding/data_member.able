@@ -1,0 +1,74 @@
+package data_member
+
+## How the members of a union stand in a document: what `able.json` and
+## `able.encoding.toml` share for `derive ToJson for Shape`.
+##
+## A struct with fields stands under its name, `{"Circle": {"r": 1.0}}`, and one
+## without fields is its name, `"Red"`. Numbers, strings, bools, arrays and nil
+## stand as they are, so a union can have one kind of number, one kind of
+## string and one Array. Of these, DataNumber, DataText and DataArray are the
+## marks that the derive rules go by.
+
+import able.collections.array
+import able.kernel.{Array}
+import able.numbers.bigint.{BigInt}
+import able.numbers.biguint.{BigUint}
+import able.numbers.decimal.{Decimal}
+
+interface DataNumber for T {}
+interface DataText for T {}
+interface DataArray for T {}
+
+## The kind of value that a member is when it stands as it is, and nil for a
+## member that stands under its name.
+interface DataMember for T { fn plain_kind() -> ?String { nil } }
+impl DataMember for T {}
+impl DataMember for bool { fn plain_kind() -> ?String { "a bool" } }
+impl DataMember for nil { fn plain_kind() -> ?String { "null" } }
+
+impl DataNumber for i8 {}
+impl DataMember for i8 { fn plain_kind() -> ?String { "a number" } }
+impl DataNumber for i16 {}
+impl DataMember for i16 { fn plain_kind() -> ?String { "a number" } }
+impl DataNumber for i32 {}
+impl DataMember for i32 { fn plain_kind() -> ?String { "a number" } }
+impl DataNumber for i64 {}
+impl DataMember for i64 { fn plain_kind() -> ?String { "a number" } }
+impl DataNumber for i128 {}
+impl DataMember for i128 { fn plain_kind() -> ?String { "a number" } }
+impl DataNumber for u8 {}
+impl DataMember for u8 { fn plain_kind() -> ?String { "a number" } }
+impl DataNumber for u16 {}
+impl DataMember for u16 { fn plain_kind() -> ?String { "a number" } }
+impl DataNumber for u32 {}
+impl DataMember for u32 { fn plain_kind() -> ?String { "a number" } }
+impl DataNumber for u64 {}
+impl DataMember for u64 { fn plain_kind() -> ?String { "a number" } }
+impl DataNumber for u128 {}
+impl DataMember for u128 { fn plain_kind() -> ?String { "a number" } }
+impl DataNumber for f32 {}
+impl DataMember for f32 { fn plain_kind() -> ?String { "a number" } }
+impl DataNumber for f64 {}
+impl DataMember for f64 { fn plain_kind() -> ?String { "a number" } }
+impl DataNumber for BigInt {}
+impl DataMember for BigInt { fn plain_kind() -> ?String { "a number" } }
+impl DataNumber for BigUint {}
+impl DataMember for BigUint { fn plain_kind() -> ?String { "a number" } }
+impl DataNumber for Decimal {}
+impl DataMember for Decimal { fn plain_kind() -> ?String { "a number" } }
+impl DataText for String {}
+impl DataMember for String { fn plain_kind() -> ?String { "a string" } }
+impl DataText for char {}
+impl DataMember for char { fn plain_kind() -> ?String { "a string" } }
+impl DataArray for Array T {}
+impl DataMember for Array T { fn plain_kind() -> ?String { "an array" } }
+
+## How errors show a member: as `tagged`, or by the kind of a plain one.
+fn member_text<M: DataMember>(tagged: String) -> String { M.plain_kind() or { tagged } }
+
+## `"Red", {"Circle": ...} or a number`.
+fn alternatives(known: Array String) -> String {
+  count := known.len()
+  if count < 2 { return known.join("") }
+  `${known.slice(0, count - 1)!!.join(", ")} or ${known.read_slot(count - 1)}`
+}

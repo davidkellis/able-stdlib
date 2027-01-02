@@ -1,0 +1,117 @@
+package json_union_specs
+
+## `derive ToJson, FromJson` for unions (spec §10.2.7).
+
+import able.spec.*
+import able.collections.array
+import able.collections.hash_map.{HashMap}
+import able.core.interfaces.{Error}
+import able.json
+import able.json.{FromJson, JsonObject, JsonValue, ToJson}
+import able.numbers.decimal.{Decimal}
+import able.time.{Date}
+
+struct Circle { r: f64 }
+struct Path { points: Array i32 }
+struct Hidden;
+union Shape = Circle | Path
+union Layer = Shape | Hidden
+derive ToJson, FromJson for Circle
+derive ToJson, FromJson for Path
+derive ToJson, FromJson for Shape
+derive ToJson, FromJson for Layer { Circle: "circle", Hidden: "hidden" }
+
+union Plain = i64 | String | bool | Array i64 | nil
+derive ToJson, FromJson for Plain
+union Amount = Decimal | Date | HashMap String i64
+derive ToJson, FromJson for Amount
+
+struct Leaf T { value: T }
+struct Fork T { left: Tree T, right: Tree T }
+union Tree T = Leaf T | Fork T
+derive ToJson, FromJson for Leaf T
+derive ToJson, FromJson for Fork T
+derive ToJson, FromJson for Tree T
+
+struct Login { user: String }
+struct Logout {}
+struct Ping;
+union Event = Login | Logout | Ping
+derive ToJson, FromJson for Login
+derive ToJson, FromJson for Event with field "type" { Login: "login", Logout: "logout" }
+
+struct Log { first: Event, shape: ?Shape, value: Plain }
+derive ToJson, FromJson for Log
+
+## Its JSON is no object, or has the field of the union itself.
+struct Tag { name: String }
+struct Kind { name: String }
+union Odd = Tag | Kind
+impl ToJson for Tag { fn to_json(self: Self) -> JsonValue { #name } }
+impl ToJson for Kind { fn to_json(self: Self) -> JsonValue { JsonObject.new().with("type", #name) } }
+derive ToJson for Odd with field "type"
+
+fn again<T: FromJson + ToJson>(text: String) -> String {
+  json.decode<T>(text) match { case error: Error => error.message(), case value: T => json.encode(value)!! }
+}
+
+describe("unions in JSON") { suite =>
+  suite.it("writes a struct with fields under its name and one without as its name") { _ =>
+    layers: Array Layer := [Circle { r: 1.0 }, Path { points: [1, 2] }, Hidden]
+    text := json.encode(layers)!!
+    expect(text).to(eq("[{\"circle\":{\"r\":1.0}},{\"Path\":{\"points\":[1,2]}},\"hidden\"]"))
+    expect(again<Array Layer>(text)).to(eq(text))
+  }
+
+  suite.it("writes numbers, strings, bools, arrays and nil as they are") { _ =>
+    values: Array Plain := [1, "a", true, [2, 3], nil]
+    text := json.encode(values)!!
+    expect(text).to(eq("[1,\"a\",true,[2,3],null]"))
+    expect(again<Array Plain>(text)).to(eq(text))
+  }
+
+  suite.it("has a Decimal among the numbers, and other library types under their name") { _ =>
+    text := "[19.95,{\"Date\":\"2027-01-01\"},{\"HashMap\":{\"a\":1}}]"
+    expect(again<Array Amount>(text)).to(eq(text))
+  }
+
+  suite.it("reads and writes generic and recursive unions") { _ =>
+    text := "{\"Fork\":{\"left\":{\"Leaf\":{\"value\":\"a\"}},\"right\":{\"Leaf\":{\"value\":\"b\"}}}}"
+    expect(again<Tree String>(text)).to(eq(text))
+    expect(again<Tree i64>(text)).to(eq("$.Fork.left.Leaf.value: expected an integer, got a string"))
+  }
+
+  suite.it("says where a value is and what it can be") { _ =>
+    expect(again<Array Shape>("[{\"Circel\": {\"r\": 1}}]")).to(eq("$[0]: expected {\"Circle\": ...} or {\"Path\": ...}, got {\"Circel\": ...}"))
+    expect(again<Layer>("\"hiden\"")).to(eq("$: expected \"hidden\", {\"circle\": ...} or {\"Path\": ...}, got \"hiden\""))
+    expect(again<Layer>("[]")).to(eq("$: expected \"hidden\", {\"circle\": ...} or {\"Path\": ...}, got an array"))
+    expect(again<Shape>("{\"Circle\": {\"r\": 1}, \"Path\": {\"points\": []}}")).to(eq("$: expected {\"Circle\": ...} or {\"Path\": ...}, got {\"Circle\": ..., \"Path\": ...}"))
+    expect(again<Array Plain>("[{\"a\": 1}]")).to(eq("$[0]: expected a number, a string, a bool, an array or null, got {\"a\": ...}"))
+    expect(again<Plain>("1.5")).to(eq("$: expected an integer, got 1.5"))
+  }
+
+  suite.it("can have the name in a field") { _ =>
+    events: Array Event := [Login { user: "ada" }, Logout {}, Ping]
+    text := json.encode(events)!!
+    expect(text).to(eq("[{\"type\":\"login\",\"user\":\"ada\"},{\"type\":\"logout\"},{\"type\":\"Ping\"}]"))
+    expect(again<Array Event>(text)).to(eq(text))
+    expect(again<Event>("{\"user\": \"ada\", \"type\": \"login\", \"more\": 1}")).to(eq("{\"type\":\"login\",\"user\":\"ada\"}"))
+    expect(again<Array Event>("[{\"type\": \"logn\"}]")).to(eq("$[0].type: expected \"logout\", \"Ping\" or \"login\", got \"logn\""))
+    expect(again<Event>("{\"user\": \"ada\"}")).to(eq("$.type: missing"))
+    expect(again<Event>("{\"type\": 3}")).to(eq("$.type: expected a string, got an integer"))
+    expect(again<Event>("{\"type\": \"login\"}")).to(eq("$.user: missing"))
+    expect(again<Event>("\"login\"")).to(eq("$: expected an object, got a string"))
+  }
+
+  suite.it("is a field of a struct") { _ =>
+    expect(again<Log>("{\"first\": {\"type\": \"Ping\"}}")).to(eq("{\"first\":{\"type\":\"Ping\"},\"shape\":null,\"value\":null}"))
+    expect(again<Log>("{\"shape\": null}")).to(eq("$.first: missing"))
+  }
+
+  suite.it("raises for a member whose own JSON has no place for the field") { _ =>
+    tag: Odd := Tag { name: "a" }
+    kind: Odd := Kind { name: "a" }
+    expect({ => tag.to_json() }).to(raise_error_with_message("the JSON of Tag is no object, so it cannot have the field \"type\""))
+    expect({ => kind.to_json() }).to(raise_error_with_message("the JSON of Kind has a field \"type\" itself"))
+  }
+}

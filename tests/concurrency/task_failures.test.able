@@ -1,0 +1,60 @@
+package task_failures_specs
+
+## Failed tasks that nobody asks reach the handler, and only they do.
+
+import able.concurrency.{Channel, TaskFailure, on_task_failure, with_tasks}
+import able.core.interfaces.{Error}
+import able.spec.*
+import able.text.string
+
+struct NoRoom { path: String }
+impl Error for NoRoom {
+  fn message(self: Self) -> String { `no room for ${self.path}` }
+  fn cause(self: Self) -> ?Error { nil }
+}
+
+fn lose(path: String) -> i32 { raise NoRoom { path } }
+
+fn collect() -> Channel TaskFailure {
+  failures: Channel TaskFailure := Channel.new(16)
+  on_task_failure { failure => failures.send(failure) }
+  failures
+}
+
+describe("on_task_failure") { suite =>
+  suite.it("gets the error and the report of a task that nobody holds") { _ =>
+    failures := collect()
+    spawn lose("a.txt")
+    failure := failures.receive()!!
+    expect(failure.error.message()).to(eq("no room for a.txt"))
+    path := failure.error match { case NoRoom { path } => path, case _ => "another error" }
+    expect(path).to(eq("a.txt"))
+    expect(failure.report.contains("no room for a.txt")).to(eq(true))
+    expect(failure.report.contains("task started at")).to(eq(true))
+  }
+
+  suite.it("gets no failure that somebody asked for") { _ =>
+    failures := collect()
+    asked := spawn lose("asked")
+    asked.value() or { 0 }
+    with_tasks { tasks => tasks.run { => lose("group") } } or { 0 }
+    forever: Channel i32 := Channel.new(0)
+    stopped := spawn { forever.receive(); lose("stopped") }
+    stopped.cancel()
+    spawn lose("last")
+    failure := failures.receive()!!
+    expect(failure.error.message()).to(eq("no room for last"))
+  }
+
+  suite.it("goes on after a failure of its own") { _ =>
+    seen: Channel String := Channel.new(16)
+    on_task_failure { failure =>
+      message := failure.error.message()
+      if message.contains("first") { raise NoRoom { path: "the handler" } }
+      seen.send(message)
+    }
+    spawn lose("first"); future_flush()
+    spawn lose("second")
+    expect(seen.receive()!!).to(eq("no room for second"))
+  }
+}
