@@ -265,6 +265,13 @@ methods String {
       case err: Error => { raise err }
     }
   }
+
+  ## The results of `f` for the chars that are not nil, in an array: `filter_map`
+  ## of the other collections, and like `map` over the chars. O(n).
+  fn filter_map<U>(self: Self, f: char -> ?U) -> Array U { self.chars().filter_map(f).to_array() }
+
+  ## The elements of each result of `f`, one after the other, in an array. O(n).
+  fn flat_map<U>(self: Self, f: char -> Iterable U) -> Array U { self.chars().flat_map(f).to_array() }
 }
 
 ## `Default` (the empty string) and `Clone` for String are kernel-provided (spec 14.1.2).
